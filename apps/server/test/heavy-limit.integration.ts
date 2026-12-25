@@ -792,11 +792,11 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     const saving = who.map((w) => w.save("b\n"));
     for (let i = 0; i < 100 && (await lockWaiters()) < names.length; i += 1) await sleep(20);
     const second = who.map((w) => withRoomLock(pool, w.own.id, null, async () => 1));
-    const free = async () => {
+    const unstall = async () => {
       await stall();
       await Promise.all([...saving, ...second]);
     };
-    return { who, saving, free };
+    return { who, saving, unstall };
   }
   /** The block, once it is one that waits for the room, or what stands after a second. */
   async function blockBecomes(block: () => Promise<string | null | undefined>, code: string) {
@@ -818,14 +818,14 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         left.req.destroy();
         // It gets no turn in time, after the two that are kept have outwaited theirs.
         expect((await second).status).toBe(503);
-        await rooms.free();
+        await rooms.unstall();
         expect(await Promise.all(rooms.saving)).toEqual([200, 200]);
         expect(await blockBecomes(gone.block, "overlay_incomplete")).toBe("overlay_incomplete");
         const answer = await first;
         expect([answer.status, answer.json.data.captureBlocked]).toEqual([200, "file_too_large"]);
         expect(await newer.block()).toBe("file_too_large");
       } finally {
-        await rooms.free();
+        await rooms.unstall();
       }
     },
     TURN_DEADLINE_MS + 20_000,
@@ -843,13 +843,13 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         "UPDATE collab_participants SET state = 'left', ended_at = now() WHERE id = $1",
         [ended.sessionId.slice(3)],
       );
-      await rooms.free();
+      await rooms.unstall();
       expect((await old).status).toBe(200);
       expect(await cleared.block()).toBeNull();
       expect((await last).status).toBe(409);
       expect(await ended.block()).not.toBe("overlay_incomplete");
     } finally {
-      await rooms.free();
+      await rooms.unstall();
     }
   });
 
