@@ -221,7 +221,7 @@ describe("a refusal says what to do", () => {
   test("unknown, rate limited, already used and unreachable", async () => {
     for (const [reply, words] of [
       [no("NOT_FOUND", 404), "No pairing you can approve has that code"],
-      [no("RATE_LIMITED", 429), "10 in 5 minutes"],
+      [no("RATE_LIMITED", 429), "Too many tries. Wait 5 minutes"],
       [() => Promise.reject(new TypeError("offline")), "nothing was checked"],
     ] as const) {
       const p = await page();

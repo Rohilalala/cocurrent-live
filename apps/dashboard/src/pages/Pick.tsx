@@ -31,6 +31,8 @@ export const authorityRole = (a: Authority): ProjectRole => (a === "member" ? "e
 /** Company and project picker: each company shows only its own projects. */
 export function Pick() {
   const me = useMe();
+  const { session } = useSession();
+  const switched = session.status === "signedIn" && session.switched === true;
   useTitle("Choose a project");
   const [signOutFailed, signOut] = useSignOut();
   return (
@@ -52,7 +54,14 @@ export function Pick() {
             Couldn't sign out. Try again.
           </p>
         )}
-        <h1 className="lead-title">Choose a project</h1>
+        {switched && (
+          <p id="switched" className="notice quiet" role="status">
+            This browser is now signed in as someone else, so this tab started again from here.
+          </p>
+        )}
+        <h1 className="lead-title" aria-describedby={switched ? "switched" : undefined}>
+          Choose a project
+        </h1>
         <p className="lead-text">Signed in as {me.user.displayName}.</p>
 
         {me.isOperator && (

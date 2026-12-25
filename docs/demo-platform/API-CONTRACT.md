@@ -131,6 +131,12 @@ administration route.
 
 A revoked device fails its **next** request with `UNAUTHENTICATED`.
 
+A browser has one cookie for all its tabs. A page may name the account it shows
+in `x-cocurrent-account` (the user id from `/me`); if the session cookie belongs
+to another account, any route that reads it answers `CONFLICT` with first detail
+`ACCOUNT_CHANGED`, before anything is written or counted. Without the header
+nothing is checked. `/auth/login` never reads it.
+
 ## 4. Device pairing
 
 ```
@@ -146,7 +152,9 @@ POST /pilot/v1/devices/:id/revoke       (browser session)
    `PilotDevicePairingCreated`: `pairingId`, a short human `userCode`
    (8 characters from an unambiguous alphabet, shown as `XXXX-XXXX`), a
    high-entropy `pollSecret`, `expiresAt` (10 minutes), and
-   `verificationPath` (`/devices/pair`). **The `pollSecret` stays in the
+   `verificationPath` (`/devices/pair`). `deviceName` is 1 to 120 characters with
+   something visible and no control, bidirectional or invisible formatting
+   character, or `INVALID_INPUT`. **The `pollSecret` stays in the
    connector's private storage; it is never printed, never written where a
    model can read it, and never shown in the dashboard.**
 2. The connector polls `GET /pilot/v1/device-pairings/:id` with header

@@ -131,7 +131,8 @@ export function App() {
   const shown = useRef<string | null>(null);
   useEffect(() => {
     if (session.status === "loading") return;
-    const now = `${session.status} ${window.location.pathname}`;
+    const who = session.status === "signedIn" ? session.me.user.id : "";
+    const now = `${session.status} ${who} ${window.location.pathname}`;
     if (shown.current !== null && shown.current !== now) focusHeading();
     shown.current = now;
   });

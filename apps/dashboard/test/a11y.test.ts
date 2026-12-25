@@ -184,7 +184,7 @@ const answer = (status: number) =>
       json: () =>
         Promise.resolve(
           status === 200
-            ? { ok: true, data: {} }
+            ? { ok: true, data: { user: { id: "u1" } } }
             : { ok: false, error: { code: "UNAUTHENTICATED" } },
         ),
     }),

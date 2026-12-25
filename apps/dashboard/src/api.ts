@@ -34,6 +34,23 @@ export function newSession(): void {
 /** Which sign-in requests are sent under now. */
 export const currentSession = (): number => session;
 
+/**
+ * The account this tab is showing. Every request names it, so the server refuses one whose cookie
+ * has meanwhile become someone else's (another tab signed in). Set before the pages of an account
+ * mount and never cleared: a request sent late still names the account it was made for.
+ */
+let account: string | null = null;
+export function setAccount(id: string | null): void {
+  account = id;
+}
+
+const accountChanged = new Set<() => void>();
+/** Called when the server says this browser is now signed in as someone else. */
+export function onAccountChanged(fn: () => void): () => void {
+  accountChanged.add(fn);
+  return () => accountChanged.delete(fn);
+}
+
 /** Called whenever the server says the session is gone. Returns the unsubscribe. */
 export function onSignedOut(fn: () => void): () => void {
   signedOut.add(fn);
@@ -46,13 +63,18 @@ export async function api<T>(
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     body?: unknown;
     signal?: AbortSignal;
+    /** Only for asking who is signed in: the question names no account. */
+    anyone?: boolean;
   } = {},
 ): Promise<T> {
   const sentIn = session;
   const res = await fetch(`/pilot/v1${path}`, {
     method: init.method ?? "GET",
     credentials: "same-origin",
-    headers: init.body === undefined ? {} : { "content-type": "application/json" },
+    headers: {
+      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+      ...(account === null || init.anyone === true ? {} : { "x-cocurrent-account": account }),
+    },
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     ...(init.signal === undefined ? {} : { signal: init.signal }),
   });
@@ -69,6 +91,8 @@ export async function api<T>(
   if (envelope.ok === true) return envelope.data as T;
   const code = envelope.error?.code ?? "NETWORK";
   if (code === "UNAUTHENTICATED" && sentIn === session) for (const fn of signedOut) fn();
+  if (envelope.error?.details?.[0] === "ACCOUNT_CHANGED" && sentIn === session)
+    for (const fn of accountChanged) fn();
   throw new ApiError(
     code,
     envelope.error?.message ?? "The request failed.",

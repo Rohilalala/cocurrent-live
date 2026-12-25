@@ -31,6 +31,8 @@ Reviewed 2026-12-25 on `uat` 832d0a7. This is not a conformance claim: **no scre
 - The room list marked "people working" green beside failing rooms; so did a plan step a session called done. Both are now other colours.
 - Pairing a device had no page. `/devices/pair` now exists, checked at 320 and 1280px in both themes with the real connector: typed code, preview, separate approval, focus on what appears, errors beside the control that was refused.
 
+- When another tab signs the browser in as someone else, this tab starts again at the project list, focuses its heading and says why.
+
 ## Still open
 
 | Problem | Where the fix belongs |

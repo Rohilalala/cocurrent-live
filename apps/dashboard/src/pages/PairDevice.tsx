@@ -27,8 +27,7 @@ export interface PairingPreview {
 export function pairingProblem(error: ApiError, step: "preview" | "approve"): string {
   if (error.code === "NOT_FOUND")
     return "No pairing you can approve has that code. Compare it with your terminal. A code lasts 10 minutes: if yours is older, run the pair command again.";
-  if (error.code === "RATE_LIMITED")
-    return "Too many tries: 10 in 5 minutes, and checking and approving both count. Wait 5 minutes, then try again.";
+  if (error.code === "RATE_LIMITED") return "Too many tries. Wait 5 minutes, then try again.";
   if (error.code === "CONFLICT")
     return "This code has expired or was already approved. If your terminal is still waiting, stop it and run the pair command again. If you didn't expect this, revoke the device from the project's Devices page.";
   if (error.code === "NETWORK")
@@ -173,7 +172,9 @@ export function PairDevice() {
                 </h2>
                 <dl className="facts">
                   <dt>Name it gave itself</dt>
-                  <dd>{preview.deviceName}</dd>
+                  <dd>
+                    <bdi>{preview.deviceName}</bdi>
+                  </dd>
                   <dt>Project</dt>
                   <dd>{preview.projectName}</dd>
                   <dt>Company</dt>
@@ -219,8 +220,8 @@ export function PairDevice() {
               Approved. Return to your terminal.
             </h2>
             <p id="pair-next" className="hint">
-              The waiting pair command finishes on its own. {done.deviceName} can now act as you in{" "}
-              {done.projectName}; it shows under Devices once the terminal has finished.
+              The waiting pair command finishes on its own. <bdi>{done.deviceName}</bdi> can now act
+              as you in {done.projectName}; it shows under Devices once the terminal has finished.
             </p>
             <div className="pick-links">
               <Link className="btn-line caps" to={{ name: "devices", projectId: done.projectId }}>

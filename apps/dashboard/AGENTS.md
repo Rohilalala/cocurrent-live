@@ -33,6 +33,8 @@ corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
 - Focus is kept in one place (`ui/focus.ts`, started by App): a busy button or a removed row needs nothing of its own. A new page's `h1` is focused, so every page needs one (`Empty heading` for a whole-page state). `test/a11y.test.ts` and docs/ACCESSIBILITY.md hold the rest.
 - `pages/PairDevice.tsx` grants a device the person's access: the code is typed, never read from the address or prefilled, and approval is its own click after the preview.
 - Green is a pass or an approval (`ui/Marks.tsx`); "working" is blue.
+- Every request names the account the tab shows (`setAccount` in api.ts, set by `sessionControl` before that account's pages mount, never cleared). On `ACCOUNT_CHANGED`, or a `/me` with another id (`anyone: true`), the whole tree unmounts through "loading" and starts at `/`. Keep `show` synchronous (`flushSync`).
+- A device's name is someone else's text: `<bdi>` in markup, `isolate()` in a plain string.
 
 ## Last updated
 2026-12-25

@@ -7,6 +7,8 @@ import {
   type PilotDevicePairingPreview,
   type PilotMembershipSummary,
   type PilotSessionInfo,
+  PILOT_DEVICE_NAME_CHARS,
+  deviceNameProblem,
 } from "@cocurrent/contracts";
 import {
   MAX_PASSWORD_CHARS,
@@ -845,7 +847,10 @@ function registerPairingRoutes(app: FastifyInstance, deps: PilotDeps): void {
   app.post("/device-pairings", { bodyLimit: ANONYMOUS_BODY_LIMIT }, async (req, reply) => {
     const body = bodyObject(req);
     rejectUnknown(body, ["deviceName", "projectId"]);
-    const deviceName = requireString(body, "deviceName", 120);
+    const deviceName = requireString(body, "deviceName", PILOT_DEVICE_NAME_CHARS);
+    // Before the trim above could hide a control character at either end.
+    const nameProblem = deviceNameProblem(body.deviceName as string);
+    if (nameProblem !== null) throw invalid(nameProblem);
     const projectId = requireUuid(body.projectId, "projectId");
 
     await consumeRateLimit(
