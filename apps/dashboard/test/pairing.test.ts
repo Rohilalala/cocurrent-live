@@ -66,9 +66,9 @@ afterEach(() => {
 
 /** A reply the test lands when it chooses. */
 function held() {
-  let resolve: (r: Response) => void = () => undefined;
-  const promise = new Promise<Response>((r) => (resolve = r));
-  return { promise, resolve };
+  const box: { land?: (r: Response) => void } = {};
+  const promise = new Promise<Response>((land) => (box.land = land));
+  return { promise, resolve: (r: Response) => box.land?.(r) };
 }
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
