@@ -8,8 +8,8 @@ engineering-library `06-operations/CONFIGURATION-AND-MAINTENANCE.md`.
 
 | Lockfile | What it holds | Audit | sha256 |
 |---|---|---|---|
-| `pnpm-lock.yaml` | the workspace: `apps/*`, `packages/*` (the product) | `corepack pnpm audit` | `@@PNPM@@` |
-| `website/package-lock.json` | the landing page, a separate npm project outside the workspace | `cd website && npm audit --package-lock-only` | `@@NPM@@` |
+| `pnpm-lock.yaml` | the workspace: `apps/*`, `packages/*` (the product) | `corepack pnpm audit` | `2ee969fdfa45446d649a6898a81d43b11b7c5d59ab2d1e1c36dbaf1dfa28568b` |
+| `website/package-lock.json` | the landing page, a separate npm project outside the workspace | `cd website && npm audit --package-lock-only` | `239de35113d02dbb2d95aef6b79c7648b77d1309a76519cd96683a13f5e74090` |
 
 ## Summary
 
