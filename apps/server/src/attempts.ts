@@ -436,7 +436,13 @@ export async function allocateWithin(
       err !== null &&
       (err as { code?: string }).code === UNIQUE_VIOLATION
     ) {
-      const winner = await findByRequest(pool, projectId, requestId);
+      // On the held connection, now out of its transaction: asking the pool for a second one
+      // while holding this one waits forever once every connection is held this way.
+      const winner = await findByRequest(
+        broken === undefined ? client : pool,
+        projectId,
+        requestId,
+      );
       if (winner !== null) {
         const conflict = replayProblem(winner, requestDigest);
         if (conflict !== null) return { ok: false, problems: [conflict] };

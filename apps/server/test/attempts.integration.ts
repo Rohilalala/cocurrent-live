@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { Pool } from "pg";
+import pg, { type Pool } from "pg";
+import { canonicalHash } from "@cocurrent/contracts";
 import {
   allocateAttempt,
   isCurrentAttempt,
@@ -271,6 +272,43 @@ describe.runIf(DATABASE_URL !== "")("persistent attempt ordering", () => {
         ["proj.one"],
       );
       expect(cursor.rows[0]?.last_ordinal).toBe("1");
+    });
+
+    it("reads the winner of a lost insert on the connection it holds, needing no second one", async () => {
+      // One connection to take, so asking for a second while holding it cannot be answered.
+      const single = new pg.Pool({
+        connectionString: DATABASE_URL,
+        max: 1,
+        connectionTimeoutMillis: 2_000,
+      });
+      // A writer that takes no cursor lock, uncommitted: neither read sees it, the insert waits.
+      const other = await pool.connect();
+      try {
+        await other.query("BEGIN");
+        await other.query(
+          `INSERT INTO attempts
+             (attempt_id, project_id, candidate_digest, ordinal, request_id, request_digest)
+           VALUES ($1, 'proj.one', $2, 999, 'dispatch.1', $3)`,
+          [newAttemptId(), DIGEST_A, canonicalHash(req().input)],
+        );
+        const lost = allocateAttempt(single, req());
+        lost.catch(() => undefined);
+        for (let i = 0; i < 100; i += 1) {
+          const waiting = await pool.query(
+            `SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+          );
+          if (waiting.rowCount !== 0) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await other.query("COMMIT");
+        const result = await lost;
+        expect(result.ok && [result.replayed, result.attempt.ordinal]).toEqual([true, 999]);
+      } finally {
+        await other.query("ROLLBACK");
+        other.release();
+        await single.end();
+      }
     });
 
     it("leaves the pointer consistent with the attempts under mixed load", async () => {
