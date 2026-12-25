@@ -1433,20 +1433,24 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
         return { beat: pending, first };
       };
       const restated = await prompt({ captureBlocked: "snapshot_refused" });
-      // Neither does a heartbeat that cannot change a block the server recorded.
+      // Nor does one that states no block over a block the server recorded.
       await pool.query(
         "UPDATE collab_participants SET capture_blocked = 'blob_refused' WHERE id = $1",
         [x.pt.slice(3)],
       );
       const plain = await prompt({});
+      // One that states a block over a server block is decided under the lock: the block read
+      // before it may be about to be cleared by an admission (CC-024).
       const other = await prompt({ captureBlocked: "binary" });
       await again.query("COMMIT");
       await Promise.all([restated.beat, plain.beat, other.beat]);
       expect([restated.first, plain.first, other.first]).toEqual([
         "binary",
         "blob_refused",
-        "blob_refused",
+        "waited on the room lock",
       ]);
+      // It still changes nothing while the server's block stands.
+      expect((await other.beat).json.data?.captureBlocked).toBe("blob_refused");
       await pool.query("UPDATE collab_participants SET capture_blocked = 'binary' WHERE id = $1", [
         x.pt.slice(3),
       ]);
