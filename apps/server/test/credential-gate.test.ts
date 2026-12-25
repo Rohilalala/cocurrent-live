@@ -199,7 +199,7 @@ describe("every write route refuses a credential unless it is listed", () => {
     const registration = /\.\s*(?:post|put|patch|delete|route|all)\s*[<(]|\[method\]\s*[<(]/g;
     // The calls of those names that register nothing. A new one is added here, by receiver.
     const other =
-      /\b(?:Promise|SESSION_NOTES|resolvedAhead|held|lines|this\.rooms|this\.schedulers)\.(?:all|delete)\(/g;
+      /\b(?:Promise|SESSION_NOTES|resolvedAhead|held|lines|statedBlocks|this\.rooms|this\.schedulers)\.(?:all|delete)\(/g;
     const found = new Map<string, number>();
     for (const file of readdirSync(src, { recursive: true }) as string[]) {
       if (!file.endsWith(".ts")) continue;

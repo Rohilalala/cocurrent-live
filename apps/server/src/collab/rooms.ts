@@ -93,7 +93,8 @@ async function turn(
  * the row lock each waiter held one of the ten while doing nothing, so one slow admission and a
  * few small requests left none for anyone, in this room or elsewhere. `by` is the member the work
  * is charged to, and null only for work that is nobody's (the operator's expiry). A member may be
- * told to come back (Busy, a 503), except with `keep`: a record that nothing would make again.
+ * told to come back (Busy, a 503), except with `keep`: a record that nothing would make again, of
+ * which the caller bounds how many wait (a refused manifest, a participant's stated capture block).
  * Never call it for a room from inside that room's own turn.
  *
  * ponytail: one lock per room; per-claim advisory ranges only if a room outgrows 5-8 participants.
