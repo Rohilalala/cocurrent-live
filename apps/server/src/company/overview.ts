@@ -10,6 +10,9 @@ import { can, type Access } from "./access.js";
  * open room's current combined check passed; no rooms is "no_rooms", never a pass.
  */
 
+/** Rooms the overview reads and lists. More than this and it cannot say all of them pass. */
+const ROOMS_SHOWN = 20;
+
 /** Activity people act on; delivery, inspection and credential bookkeeping stay out. */
 const SHOWN = [
   "spec.approved",
@@ -31,7 +34,7 @@ const SHOWN = [
   "project.created",
 ];
 
-export async function overviewPulse(pool: Pool, access: Access) {
+export async function overviewPulse(pool: Pool, access: Access, runnerReady: boolean) {
   const projectId = access.projectId;
   const userId = access.actor.userId;
   const counts = await pool.query<{ pending: number; requests: number; unread: number }>(
@@ -51,19 +54,20 @@ export async function overviewPulse(pool: Pool, access: Access) {
   );
   const c = counts.rows[0] ?? { pending: 0, requests: 0, unread: 0 };
 
-  const rooms = await inSnapshot(pool, async (db) => {
+  const { rooms, more } = await inSnapshot(pool, async (db) => {
     const open = await db.query<RoomRow>(
       `SELECT ${ROOM_COLUMNS} FROM collab_rooms r
-        WHERE r.pilot_project_id = $1 AND r.state = 'open' ORDER BY r.created_at, r.id LIMIT 20`,
-      [projectId],
+        WHERE r.pilot_project_id = $1 AND r.state = 'open' ORDER BY r.created_at, r.id LIMIT $2`,
+      // One past the list, only to know whether there are more.
+      [projectId, ROOMS_SHOWN + 1],
     );
     const out = [];
-    for (const room of open.rows) {
-      // No production runner is wired, so an unpinned room honestly reads setup_required.
-      const view = await roomVerificationView(db, room, false);
+    for (const room of open.rows.slice(0, ROOMS_SHOWN)) {
+      // The verdict the room's own page reads (rooms.ts): the same view and the same runner.
+      const view = await roomVerificationView(db, room, runnerReady);
       out.push({ id: room.id, title: room.title, verification: view.verification.state });
     }
-    return out;
+    return { rooms: out, more: open.rows.length > ROOMS_SHOWN };
   });
 
   const activity = await pool.query<{
@@ -90,10 +94,11 @@ export async function overviewPulse(pool: Pool, access: Access) {
       summary:
         rooms.length === 0
           ? "no_rooms"
-          : rooms.every((r) => r.verification === "complete_passed")
+          : !more && rooms.every((r) => r.verification === "complete_passed")
             ? "all_passing"
             : "needs_attention",
       rooms,
+      ...(more && { more }),
     },
     activity: activity.rows.map((a) => ({
       action: a.action,

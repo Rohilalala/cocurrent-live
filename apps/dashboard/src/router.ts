@@ -22,6 +22,7 @@ export type Route =
   | { name: "people"; companyId: string }
   | { name: "companySettings"; companyId: string }
   | { name: "mySettings" }
+  | { name: "pairDevice" }
   | { name: "operator" }
   | { name: "notFound" };
 
@@ -51,6 +52,8 @@ export function matchRoute(pathname: string): Route {
     if (kind === "settings") return { name: "companySettings", companyId: projectId };
     return NOT_FOUND;
   }
+  // The path `pair` prints. Nothing else from the address reaches the page (pages/PairDevice.tsx).
+  if (a === "devices" && projectId === "pair" && kind === undefined) return { name: "pairDevice" };
   if (a !== "p") return NOT_FOUND;
   if (kind === undefined) return { name: "overview", projectId };
   if (kind === "members" && id === undefined) return { name: "members", projectId };
@@ -123,6 +126,8 @@ export function pathOf(route: Route): string {
       return `/company/${e(route.companyId)}/settings`;
     case "mySettings":
       return "/settings";
+    case "pairDevice":
+      return "/devices/pair";
     case "operator":
       return "/operator";
   }

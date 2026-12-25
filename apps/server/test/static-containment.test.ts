@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pathOf, type Route } from "../../dashboard/src/router.js";
 import { registerStatic } from "../src/pilot/static.js";
 import { growth } from "../../../packages/contracts/test/growth.js";
 
@@ -95,6 +96,57 @@ describe("static assets: ordinary serving still works", () => {
   it("answers 404 for a FIFO in the root rather than hanging on it", async () => {
     expect(spawnSync("mkfifo", [join(web, "pipe.json")]).status).toBe(0);
     expect((await get("/pipe.json")).statusCode).toBe(404);
+  });
+});
+
+describe("static assets: a dotted id is a page, a missing build file is not", () => {
+  it("loads the dashboard for every route the router names that ends in an id", async () => {
+    for (const id of ["req.email", "api.js", "data.json", "logo.svg", "a.b.css", "x.html"]) {
+      const routes: Route[] = [
+        { name: "record", projectId: "p1", recordId: id },
+        { name: "collection", projectId: "p1", key: id },
+        { name: "draft", projectId: "p1", draftId: id },
+        { name: "review", projectId: "p1", proposalId: id },
+        { name: "thread", projectId: "p1", threadId: id },
+        { name: "room", projectId: "p1", roomId: id },
+        { name: "overview", projectId: id },
+        { name: "people", companyId: id },
+      ];
+      for (const route of routes) {
+        const url = pathOf(route);
+        const res = await get(url);
+        expect([url, res.statusCode, res.body]).toEqual([url, 200, INDEX]);
+        expect(res.headers["content-type"], url).toBe("text/html; charset=utf-8");
+        expect(res.headers["content-security-policy"], url).toContain("default-src 'none'");
+        expect(res.headers["x-content-type-options"], url).toBe("nosniff");
+        expect(res.headers["cache-control"], url).toBe("no-store");
+      }
+    }
+    expect((await get("/devices/pair")).body).toBe(INDEX);
+  });
+
+  it("never answers HTML for a build file that is not there", async () => {
+    for (const url of [
+      "/assets/missing.js",
+      "/assets/missing.css",
+      "/assets/req.email",
+      "/assets/deep/er/api.js",
+      "/missing.js",
+      "/favicon.svg",
+      "/p/../assets/missing.js",
+      "/p/%2e%2e/missing.js",
+      "/px/r/api.js",
+    ]) {
+      const res = await get(url);
+      expect([url, res.statusCode]).toEqual([url, 404]);
+      expect(res.body, url).not.toContain(INDEX);
+    }
+  });
+
+  it("does not shadow the API's prefixes, dotted or not", async () => {
+    for (const url of ["/pilot/v1/nothing", "/pilot/v1/p/x.js", "/v1/a.json", "/demo/r/a.b"]) {
+      expect((await get(url)).statusCode, url).toBe(404);
+    }
   });
 });
 

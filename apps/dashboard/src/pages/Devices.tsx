@@ -7,6 +7,7 @@ import { PageHead } from "../shell/Header.js";
 import type { Device, ProjectMember } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
 import { Dialog } from "../ui/Dialog.js";
+import { Link } from "../ui/Link.js";
 import { Empty, ErrorState, FormError, Loading } from "../ui/States.js";
 
 const LABEL: Record<DeviceLabel, string> = {
@@ -31,6 +32,11 @@ export function Devices({ projectId }: { projectId: string }) {
       <PageHead
         title="Devices"
         description="Paired devices act for their owner in this project's sessions. You see your own; PMs see everyone's."
+        actions={
+          <Link className="btn-dark caps" to={{ name: "pairDevice" }}>
+            Pair a device
+          </Link>
+        }
       />
       <div className="page-body">
         {failed !== null ? (
@@ -66,7 +72,8 @@ export function DeviceTable({
     return (
       <div className="card">
         <Empty icon={ComputerIcon} title="No paired devices">
-          A device appears here once a session pairs it with this project.
+          A device appears here after you run <span className="mono">cocurrent-pilot pair</span> and
+          approve its code under Pair a device.
         </Empty>
       </div>
     );

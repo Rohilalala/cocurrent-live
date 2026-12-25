@@ -17,6 +17,7 @@ import { Members } from "./pages/Members.js";
 import { MySettings } from "./pages/MySettings.js";
 import { Operator } from "./pages/Operator.js";
 import { Overview } from "./pages/Overview.js";
+import { PairDevice } from "./pages/PairDevice.js";
 import { People } from "./pages/People.js";
 import { Pick } from "./pages/Pick.js";
 import { ProjectSettings } from "./pages/ProjectSettings.js";
@@ -154,6 +155,7 @@ export function App() {
   if (route.name === "pick" || route.name === "signIn") return <Pick />;
   if (route.name === "notFound") return <NotFound />;
   if (route.name === "mySettings") return <MySettings />;
+  if (route.name === "pairDevice") return <PairDevice />;
   if (route.name === "operator") return <Operator />;
 
   let company: Company | undefined;

@@ -55,6 +55,8 @@ export interface Overview {
   };
   readonly health: {
     readonly summary: "no_rooms" | "all_passing" | "needs_attention";
+    /** More rooms are open than are listed, so the list says nothing about the rest. */
+    readonly more?: boolean;
     readonly rooms: readonly {
       readonly id: string;
       readonly title: string;

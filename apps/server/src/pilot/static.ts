@@ -7,8 +7,8 @@ import type { FastifyInstance } from "fastify";
  * Serve the built dashboard (apps/dashboard/dist) from the same origin as the API.
  *
  * Only a short allow list of extensions is served, no directory is listed, and
- * any path that resolves outside the configured root is refused. Extensionless
- * paths fall back to index.html so the dashboard's History API routes load.
+ * any path that resolves outside the configured root is refused. The dashboard's
+ * History API routes fall back to index.html.
  *
  * Containment is PHYSICAL: a root that ships a symlink is refused at startup,
  * and every request checks the object it actually opened, so a symlink added
@@ -32,6 +32,13 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze({
 
 /** Route prefixes the SPA fallback must never shadow. */
 const RESERVED = ["/pilot", "/demo", "/v1", "/healthz", "/readyz"];
+
+/**
+ * The dashboard routes that end in an id (apps/dashboard/src/router.ts). An id may hold a dot
+ * (`/p/<id>/r/req.email`, `…/r/api.js`), and the build writes nothing under these: its files are
+ * `/assets/…` and a few at the root. So under them a name with a dot is a page, not a lost file.
+ */
+const ID_ROUTES = /^\/(?:p|company)\//;
 
 const CSP = [
   "default-src 'none'",
@@ -115,9 +122,10 @@ export function registerStatic(app: FastifyInstance, webDir: string): void {
       if (sent !== null) return sent;
     }
 
-    // SPA fallback. Only for extensionless paths: a missing .js must 404 rather
-    // than silently return HTML and produce an unreadable console error.
-    if (ext === "") {
+    // SPA fallback. Never for a build file: a missing .js must 404 rather than silently
+    // return HTML and produce an unreadable console error.
+    const page = contained && ID_ROUTES.test(target.slice(root.length));
+    if (ext === "" || page) {
       const sent = await send(join(root, "index.html"), CONTENT_TYPES[".html"] as string);
       if (sent !== null) return sent;
     }
