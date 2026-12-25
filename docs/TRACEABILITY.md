@@ -28,7 +28,7 @@ Living record for ticket CC-041. Updated 2026-12-25 from `git log --first-parent
 | CC-031 Accessibility, narrow views | #68 | READY_FOR_REVIEW | Browser review with repairs and regression tests (`docs/ACCESSIBILITY.md`) | No screen reader was run; other open items are in `docs/ACCESSIBILITY.md` |
 | CC-035 Measured bottleneck | #46, #47, #51 | READY_FOR_REVIEW | Named statements, before and after in `docs/CAPACITY.md` | Measured on a laptop from CC-023; no partner workload yet (CC-033) |
 | CC-036 Customer guide | #22 | READY_FOR_REVIEW | Commands checked against source | The guide is a draft; independent user validation (CC-020/033) |
-| CC-039 Supply chain | #17 | READY_FOR_REVIEW | Audit, licenses, SBOM script | `fastify` and `fast-uri` updates not applied; exceptions SC-EX-1/2 expired 2026-10-20; license and notices file are owner decisions |
+| CC-039 Supply chain | #17, and the update of 2026-12-26 | READY_FOR_REVIEW | Audit, licenses, SBOM script; advisories cleared in both lockfiles (pnpm workspace and `website/`); a unit test fails on an expired exception | Neither audit runs in CI; SBOM and release manifest do not cover `website/`; license and notices file are owner decisions |
 | CC-041 Traceability | #27 | READY_FOR_REVIEW | This file | Kept current at every merge |
 | Review gap G09 docs | #25 | READY_FOR_REVIEW | Six stale statements corrected | `/devices/pair` link (code) |
 
