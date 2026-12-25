@@ -349,7 +349,7 @@ export async function declareIntent(
   const declared = parseDeclared(intent);
   const { participant, room } = await resolveParticipant(pool, actor, input);
 
-  return withRoomLock(pool, room.id, async (db) => {
+  return withRoomLock(pool, room.id, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {
@@ -699,7 +699,7 @@ export async function resumeIntent(
   input: OperationInput,
 ): Promise<OperationOutcome<DataResume>> {
   const { participant, room } = await resolveParticipant(pool, actor, input);
-  return withRoomLock(pool, room.id, async (db) => {
+  return withRoomLock(pool, room.id, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {

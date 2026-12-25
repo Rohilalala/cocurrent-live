@@ -245,6 +245,17 @@ export async function resolveCaller(db: Db, req: FastifyRequest): Promise<boolea
 }
 
 /**
+ * The account behind the request, or null. Nothing is kept for the handler: it looks again once
+ * the body is read, so a revocation during a slow upload still takes effect.
+ */
+export async function callerUserId(db: Db, req: FastifyRequest): Promise<string | null> {
+  if (!(await resolveCaller(db, req))) return null;
+  const actor = resolvedAhead.get(req) as BrowserActor | DeviceActor;
+  resolvedAhead.delete(req);
+  return actor.kind === "device" ? actor.userId : actor.user.id;
+}
+
+/**
  * Resolve the browser session from the cookie. The session row is re-read on
  * EVERY request, so a logout, an expiry or a revocation takes effect on the
  * very next call rather than at the next token refresh.

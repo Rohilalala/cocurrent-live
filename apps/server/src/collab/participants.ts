@@ -39,6 +39,8 @@ export type JoinDecision = "allow" | "deny" | "undecided";
 export type JoinPolicy = (request: {
   readonly actor: DeviceActor;
   readonly roomId: string;
+  /** The join's own transaction: a policy that reads must use it, not a second connection. */
+  readonly db?: PoolClient;
 }) => Promise<JoinDecision>;
 
 export const JOIN_POLICY_UNDECIDED: JoinPolicy = async () => "undecided";
@@ -241,7 +243,7 @@ export async function joinRoom(
   const roomId = res.rows[0]?.id;
   if (roomId === undefined) throw noSuchRoom();
 
-  return withRoomLock(pool, roomId, async (db) => {
+  return withRoomLock(pool, roomId, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {
@@ -301,7 +303,7 @@ async function performJoin(
 
   const room = await freshRoom(db, roomId);
   if (room.state !== "open") throw noSuchRoom();
-  const decision = await joinPolicy({ actor, roomId });
+  const decision = await joinPolicy({ actor, roomId, db });
   if (decision === "undecided") {
     throw new CollabRefusal("CAPABILITY_MISSING", "joining a room is not enabled", [
       "who may join a room is an open decision (HD-B); no production join path exists yet",

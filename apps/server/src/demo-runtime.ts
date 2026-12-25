@@ -214,6 +214,11 @@ export interface SourceSelection {
 }
 
 export interface SelectionSource {
+  /**
+   * Run a transaction that takes the room's row lock once nothing of this process is behind it,
+   * so that it waits without a connection. Around `bind` and `recording`; absent: run it now.
+   */
+  whenFree?<T>(work: () => Promise<T>): Promise<T>;
   /** The selection now. Refuses (with the excluded reasons) when nothing can be included. */
   select(db: {
     query: Pool["query"];
@@ -789,17 +794,19 @@ export class DemoRuntime {
       }).slice(0, 32)}`;
     }
 
-    const prepared = await prepareDispatch(this.options.pool, {
-      projectId: this.options.projectId,
-      requestId,
-      job: built.job,
-      ...(source !== undefined && selection !== undefined
-        ? {
-            within: (client: PoolClient, attempt: PersistedAttempt) =>
-              source.bind(client, attempt, selection),
-          }
-        : {}),
-    });
+    const prepare = () =>
+      prepareDispatch(this.options.pool, {
+        projectId: this.options.projectId,
+        requestId,
+        job: built.job,
+        ...(source !== undefined && selection !== undefined
+          ? {
+              within: (client: PoolClient, attempt: PersistedAttempt) =>
+                source.bind(client, attempt, selection),
+            }
+          : {}),
+      });
+    const prepared = await this.whenFree(prepare);
     if (!prepared.ok) return { ok: false, problems: prepared.problems };
 
     this.events.emit("candidate", {
@@ -820,6 +827,11 @@ export class DemoRuntime {
   /* ---------------------------------------------------------------------- */
   /* Execution                                                               */
   /* ---------------------------------------------------------------------- */
+
+  private whenFree<T>(work: () => Promise<T>): Promise<T> {
+    const source = this.options.selection;
+    return source?.whenFree === undefined ? work() : source.whenFree(work);
+  }
 
   /**
    * Run the current pending candidate, once, and store its actual result.
@@ -1116,35 +1128,38 @@ export class DemoRuntime {
 
     // One transaction: a room-mode source records the outcome on its room (M5 delivery vector)
     // together with the result row, never one without the other.
-    const client = await this.options.pool.connect();
-    let broken: Error | undefined;
-    try {
-      await client.query("BEGIN");
-      await this.options.selection?.recording?.(client, {
-        attemptId: result.attemptId,
-        status: result.status,
-      });
-      await client.query(
-        `INSERT INTO attempt_results
+    const { ordinal } = dispatch.dispatch.attempt;
+    await this.whenFree(async () => {
+      const client = await this.options.pool.connect();
+      let broken: Error | undefined;
+      try {
+        await client.query("BEGIN");
+        await this.options.selection?.recording?.(client, {
+          attemptId: result.attemptId,
+          status: result.status,
+        });
+        await client.query(
+          `INSERT INTO attempt_results
            (attempt_id, project_id, candidate_digest, ordinal, status, result, projection)
          VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)`,
-        [
-          result.attemptId,
-          this.options.projectId,
-          result.candidateDigest,
-          String(dispatch.dispatch.attempt.ordinal),
-          result.status,
-          JSON.stringify(result),
-          projection === null ? null : JSON.stringify(projection),
-        ],
-      );
-      await client.query("COMMIT");
-    } catch (cause) {
-      broken = await rollback(client);
-      throw cause;
-    } finally {
-      client.release(broken);
-    }
+          [
+            result.attemptId,
+            this.options.projectId,
+            result.candidateDigest,
+            String(ordinal),
+            result.status,
+            JSON.stringify(result),
+            projection === null ? null : JSON.stringify(projection),
+          ],
+        );
+        await client.query("COMMIT");
+      } catch (cause) {
+        broken = await rollback(client);
+        throw cause;
+      } finally {
+        client.release(broken);
+      }
+    });
 
     // Emit ONLY what was persisted, carrying the RESULT's own identity. The feed
     // never relabels a historical result with another attempt's identity.

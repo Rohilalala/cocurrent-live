@@ -442,7 +442,7 @@ export async function messageOperation(
   input: OperationInput,
 ): Promise<OperationOutcome<DataMessage>> {
   const { participant, room } = await resolveParticipant(pool, actor, input);
-  return withRoomLock(pool, room.id, async (db) => {
+  return withRoomLock(pool, room.id, actor.userId, async (db) => {
     const lead = await isLeadOf(db, room, actor.userId);
     const { replayed, response } = await runLedgered(
       db,
@@ -635,7 +635,7 @@ export async function ackOperation(
   input: OperationInput,
 ): Promise<OperationOutcome<DataAck>> {
   const found = await resolveParticipant(pool, actor, input);
-  return withRoomLock(pool, found.room.id, async (db) => {
+  return withRoomLock(pool, found.room.id, actor.userId, async (db) => {
     const args = input.args as {
       sessionKey?: string | null;
       throughSeq?: number | null;

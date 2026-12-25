@@ -1324,7 +1324,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     // Retention moves above that session's cursor: every event so far is pruned.
     const pruneFrom = (await head()) + 1;
     expect(behindCursor).toBeLessThan(pruneFrom - 1);
-    await withRoomLock(pool, room.id, (db) => pruneEvents(db, room.id, pruneFrom));
+    await withRoomLock(pool, room.id, null, (db) => pruneEvents(db, room.id, pruneFrom));
     // One retained notice after the floor, which the stable state does not show.
     await contest(p2, "task.ui", "src/consumer.ts", "src/producer.ts");
     const retained = await head();
@@ -1930,7 +1930,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const c = `m6q3-c-${randomUUID()}`;
     expect((await hook(q3, "SessionStart", c)).code).toBe(0);
     const third = await sendMsg(await rotate(3), q3, "Q3-third open question");
-    await withRoomLock(pool, room.id, (db) => pruneEvents(db, room.id, third.eventSeq + 1));
+    await withRoomLock(pool, room.id, null, (db) => pruneEvents(db, room.id, third.eventSeq + 1));
     const resynced = must(parse((await hook(q3, "UserPromptSubmit", c)).stdout));
     const fresh = must(parse((await hook(q3, "SessionStart", `m6q3-d-${randomUUID()}`)).stdout));
     for (const out of [resynced, fresh]) {
@@ -2040,7 +2040,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const sent = await sendMsg(p1, p2, "R2: can I rename the table?");
     const resolution = await resolveMsg(p2, sent.message.messageId);
     // Retention moves above the session's cursor but keeps the resolution.
-    await withRoomLock(pool, room.id, (db) => pruneEvents(db, room.id, resolution));
+    await withRoomLock(pool, room.id, null, (db) => pruneEvents(db, room.id, resolution));
     const resynced = must(parse((await hook(p1, "UserPromptSubmit", behind)).stdout));
     expect(resynced.kind).toBe("full");
     expect(resynced.text).toContain(resolvedLine(resolution, sent.message.messageId));
@@ -2085,7 +2085,9 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
         (await sendMsg(await rotate(n), q4, `Q4-${String(n)} open question`)).message.messageId,
       );
     }
-    await withRoomLock(pool, room.id, async (db) => pruneEvents(db, room.id, (await head()) + 1));
+    await withRoomLock(pool, room.id, null, async (db) =>
+      pruneEvents(db, room.id, (await head()) + 1),
+    );
     const fresh = must(parse((await hook(q4, "SessionStart", `m6q4-${randomUUID()}`)).stdout));
     expect(fresh.events).toEqual([]); // every notice was pruned
     for (const id of ids.slice(0, 10)) expect(fresh.text).toContain(`- ${id} (revision 1)`);
@@ -2570,7 +2572,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     for (const id of ids) expect(all).toContain(id);
 
     // Retention drops the notice; the lagging session and a new one recover the offer from state.
-    await withRoomLock(pool, roomId, (db) => pruneEvents(db, roomId, offeredSeq + 1));
+    await withRoomLock(pool, roomId, null, (db) => pruneEvents(db, roomId, offeredSeq + 1));
     const resynced = must(parse((await hook(r, "UserPromptSubmit", lagging)).stdout));
     const afterPrune = must(parse((await hook(r, "SessionStart", rcSession("ho-late"))).stdout));
     for (const out of [resynced, afterPrune]) {

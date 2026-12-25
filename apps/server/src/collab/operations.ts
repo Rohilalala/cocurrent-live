@@ -16,6 +16,7 @@ import {
 import { requireDevice, type DeviceActor } from "../pilot/auth.js";
 import { holdsCredential } from "../pilot/credential-gate.js";
 import { PilotError } from "../pilot/errors.js";
+import { databaseBusy } from "../pool.js";
 import {
   declareIntent,
   inspectTasks,
@@ -51,6 +52,7 @@ import { planOperation } from "./plan.js";
  */
 
 export const OPERATIONS_BODY_LIMIT = 65_536;
+const BUSY = "the server is busy; retry shortly";
 
 interface OperationDeps {
   readonly pool: Pool;
@@ -170,6 +172,7 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
           .send(errorEnvelope(operation, "unknown", "INVALID_INPUT", message));
       }
       req.log.error({ err: err.name, sqlstate: sqlState(err) }, "collaboration operation failed");
+      if (databaseBusy(err)) return send(reply, operation, "unknown", "OFFLINE", BUSY);
       return send(reply, operation, "unknown", "INTERNAL", "internal error");
     });
 
@@ -239,6 +242,7 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
             { err: (cause as Error).name, sqlstate: sqlState(cause) },
             "collaboration operation failed",
           );
+          if (databaseBusy(cause)) return send(reply, operation, requestId, "OFFLINE", BUSY);
           return send(reply, operation, requestId, "INTERNAL", "internal error");
         }
         const envelope = {

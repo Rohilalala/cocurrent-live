@@ -12,7 +12,13 @@ export class PilotError extends Error {
   readonly code: PilotErrorCode;
   readonly details: readonly string[];
 
-  constructor(code: PilotErrorCode, message: string, details: readonly string[] = []) {
+  /** `over`: a status other than the code's own, for a client that reads only the status. */
+  constructor(
+    code: PilotErrorCode,
+    message: string,
+    details: readonly string[] = [],
+    private readonly over?: 503,
+  ) {
     super(message);
     this.name = "PilotError";
     this.code = code;
@@ -20,7 +26,7 @@ export class PilotError extends Error {
   }
 
   get status(): number {
-    return PILOT_STATUS_BY_CODE[this.code];
+    return this.over ?? PILOT_STATUS_BY_CODE[this.code];
   }
 }
 

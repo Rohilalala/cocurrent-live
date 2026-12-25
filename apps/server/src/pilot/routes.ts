@@ -35,6 +35,8 @@ import {
 import { ANONYMOUS_BODY_LIMIT, refuseCredentials } from "./credential-gate.js";
 import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js";
 import { registerProjectRoutes } from "./project-routes.js";
+import { RETRY_AFTER_SECONDS, capHeavyRequests } from "./inflight.js";
+import { databaseBusy } from "../pool.js";
 import { registerCollabOperations } from "../collab/operations.js";
 import type { JoinPolicy } from "../collab/participants.js";
 import { registerCollabDelivery } from "../collab/delivery.js";
@@ -69,6 +71,8 @@ export interface PilotDeps {
     /** Room verification (M4). Absent: every room reports setup_required. */
     readonly verification?: CollabVerification;
   };
+  /** Large requests in flight by member (inflight.ts); a test hands one in to read the counts. */
+  readonly heavyHeld?: Map<string, number>;
 }
 
 export const ok = <T>(reply: FastifyReply, data: T, status = 200): FastifyReply =>
@@ -120,7 +124,15 @@ const USERNAME = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
   void app.register(
     async (scope: FastifyInstance) => {
-      scope.setErrorHandler(async (err: FastifyError, req, reply) => {
+      scope.setErrorHandler(async (thrown: FastifyError, req, reply) => {
+        let err = thrown;
+        if (databaseBusy(err)) {
+          req.log.error({ err }, "too busy to serve");
+          void reply.header("retry-after", String(RETRY_AFTER_SECONDS));
+          // 503 so that any client sends it again, companions of every age included.
+          const busy = "the server is busy; retry shortly";
+          err = new PilotError("RATE_LIMITED", busy, ["SERVER_BUSY"], 503) as never;
+        }
         if (err instanceof PilotError) {
           return reply.code(err.status).send({
             ok: false,
@@ -177,6 +189,9 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
           error: { code: "NOT_FOUND", message: "no such route", requestId: req.id },
         }),
       );
+
+      // CC-024: one member's large requests are bounded, before their bodies are read.
+      capHeavyRequests(scope, deps.pool, deps.heavyHeld);
 
       // CC-021: before every handler, the child scopes' routes included.
       scope.addHook("preHandler", refuseCredentials(deps.pool));

@@ -365,7 +365,7 @@ export async function offerHandoff(
   input: OperationInput,
 ): Promise<OperationOutcome<DataHandoff>> {
   const { room } = await resolveParticipant(pool, actor, input);
-  return withRoomLock(pool, room.id, async (db) => {
+  return withRoomLock(pool, room.id, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {
@@ -589,7 +589,7 @@ export async function decideHandoff(
   input: OperationInput,
 ): Promise<OperationOutcome<DataHandoffAccept>> {
   const { room } = await resolveParticipant(pool, actor, input);
-  const outcome = await withRoomLock(pool, room.id, async (db) => {
+  const outcome = await withRoomLock(pool, room.id, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {

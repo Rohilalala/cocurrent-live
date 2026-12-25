@@ -1,5 +1,6 @@
 import type { GraphNode, RequirementsGraph } from "@cocurrent/context";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { whenRoomsFree } from "../collab/rooms.js";
 import {
   approveSpecProposal,
   readApprovedSpec,
@@ -266,20 +267,28 @@ export function registerReviewRoutes(app: FastifyInstance, deps: PilotDeps): voi
       const body = bodyObject(req);
       rejectUnknown(body, ["expectedProposalDigest", "expectedRevision", "password"]);
       const userId = await requireDecider(pool, access, body.password);
-      const result = await approveSpecProposal(
-        pool,
-        { kind: "user", userId },
-        {
-          pilotProjectId: access.projectId,
-          proposalId,
-          expectedProposalDigest: body.expectedProposalDigest,
-          expectedRevision: body.expectedRevision,
-        },
-        {
-          surface: "browser",
-          sessionId: access.actor.kind === "user" ? access.actor.sessionId : "",
-        },
-      ).catch((cause: unknown) => {
+      // Approval locks every open room of the project: it waits for them before it holds anything.
+      const open = await pool.query<{ id: string }>(
+        "SELECT id FROM collab_rooms WHERE pilot_project_id = $1 AND state = 'open'",
+        [access.projectId],
+      );
+      const approve = () =>
+        approveSpecProposal(
+          pool,
+          { kind: "user", userId },
+          {
+            pilotProjectId: access.projectId,
+            proposalId,
+            expectedProposalDigest: body.expectedProposalDigest,
+            expectedRevision: body.expectedRevision,
+          },
+          {
+            surface: "browser",
+            sessionId: access.actor.kind === "user" ? access.actor.sessionId : "",
+          },
+        );
+      const rooms = open.rows.map((r) => r.id);
+      const result = await whenRoomsFree(rooms, userId, approve).catch((cause: unknown) => {
         throw specError(cause);
       });
       if (!result.replayed) {

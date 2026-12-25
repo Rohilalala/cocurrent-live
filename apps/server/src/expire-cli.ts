@@ -271,7 +271,7 @@ async function expireRows(
   days: number,
   into: ProjectExpiry,
 ): Promise<boolean> {
-  const gone = await withRoomLock(pool, room.id, async (db) => {
+  const gone = await withRoomLock(pool, room.id, null, async (db) => {
     const snapshots = await db.query(
       `WITH ${OLD}
        DELETE FROM session_snapshots s
@@ -386,6 +386,7 @@ async function expireFiles(
   const after = await withRoomLock(
     pool,
     room.id,
+    null,
     async (db) =>
       (
         await db.query<{ session_id: string; sequence: string }>(
@@ -406,7 +407,7 @@ async function expireFiles(
   await step?.("scanned", room.ws);
   for (let at = 0; at < unnamed.length; at += FILES) {
     const batch = unnamed.slice(at, at + FILES);
-    await withRoomLock(pool, room.id, async (db) => {
+    await withRoomLock(pool, room.id, null, async (db) => {
       const since = await namedSince(db, room, after, batch);
       add(into.kept, "blobs: named by a kept snapshot", since.size);
       for (const name of batch.filter((f) => !since.has(f))) {

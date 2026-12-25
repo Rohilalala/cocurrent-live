@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { contributionView, scopeDigest } from "@cocurrent/analysis";
 import { signManifest } from "@cocurrent/contracts";
 import { freshRoom } from "../src/collab/participants.js";
@@ -68,8 +68,20 @@ describe.skipIf(DATABASE_URL === "")(
     let fx: M4Fixture;
     let server: Server;
 
-    const op = (p: Party, name: string, args: Record<string, unknown>, requestId?: string) =>
-      operation(server.origin, p.device, name, args, requestId === undefined ? {} : { requestId });
+    const op = (
+      p: Party,
+      name: string,
+      args: Record<string, unknown>,
+      requestId?: string,
+      at?: Server,
+    ) =>
+      operation(
+        (at ?? server).origin,
+        p.device,
+        name,
+        args,
+        requestId === undefined ? {} : { requestId },
+      );
 
     const roomIn = (project: string, profileId: string) =>
       fixtureRoom(pool, project, { epochId: EPOCH, baseCommit: BASE, profileId });
@@ -141,12 +153,14 @@ describe.skipIf(DATABASE_URL === "")(
       handoff: Record<string, any>,
       decision = "accept",
       requestId?: string,
+      at?: Server,
     ) =>
       op(
         p,
         "handoff.accept",
         { handoffId: handoff.handoffId, expectedRevision: handoff.revision, decision },
         requestId,
+        at,
       );
     const offersSeenBy = async (p: Party) =>
       ((await op(p, "status", {})).json.data?.handoffs ?? []) as Record<string, any>[];
@@ -435,13 +449,13 @@ describe.skipIf(DATABASE_URL === "")(
         return false;
       };
       /** Hold the room row, fire every accept, prove they all WAIT in the database, release. */
-      async function race(h: Record<string, any>, callers: Party[]) {
+      async function race(h: Record<string, any>, callers: Party[], at = (_i: number) => server) {
         const holder = await pool.connect();
         try {
           await holder.query("BEGIN");
           await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [room.id]);
           const racing = callers.map((p, i) =>
-            decide(p, h, "accept", `rq.m7.race.${h.handoffId.slice(3, 11)}.${String(i)}`),
+            decide(p, h, "accept", `rq.m7.race.${h.handoffId.slice(3, 11)}.${String(i)}`, at(i)),
           );
           expect(await waiting(callers.length)).toBe(true);
           await holder.query("COMMIT");
@@ -459,7 +473,19 @@ describe.skipIf(DATABASE_URL === "")(
         expect(await claimRow(h.claimIds[0])).toMatchObject({ owner: winner, state: "live" });
       }
       // PLAN's gate: at least six callers on one offer, every one observed waiting in the database.
-      const crowd = await race(offers[6]!, [p2, p3, p2, p3, p2, p3]);
+      // A server lets two per room into the database (rooms.ts), so six take three servers, each
+      // with its own modules and so its own line: among them only the row lock decides.
+      const servers = [server];
+      for (let i = 0; i < 2; i += 1) {
+        vi.resetModules();
+        const fresh = await import("./support/m4-fixture.js");
+        servers.push(await fresh.startServer(pool));
+      }
+      const crowd = await race(
+        offers[6]!,
+        [p2, p3, p2, p3, p2, p3],
+        (i) => servers[i >> 1]!,
+      ).finally(() => Promise.all(servers.slice(1).map((s) => s.app.close())));
       expect(crowd.filter((a) => a.status === 200)).toHaveLength(1);
       expect(crowd.filter((a) => codeOf(a) === "HANDOFF_NOT_OPEN")).toHaveLength(5);
       // No claim ever has two owners (and the partial unique index would refuse one).
