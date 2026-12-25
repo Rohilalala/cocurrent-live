@@ -854,7 +854,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
   });
 
   test(
-    "a flood of stated blocks from one member leaves one waiting past the deadline, and others served",
+    "a flood of stated blocks from one member stays bounded past the deadline, and others are served",
     async () => {
       const who = await blocked("cap-beat-flood");
       const release = await holdRows("SELECT 1 FROM collab_rooms WHERE id = $1 FOR UPDATE", [
@@ -873,9 +873,10 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         // At most the member's line, their places and the one that is kept.
         expect(waiting()).toBeLessThanOrEqual(most);
         expect(await othersAreServed()).toBeLessThan(2_000);
-        await sleep(TURN_DEADLINE_MS);
-        // The two in PostgreSQL behind the row hold the room's places; one more is kept.
-        expect(waiting()).toBeLessThanOrEqual(ROOM_CONNECTIONS + 1);
+        // Past the deadline, short of the pool's 15 s statement timeout.
+        await sleep(TURN_DEADLINE_MS + 500);
+        // What has the member's places, and the one that is kept: not the rest of the line.
+        expect(waiting()).toBeLessThanOrEqual(MEMBER_CONNECTIONS + 1);
         expect(waiting()).toBeGreaterThan(0);
         await release();
         const answers = await Promise.all(flood.map((f) => f.answer));
