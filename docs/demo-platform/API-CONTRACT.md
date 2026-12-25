@@ -153,8 +153,11 @@ POST /pilot/v1/devices/:id/revoke       (browser session)
    (8 characters from an unambiguous alphabet, shown as `XXXX-XXXX`), a
    high-entropy `pollSecret`, `expiresAt` (10 minutes), and
    `verificationPath` (`/devices/pair`). `deviceName` is 1 to 120 characters with
-   something visible and no control, bidirectional or invisible formatting
-   character, or `INVALID_INPUT`. **The `pollSecret` stays in the
+   something visible and no control or bidirectional formatting character, and
+   no invisible character except where it changes what is drawn (joiners in
+   scripts and emoji that use them, variation selectors, the England, Scotland
+   and Wales flags), or `INVALID_INPUT`. Left-to-right and right-to-left marks
+   are dropped and runs of spaces of any width become one ordinary space. **The `pollSecret` stays in the
    connector's private storage; it is never printed, never written where a
    model can read it, and never shown in the dashboard.**
 2. The connector polls `GET /pilot/v1/device-pairings/:id` with header
