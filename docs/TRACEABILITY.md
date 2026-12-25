@@ -1,6 +1,6 @@
 # Requirements traceability
 
-Living record for ticket CC-041. Updated 2026-12-25 from `git log --first-parent origin/uat` (at `832d0a7`), the pull requests merged into `uat` (#10 to #67) and their descriptions. Status vocabulary: IMPLEMENTED → READY_FOR_REVIEW → VERIFIED_FOR_CANDIDATE → ACCEPTED_FOR_RELEASE → DEPLOYED. A draft pull request is READY_FOR_REVIEW at most. **No requirement is verified on a release candidate yet**: the pull requests below are merged into `uat`, but no candidate has been assembled, so no status here goes above READY_FOR_REVIEW. CC-018, CC-019, CC-021 and CC-024 are complete on `uat`.
+Living record for ticket CC-041. Updated 2026-12-25 from `git log --first-parent origin/uat` (at `52d98eb`), the pull requests merged into `uat` (#10 to #68) and their descriptions. Status vocabulary: IMPLEMENTED → READY_FOR_REVIEW → VERIFIED_FOR_CANDIDATE → ACCEPTED_FOR_RELEASE → DEPLOYED. A draft pull request is READY_FOR_REVIEW at most. **No requirement is verified on a release candidate yet**: the pull requests below are merged into `uat`, but no candidate has been assembled, so no status here goes above READY_FOR_REVIEW. CC-018, CC-019, CC-021 and CC-024 are complete on `uat`.
 
 ## Tickets → pull requests
 
@@ -25,13 +25,14 @@ Living record for ticket CC-041. Updated 2026-12-25 from `git log --first-parent
 | CC-021 Retention, audit, data | #20, #53, #55, #56, #60, #61, #63, #65 | READY_FOR_REVIEW | Inventory with drift test; credential refusal in written text; export, expiry, deletion with 30-day undo; append-only audit | Owner decisions listed in `docs/DATA-INVENTORY.md` (retention periods, log age, output redaction, off-host backup) |
 | CC-023 Capacity | #41 | READY_FOR_REVIEW | Laptop baseline and rerunnable harness (`docs/CAPACITY.md`) | Target-host run; owner decision on targets |
 | CC-024 Abuse matrix | #23, #67, and the follow-up that carries this update | READY_FOR_REVIEW | Matrix with positive controls (docs/SECURITY.md); cap on large requests and room-lock turns; a sweep of every registered route; fixed: 500s under one member's load, a pass for a check that never ran, a capture block lost in a busy room. Candidate `process.exit(0)` recording a pass was fixed in #23 (`ad4ecff`), now held by `trusted-check.test.ts` | CR-06 (CC-027); no general request rate limit; members keeping eight turns busy in slow rooms can delay others' room work (not requests that take no room lock) |
+| CC-031 Accessibility, narrow views | #68 | READY_FOR_REVIEW | Browser review with repairs and regression tests (`docs/ACCESSIBILITY.md`) | No screen reader was run; other open items are in `docs/ACCESSIBILITY.md` |
 | CC-035 Measured bottleneck | #46, #47, #51 | READY_FOR_REVIEW | Named statements, before and after in `docs/CAPACITY.md` | Measured on a laptop from CC-023; no partner workload yet (CC-033) |
 | CC-036 Customer guide | #22 | READY_FOR_REVIEW | Commands checked against source | The guide is a draft; independent user validation (CC-020/033) |
 | CC-039 Supply chain | #17 | READY_FOR_REVIEW | Audit, licenses, SBOM script | `fastify` and `fast-uri` updates not applied; exceptions SC-EX-1/2 expired 2026-10-20; license and notices file are owner decisions |
 | CC-041 Traceability | #27 | READY_FOR_REVIEW | This file | Kept current at every merge |
 | Review gap G09 docs | #25 | READY_FOR_REVIEW | Six stale statements corrected | `/devices/pair` link (code) |
 
-Not started (no pull request merged into `uat`): CC-012, CC-017, CC-020, CC-022, CC-025–034, CC-037–038, CC-040, CC-042–052 (hosting, spend, people or later milestones).
+Not started (no pull request merged into `uat`): CC-012, CC-017, CC-020, CC-022, CC-025–030, CC-032–034, CC-037–038, CC-040, CC-042–052 (hosting, spend, people or later milestones).
 
 Merged without a ticket number: live conflict engine (#11, #28), device hygiene (#29), capture-blocked signal (#42), companion and connector fixes (#52, #57, #62) and smaller corrections (#30, #33, #35, #38, #44, #49, #50, #54, #58, #59).
 
@@ -50,14 +51,14 @@ Merged without a ticket number: live conflict engine (#11, #28), device hygiene 
 | R09 Isolation | #12, #13, #23 | Separate worker (D07) |
 | R10 Replay and failure | #19, #21, #66 | Game day (CC-037) |
 | R11 Handoff and departure | #19, #21, #66 | Closed: D10 decided |
-| R12 Truthful states | #24 (room view fix), #31 (dashboard refresh), #42 | Accessible error and status paths (CC-022, CC-031) |
+| R12 Truthful states | #24 (room view fix), #31 (dashboard refresh), #42, #68 | Onboarding and status paths (CC-022); screen reader check |
 | R13 Client qualification | #14 | Operator runs per exact version (CC-017) |
 | R14 Repeatable builds | #15, #26, #48, #17 | Immutable image in a registry; provenance |
 | R15 Upgrade recovery | #26, #48, #39, #43 | Restore rehearsed on a real host; backup schedule |
 | R16 Detect failures | #24 (`/readyz`), #36 (metrics, alert rules) | Scraping and an acknowledged alert on staging (CC-013) |
 | R17 Data boundaries | #13, #20, #23, #53, #56, #60, #61, #63 | Retention decisions (`docs/DATA-INVENTORY.md`) |
 | R18 Capacity | Laptop baseline and rerunnable harness (#41), named statements (#46) | Target-host run of the same command; owner decision on targets or reduced limits |
-| R19 Accessibility | — | CC-031 |
+| R19 Accessibility | #68 | Screen reader, real phone and Windows High Contrast checks by a person (`docs/ACCESSIBILITY.md`) |
 | R20 Paid limits | — | CC-025–029 (conditional) |
 | R21 Customer can self-serve | #22, #25 | User validation (CC-020, CC-033) |
 | R22 Traceability | this file | Kept current at every merge |
