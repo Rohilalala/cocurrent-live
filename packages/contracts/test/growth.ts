@@ -11,7 +11,11 @@ export function growth<T>(make: (n: number) => T, run: (input: T) => unknown, n:
     for (let i = 0; i < count; i += 1) run(input);
     return (performance.now() - started) / count;
   };
-  const count = Math.max(1, Math.ceil(2 / Math.max(ms(small, 1), 0.001)));
+  // Sized by doubling, not from one call: the first call is cold, 30 times slower than the rest
+  // for a short scan, which made samples of 0.05 ms and a ratio of 12 for linear work (CI). The
+  // faster of two, so a pause cannot end it early either. It also warms `run` up.
+  let count = 1;
+  while (Math.min(ms(small, count), ms(small, count)) * count < 2) count *= 2;
   let atN = Infinity;
   let at4N = Infinity;
   for (let r = 0; r < 7; r += 1) {
