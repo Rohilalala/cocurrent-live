@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // CycloneDX 1.5 SBOM of the pnpm workspace, written to stdout (docs/SUPPLY-CHAIN.md).
+// It does not cover website/, which has its own package-lock.json.
 //   corepack pnpm install --frozen-lockfile && node scripts/sbom.mjs > sbom.cdx.json
 // Versions come from `pnpm list`, hashes from pnpm-lock.yaml integrity, licenses from the
 // installed package.json. scope=required: reachable from a workspace's production
