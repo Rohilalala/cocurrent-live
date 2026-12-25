@@ -195,9 +195,10 @@ approve anything.
 
 Authorisation, identical for both:
 
-* The caller must be a **member of the pairing's project** (any authority) or a
-  Product Admin. A non-member gets `NOT_FOUND`, never `FORBIDDEN` — a
-  non-member must not be able to learn that a code exists.
+* The caller must be a **member of the pairing's project** (any authority). A
+  Product Admin who is not a member gets the same `NOT_FOUND` as any other
+  non-member, never `FORBIDDEN` — a non-member must not be able to learn that a
+  code exists. (The operator sees no company content: company-dashboard SPEC D4.)
 * An unknown, malformed or expired code is `NOT_FOUND`, with one exception: a
   code that exists and has expired answers `NOT_FOUND` on preview and
   `CONFLICT` on approve, because by then the caller has already been shown it.

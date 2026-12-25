@@ -135,7 +135,8 @@ that is a member of the project.
 then **Pair a device**), sign in, and type the code. **Check code** shows the device name, project
 and company, and when the code expires; compare them with what you ran, then **Approve this
 device**. The page never takes a code from a link, and you should never type one somebody sent
-you. The device name is whatever the asking machine called itself. After too many tries the page says so: wait 5 minutes. The waiting `pair` then prints:
+you. The device name is whatever the asking machine called itself. After too many tries the page
+says so: wait 5 minutes. The waiting `pair` then prints:
 
 ```
   Approved. This device is now paired to project <name>.

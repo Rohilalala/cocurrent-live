@@ -18,6 +18,12 @@ import {
  */
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
+/** What a refusal says, apart from the request's own id. */
+const said = (res: { status: number; json: Record<string, any> }) => [
+  res.status,
+  res.json.error?.code,
+  res.json.error?.message,
+];
 
 describe.skipIf(DATABASE_URL === "")("the account a page shows", () => {
   let pool: Pool;
@@ -196,6 +202,40 @@ describe.skipIf(DATABASE_URL === "")("the account a page shows", () => {
     expect((await ask("approver", "approver", "GET", "/me")).status).toBe(200);
     const gone = await ask("pm", "engineer", "GET", "/me");
     expect(gone.status, gone.text).toBe(401);
+  });
+
+  test("the operator pairs a device only as a member of the project, like anyone else", async () => {
+    cookies.set("operator", await signIn("operator"));
+    const userCode = (await pairing("operator-laptop")).json.data.userCode as string;
+    const both = async () => {
+      const answers = [];
+      for (const step of ["preview", "approve"])
+        answers.push(
+          await ask("operator", "operator", "POST", `/device-pairings/${step}`, { userCode }),
+        );
+      return answers;
+    };
+    const unknown = await ask("operator", "operator", "POST", "/device-pairings/preview", {
+      userCode: "ZZZZ-ZZZZ",
+    });
+    for (const res of await both()) expect(said(res)).toEqual(said(unknown));
+    expect(unknown.status).toBe(404);
+    expect(
+      await count("pilot_device_pairings WHERE user_code = $1 AND state = 'pending'", [userCode]),
+    ).toBe(1);
+
+    // A LABELLED FIXTURE membership: the same operator, now in the project.
+    await pool.query(
+      `INSERT INTO pilot_company_members (organization_id, user_id, role)
+       VALUES ($1, $2, 'member')`,
+      [fx.north, fx.ids.operator],
+    );
+    await pool.query(
+      `INSERT INTO pilot_memberships (id, project_id, user_id, authority, task_role)
+       VALUES (gen_random_uuid(), $1, $2, 'member', 'support')`,
+      [fx.billing, fx.ids.operator],
+    );
+    for (const res of await both()) expect(res.status, res.text).toBe(200);
   });
 
   test("a device name must be something a person can read", async () => {

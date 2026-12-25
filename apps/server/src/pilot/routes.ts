@@ -1085,7 +1085,7 @@ function registerPairingRoutes(app: FastifyInstance, deps: PilotDeps): void {
     );
     const row = res.rows[0];
     // A non-member must not learn that a code exists.
-    if (row === undefined || (!row.is_member && !user.is_product_admin)) {
+    if (row === undefined || !row.is_member) {
       throw notFound("no such pairing code");
     }
     return { row, userCode };
