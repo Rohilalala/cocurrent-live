@@ -218,8 +218,9 @@ alphabet and expire in 10 minutes.
 returned to the browser**. The credential is issued to the connector on its
 next poll, once, against the `pollSecret`.
 
-`GET /pilot/v1/devices` lists the caller's own devices; a PM or Admin sees all
-devices in projects they may administer. `POST /pilot/v1/devices/:id/revoke`
+`GET /pilot/v1/devices` lists the caller's own devices; a PM also sees all
+devices in their projects. Being the operator adds nothing to the list
+(company-dashboard SPEC D4). `POST /pilot/v1/devices/:id/revoke`
 sets `revokedAt`.
 
 ## 5. Administration routes

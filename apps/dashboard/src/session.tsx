@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { api, ApiError, newSession, onAccountChanged, onSignedOut, setAccount } from "./api.js";
-import { navigate } from "./router.js";
+import { navigate, onNavigate } from "./router.js";
 import { applyTheme, themesApplied, type Theme } from "./theme.js";
 import type { Me, ProjectSummary } from "./types.js";
 
@@ -37,7 +37,9 @@ export function sessionControl(show: (session: Session, startOver?: boolean) => 
   // The account whose pages this tab last showed, until it signs out.
   let shown: string | null = null;
   let switched = false;
+  let last: Session = { status: "loading" };
   const set = (session: Session, startOver?: boolean) => {
+    last = session;
     signedIn = session.status === "signedIn";
     show(session, startOver);
   };
@@ -115,6 +117,12 @@ export function sessionControl(show: (session: Session, startOver?: boolean) => 
       forget();
       return refresh();
     },
+    /** The person went on from the start page: they have read that the account changed. */
+    movedOn: () => {
+      if (last.status !== "signedIn" || last.switched !== true) return;
+      switched = false;
+      set({ status: "signedIn", me: last.me });
+    },
     /** Re-read who is signed in, while someone is: memberships and roles change elsewhere. */
     recheck: () => (signedIn ? refresh() : Promise.resolve()),
     /** The provider is gone. */
@@ -156,6 +164,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => startSession(control), [control]);
+  useEffect(
+    () =>
+      onNavigate(() => {
+        if (window.location.pathname !== "/") control.movedOn();
+      }),
+    [control],
+  );
 
   const { refresh, signIn, signOut } = control;
   return <Ctx.Provider value={{ session, refresh, signIn, signOut }}>{children}</Ctx.Provider>;

@@ -1075,31 +1075,81 @@ export interface PilotProposalResult {
 export const PILOT_DEVICE_NAME_CHARS = 120;
 
 /**
- * What a device name may not hold: control characters (NUL included), line and paragraph
- * separators, lone surrogates, and formatting characters that show as nothing but move or hide
- * the text around them (bidirectional controls, zero-width characters, blank fillers). The name is
- * typed by whoever asks to be paired and read by the person deciding whether to approve it.
+ * A device name is typed by whoever asks to be paired and read by the person deciding whether to
+ * approve it, so it may hold nothing that hides or reorders text: no control character, line or
+ * paragraph separator or lone surrogate, and no invisible character (Unicode's default-ignorable
+ * ones, unassigned included, and the few other format characters that draw nothing) except where
+ * it changes what is drawn:
+ *
+ * - U+200C or U+200D between two letters of a joined script (Arabic, Syriac, N'Ko, Adlam, Rohingya);
+ * - U+200D after a virama, or before one; U+200C after a virama with a letter following (Indic);
+ * - U+200D between two pictographs (joined emoji);
+ * - a variation selector after a character it restyles;
+ * - tag characters spelling the flags of England, Scotland and Wales.
  */
-const UNSHOWABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0]/gu;
+// ponytail: judged by the neighbours' kind, not by font tables, so a joiner or selector a font
+// ignores between two such characters still passes. Name the pairs if look-alikes ever matter.
+const JOINED =
+  /(?=[\p{L}\p{M}])[\p{scx=Arab}\p{scx=Syrc}\p{scx=Nkoo}\p{scx=Adlm}\p{scx=Rohg}]/u.source;
+const VIRAMA = /[\u094d\u09cd\u0a4d\u0acd\u0b4d\u0bcd\u0c4d\u0ccd\u0d4d\u0dca\u1039\u103a\u17d2]/u
+  .source;
+const INDIC = /(?=[\p{L}\p{M}])[\u0900-\u0dff\u1000-\u109f\u1780-\u17ff]/u.source;
+const DRAWN = [
+  `(?<=${JOINED})[\\u200c\\u200d](?=${JOINED})`,
+  `(?<=${VIRAMA})\\u200d`,
+  `(?<=${VIRAMA})\\u200c(?=${INDIC})`,
+  `(?<=${INDIC})\\u200d(?=${VIRAMA})`,
+  `(?<=\\p{Extended_Pictographic}[\\p{Emoji_Modifier}\\ufe0f]?)\\u200d(?=\\p{Extended_Pictographic})`,
+  `(?<=(?!\\p{Emoji_Presentation})\\p{Extended_Pictographic})\\ufe0f`,
+  `(?<=\\p{Emoji_Presentation})\\ufe0e`,
+  `(?<=[0-9#*])\\ufe0f(?=\\u20e3)`,
+  `(?<=\\p{Unified_Ideograph})[\\ufe00-\\ufe02\\u{e0100}-\\u{e01ef}]`,
+  `(?<=\\p{sc=Mongolian})[\\u180b-\\u180d\\u180f]`,
+].join("|");
+/** The three subdivision flags any font draws: a black flag, "gbeng"/"gbsct"/"gbwls" in tags. */
+const FLAG = /\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/u
+  .source;
+const HIDING =
+  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\ufff9-\ufffb\u{13430}-\u{1343f}]/u
+    .source;
+/** A whole flag (kept, as $1), or one character that may not be where it is. */
+const UNSHOWABLE = new RegExp(`(${FLAG})|(?!${DRAWN})${HIDING}`, "gu");
 /** Something a person can see: not a space, a mark on nothing, or a blank Braille cell. */
 const VISIBLE = /[^\p{White_Space}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
+/**
+ * What is mended rather than refused: pasted direction marks and a half-space after a letter or
+ * digit that never joins the next one (both common in typed text, both invisible) are dropped,
+ * and a run of spaces of any width is one ordinary space, so a name cannot wrap into what looks
+ * like another row. Apply before deviceNameProblem.
+ */
+export function tidyDeviceName(name: string): string {
+  return name
+    .replace(/[\u061c\u200e\u200f]/g, "")
+    .replace(
+      /(?<=[\u0621-\u0625\u0627\u0629\u062f-\u0632\u0648\u0660-\u0669\u0688\u0691\u0698\u06d2\u06f0-\u06f9])\u200c+/g,
+      "",
+    )
+    .replace(/[\p{Zs}\u2800]+/gu, " ");
+}
+
 /** Why `name` can't be a device name, or null. */
 export function deviceNameProblem(name: string): string | null {
-  UNSHOWABLE.lastIndex = 0;
-  if (UNSHOWABLE.test(name))
+  if (name.replace(UNSHOWABLE, "$1") !== name)
     return "deviceName holds a control or invisible formatting character; use plain text";
   return VISIBLE.test(name) ? null : "deviceName has no visible character";
 }
 
 /** A name built from a user and folder name, made acceptable: what can't be shown is dropped. */
 export function cleanDeviceName(name: string): string {
-  const cleaned = name.replace(UNSHOWABLE, "").trim();
+  const cleaned = tidyDeviceName(name).replace(UNSHOWABLE, "$1").trim();
   // Cut by code point, so no character is halved.
   let short = "";
   for (const c of cleaned) {
     if (short.length + c.length > PILOT_DEVICE_NAME_CHARS) break;
     short += c;
   }
+  // The cut can leave a joiner at the end, or half a flag.
+  short = short.replace(UNSHOWABLE, "$1").trim();
   return VISIBLE.test(short) ? short : "device";
 }
