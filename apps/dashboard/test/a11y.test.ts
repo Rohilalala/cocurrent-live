@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { createElement, type ReactElement, type ReactNode } from "react";
+import { createElement, useState, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ApiError, newSession } from "../src/api.js";
@@ -14,6 +14,11 @@ import { useApi } from "../src/useApi.js";
 
 // The accessibility repairs of CC-031 (docs/ACCESSIBILITY.md). No DOM library here: focus is
 // tested against the few things it asks of a document, pages as static markup.
+// The palette's query is set through useState; the rest of React is real.
+vi.mock("react", async (original) => {
+  const react = await original<typeof import("react")>();
+  return { ...react, useState: vi.fn(react.useState) };
+});
 vi.mock("../src/useApi.js", async (original) => ({
   ...(await original<typeof import("../src/useApi.js")>()),
   useApi: vi.fn(),
@@ -268,10 +273,12 @@ describe("names, headings and announcements", () => {
     expect(page).toContain('<ul class="rows" aria-live="polite"><li aria-atomic="true">');
   });
 
-  test("the palette says that nothing matches, outside the listbox", () => {
-    const page = html(createElement(CommandPalette, { projectId: null }) as ReactNode as never);
-    const list = page.slice(page.indexOf('role="listbox"'));
-    expect(list).not.toContain("Nothing matches");
+  test("the palette says that nothing matches, in a live region beside the listbox", () => {
+    // The palette's first state is the query.
+    vi.mocked(useState).mockImplementationOnce(() => ["zzzz", () => undefined] as never);
+    const page = html(createElement(CommandPalette, { projectId: null }));
+    expect(page).toMatch(/<div role="status"><p class="empty">Nothing matches/);
+    expect(page).toMatch(/role="listbox" aria-label="Results"><\/ul>/);
   });
 });
 
