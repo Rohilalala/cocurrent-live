@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, newSession, onSignedOut } from "./api.js";
+import { flushSync } from "react-dom";
+import { api, ApiError, newSession, onAccountChanged, onSignedOut, setAccount } from "./api.js";
+import { navigate } from "./router.js";
 import { applyTheme, themesApplied, type Theme } from "./theme.js";
 import type { Me, ProjectSummary } from "./types.js";
 
@@ -8,7 +10,8 @@ export type Session =
   | { readonly status: "error"; readonly error: ApiError }
   /** `ended`: the server dropped a session this page was using; the person did not sign out. */
   | { readonly status: "signedOut"; readonly ended?: true }
-  | { readonly status: "signedIn"; readonly me: Me };
+  /** `switched`: another tab signed this browser in as someone else, and the page started again. */
+  | { readonly status: "signedIn"; readonly me: Me; readonly switched?: true };
 
 interface SessionApi {
   readonly session: Session;
@@ -28,26 +31,45 @@ export const ME_MS = 60_000;
  * still the latest: a late answer (or its theme) cannot sign someone back in after sign-out, bring
  * back the previous account, or turn a newer sign-in into an error.
  */
-export function sessionControl(show: (session: Session) => void) {
+export function sessionControl(show: (session: Session, startOver?: boolean) => void) {
   let turn = 0;
   let signedIn = false;
-  const set = (session: Session) => {
+  // The account whose pages this tab last showed, until it signs out.
+  let shown: string | null = null;
+  let switched = false;
+  const set = (session: Session, startOver?: boolean) => {
     signedIn = session.status === "signedIn";
-    show(session);
+    show(session, startOver);
+  };
+  /** Everything on screen, and every answer still on its way, belonged to another account. */
+  const forget = () => {
+    newSession();
+    applyTheme("system");
+    set({ status: "loading" });
   };
   // Said once signed out: without it, work in progress just vanishes into a sign-in form. A
   // second refusal for the same session keeps the notice.
   let ended = false;
   const drop = () => {
     ended ||= signedIn;
+    shown = null;
     set(ended ? { status: "signedOut", ended } : { status: "signedOut" });
   };
   const refresh = async () => {
     const mine = ++turn;
     try {
-      const me = await api<Me>("/me");
+      const me = await api<Me>("/me", { anyone: true });
       if (mine !== turn) return;
-      set({ status: "signedIn", me });
+      const other = shown !== null && shown !== me.user.id;
+      if (other) {
+        switched = true;
+        // Nothing typed or read as the last account may stay: its pages unmount first.
+        if (signedIn) forget();
+      }
+      shown = me.user.id;
+      // Before the pages mount, so that their first reads already name this account.
+      setAccount(me.user.id);
+      set({ status: "signedIn", me, ...(switched && { switched }) }, other);
       // The person's theme; the page stays usable in the system palette if this fails. A theme
       // applied meanwhile (a save in MySettings) is newer than this answer.
       const applied = themesApplied();
@@ -65,6 +87,8 @@ export function sessionControl(show: (session: Session) => void) {
   };
   const end = (left: () => void) => {
     turn += 1;
+    shown = null;
+    switched = false;
     newSession();
     left();
     applyTheme("system");
@@ -85,6 +109,12 @@ export function sessionControl(show: (session: Session) => void) {
     },
     /** The server said the session is gone. */
     signedOut: () => end(drop),
+    /** The server refused a request because the browser is someone else's now: find out who. */
+    accountChanged: () => {
+      turn += 1;
+      forget();
+      return refresh();
+    },
     /** Re-read who is signed in, while someone is: memberships and roles change elsewhere. */
     recheck: () => (signedIn ? refresh() : Promise.resolve()),
     /** The provider is gone. */
@@ -101,9 +131,11 @@ export function sessionControl(show: (session: Session) => void) {
 export function startSession(control: ReturnType<typeof sessionControl>): () => void {
   void control.refresh();
   const off = onSignedOut(control.signedOut);
+  const offChanged = onAccountChanged(() => void control.accountChanged());
   const timer = setInterval(() => void control.recheck(), ME_MS);
   return () => {
     off();
+    offChanged();
     clearInterval(timer);
     control.dispose();
   };
@@ -112,7 +144,16 @@ export function startSession(control: ReturnType<typeof sessionControl>): () => 
 /** Who is signed in, read from the server; the session itself is the HttpOnly cookie. */
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session>({ status: "loading" });
-  const [control] = useState(() => sessionControl(setSession));
+  // Rendered at once, not batched: between naming a new account to the server and taking the last
+  // one's pages off the screen, no click on them may run.
+  const [control] = useState(() =>
+    sessionControl((next, startOver) =>
+      flushSync(() => {
+        if (startOver === true) navigate({ name: "pick" }, true);
+        setSession(next);
+      }),
+    ),
+  );
 
   useEffect(() => startSession(control), [control]);
 

@@ -256,6 +256,15 @@ export async function callerUserId(db: Db, req: FastifyRequest): Promise<string 
 }
 
 /**
+ * The account a page is showing, sent by the dashboard with every request once someone is signed
+ * in. A browser has one cookie for all its tabs: without this, a tab still showing one person
+ * acts as whoever signed in after them. Absent: nothing is checked.
+ */
+export const ACCOUNT_HEADER = "x-cocurrent-account";
+/** The refusal's first detail. It names nobody: only that the page is behind. */
+export const ACCOUNT_CHANGED = "ACCOUNT_CHANGED";
+
+/**
  * Resolve the browser session from the cookie. The session row is re-read on
  * EVERY request, so a logout, an expiry or a revocation takes effect on the
  * very next call rather than at the next token refresh.
@@ -266,6 +275,10 @@ export async function requireBrowserUser(db: Db, req: FastifyRequest): Promise<B
   const token = readCookie(req, PILOT_SESSION_COOKIE);
   if (token === null || token === "") throw unauthenticated("a signed-in session is required");
 
+  const header = req.headers[ACCOUNT_HEADER];
+  const shown = typeof header === "string" ? header : null;
+
+  // The account is part of the match, so a refused request writes nothing: not even last_seen_at.
   const res = await db.query<{
     session_id: string;
     expires_at: Date;
@@ -283,11 +296,25 @@ export async function requireBrowserUser(db: Db, req: FastifyRequest): Promise<B
         AND s.expires_at > now()
         AND u.id = s.user_id
         AND u.disabled_at IS NULL
+        AND ($2::text IS NULL OR u.id::text = $2)
       RETURNING s.id AS session_id, s.expires_at,
                 u.id, u.username, u.display_name, u.is_product_admin, u.created_at`,
-    [credentialDigest(token)],
+    [credentialDigest(token), shown],
   );
   const row = res.rows[0];
+  if (row === undefined && shown !== null) {
+    const live = await db.query(
+      `SELECT 1 FROM pilot_sessions s JOIN pilot_users u ON u.id = s.user_id
+        WHERE s.token_sha256 = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+          AND u.disabled_at IS NULL`,
+      [credentialDigest(token)],
+    );
+    if (live.rows.length > 0) {
+      throw new PilotError("CONFLICT", "this browser is signed in as a different account", [
+        ACCOUNT_CHANGED,
+      ]);
+    }
+  }
   if (row === undefined) throw unauthenticated("the session is expired or was signed out");
   return {
     kind: "user",

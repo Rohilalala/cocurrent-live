@@ -127,14 +127,15 @@ describe("the devices table", () => {
     for (const col of ["Device", "Owner", "Paired", "Last used", "Needs attention"]) {
       expect(html).toContain(`<th scope="col">${col}</th>`);
     }
-    expect(html).toContain('<th scope="row">old-mac</th>');
+    expect(html).toContain('<th scope="row"><bdi>old-mac</bdi></th>');
     expect(html).toContain("<td>Ana Lima</td>");
     expect(html).toContain("<td>bo</td>"); // a removed owner falls back to the username
     expect(html).toContain(">Never used</span>");
     expect(html).toContain('<span class="tag danger">Owner removed</span>');
     expect(html).toContain('<span class="muted">None</span>');
-    expect(html).toContain('aria-label="Revoke d1-laptop, Ana Lima"');
-    expect(html).toContain('aria-label="Revoke old-mac, bo"');
+    // A device's name is isolated: it cannot reorder the words around it.
+    expect(html).toContain('aria-label="Revoke \u2068d1-laptop\u2069, Ana Lima"');
+    expect(html).toContain('aria-label="Revoke \u2068old-mac\u2069, bo"');
     expect(html).not.toContain("style=");
   });
 

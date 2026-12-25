@@ -131,28 +131,12 @@ The code expires after 10 minutes. Leave the command running.
 colleague approves your code, your sessions run as them. Approval needs a dashboard account
 that is a member of the project.
 
-**On `uat` the dashboard has no page at `/devices/pair`**: that link shows "Nothing here". Approve
-through the API from a terminal instead. This prompts for your password without echoing it and
-keeps it out of your shell history and process list:
-
-```bash
-BASE=http://127.0.0.1:4325
-JAR="$(mktemp)"; chmod 600 "$JAR"
-read -r -p 'username: ' U; read -r -s -p 'password: ' P; echo
-printf '{"username":"%s","password":"%s"}' "$U" "$P" \
-  | curl -sS -c "$JAR" -H 'content-type: application/json' -H "origin: $BASE" -d @- "$BASE/pilot/v1/auth/login"
-unset P
-# read the preview: device name, project, organization
-curl -sS -b "$JAR" -H 'content-type: application/json' -H "origin: $BASE" \
-  -d '{"userCode":"XXXX-XXXX"}' "$BASE/pilot/v1/device-pairings/preview"
-# only if the preview is your device and your project:
-curl -sS -b "$JAR" -H 'content-type: application/json' -H "origin: $BASE" \
-  -d '{"userCode":"XXXX-XXXX"}' "$BASE/pilot/v1/device-pairings/approve"
-rm -f "$JAR"
-```
-
-(The `printf` line assumes a password without `"` or `\`. Neither answer ever carries a
-credential.) The waiting `pair` then prints:
+**Approve it in the dashboard.** Open the verification page the command printed (or **Devices**,
+then **Pair a device**), sign in, and type the code. **Check code** shows the device name, project
+and company, and when the code expires; compare them with what you ran, then **Approve this
+device**. The page never takes a code from a link, and you should never type one somebody sent
+you. The device name is whatever the asking machine called itself. After too many tries the page
+says so: wait 5 minutes. The waiting `pair` then prints:
 
 ```
   Approved. This device is now paired to project <name>.
@@ -410,7 +394,6 @@ note for you to review. It moves no claims.
   production server.
 - **Secret detection is partial.** The companion does not upload listed credential files or a file
   holding a listed provider credential shape; other secrets pass ([../SECURITY.md](../SECURITY.md)).
-- **No pairing page in the dashboard.** Approval goes through the API, as shown above.
 - **Codex needs a standalone clone** for hooks; a linked worktree silently delivers nothing between
   prompts. `doctor` on `uat` still reports such an installation as `OK`.
 - **Windows is not supported** for clients, and Linux is untested.

@@ -29,8 +29,8 @@ device is revoked, the next prompt reflects that too.
   identity and membership server-side from the credential alone.
 * A laptop becomes an **authenticated device** through pairing: the connector
   asks for a pairing, a signed-in member of that project approves the shown code
-  and device name through the API with their browser session
-  (`POST /pilot/v1/device-pairings/approve`; the dashboard has no pairing page),
+  and device name on the dashboard's **Pair a device** page (`/devices/pair`,
+  which posts `POST /pilot/v1/device-pairings/approve`),
   the device acts as whoever approved it, and the connector — not the browser —
   receives a device credential exactly once. Revoking a device takes effect on its next
   request.
@@ -44,8 +44,8 @@ The browser dashboard is served from the same loopback origin as the API.
 removed; `apps/dashboard` replaced it — see
 [docs/company-dashboard/SPEC.md](docs/company-dashboard/SPEC.md) §8 for its
 design and `apps/dashboard/src/router.ts` for the routes built today. It has no
-Devices or Activity page: pairing approval is the API call above, and
-per-device revocation is `POST /pilot/v1/devices/<id>/revoke`.
+Activity page; pairing approval and per-device revocation are on **Pair a device**
+and **Devices**.
 
 * **Hierarchy** — organizations, projects, members and their two axes.
 * **Knowledge** — the project's typed graph of requirements and relationships.

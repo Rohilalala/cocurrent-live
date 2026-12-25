@@ -200,7 +200,10 @@ function Health({ data, current }: { data: OverviewData; current: boolean }) {
               ? "Not current"
               : health.summary === "all_passing"
                 ? "All checks passed"
-                : "Some checks need attention"
+                : health.more === true &&
+                    health.rooms.every((r) => r.verification === "complete_passed")
+                  ? "Not every room is shown"
+                  : "Some checks need attention"
         }
       >
         Rooms and checks
@@ -229,6 +232,13 @@ function Health({ data, current }: { data: OverviewData; current: boolean }) {
               );
             })}
           </ul>
+        )}
+        {health.more === true && (
+          <div className="card-foot quiet">
+            <Link className="link-quiet" to={{ name: "rooms", projectId: p }}>
+              More rooms are open than are listed here. See all rooms.
+            </Link>
+          </div>
         )}
       </section>
     </>

@@ -246,7 +246,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                   <Dot
                     color={
                       s.state === "done"
-                        ? "green"
+                        ? "ink"
                         : s.state === "blocked"
                           ? "red"
                           : s.state === "doing"

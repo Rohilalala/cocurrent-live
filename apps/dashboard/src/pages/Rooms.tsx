@@ -49,7 +49,7 @@ export function Rooms({ projectId }: { projectId: string }) {
                 <li key={r.id}>
                   <Link className="row" to={{ name: "room", projectId, roomId: r.id }}>
                     <Dot
-                      color={r.state === "closed" ? "grey" : r.working > 0 ? "green" : "yellow"}
+                      color={r.state === "closed" ? "grey" : r.working > 0 ? "blue" : "yellow"}
                     />
                     <span className="row-main">
                       <span className="row-title">{r.title}</span>

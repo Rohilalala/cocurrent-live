@@ -24,15 +24,21 @@ Reviewed 2026-12-25 on `uat` 832d0a7. This is not a conformance claim: **no scre
 - The light focus ring was under 3:1.
 - A failed sign-out on the project picker and operator console said nothing.
 
+## Repaired afterwards
+
+- A record's address with a dot (`/p/<project>/r/req.email`) returned a raw 404 on reload.
+- The Overview showed every room as "Checks not set up"; it now shows each room's own verdict, and never "all passed" while open rooms are left off its list (it lists 20).
+- The room list marked "people working" green beside failing rooms; so did a plan step a session called done. Both are now other colours.
+- Pairing a device had no page. `/devices/pair` now exists, checked at 320 and 1280px in both themes with the real connector: typed code, preview, separate approval, focus on what appears, errors beside the control that was refused.
+
+- When another tab signs the browser in as someone else, this tab starts again at the project list, focuses its heading and says why.
+
 ## Still open
 
 | Problem | Where the fix belongs |
 | --- | --- |
-| A record's address (`/p/<project>/r/req.email`) returns a raw 404 on reload or from a link: the static handler reads `.email` as a file type. | `apps/server` `pilot/static.ts` |
-| The Overview says "Checks not set up" for every room, including failed ones: it asks for the verdict as if no runner existed. It never shows a false pass. | `apps/server` `company/overview.ts` |
-| Pairing a device has no page: the printed `/devices/pair` link shows "Nothing here", so a person needs the API (docs/customer/GUIDE.md). | A product decision, then the dashboard |
 | Input borders are about 1.3:1 against the page (WCAG 1.4.11 asks 3:1). | Design decision |
-| In the room list, a green dot means "people working", not "passing". The words say so; the colour can suggest otherwise. | Design decision |
+| Approved context, approved proposals and records added in a draft are marked green, which elsewhere means a passing check. Their words say which. | Design decision |
 | What was typed into a form is lost when the session ends. | Later feature |
 | Server refusals of a draft field are announced but not tied to the field. | Needs field names from the server |
 | The devices table scrolls sideways inside its card on a phone (it is focusable and labelled). Collection summaries are cut short at desktop width; the record page has the full text. | Accepted |
@@ -40,6 +46,6 @@ Reviewed 2026-12-25 on `uat` 832d0a7. This is not a conformance claim: **no scre
 ## Only a person can check
 
 1. **VoiceOver on macOS, Safari** (Cmd+F5): sign in with a wrong password; open a failing and an incomplete room and listen to the verdict; leave a room open while its verdict changes (once, not every 15s); submit and approve a draft; let the session end.
-2. **NVDA with Firefox or Chrome on Windows**: the same, plus the command palette and the team tree.
+2. **NVDA with Firefox or Chrome on Windows**: the same, plus the command palette, the team tree and pairing a device (is the warning read before Approve?).
 3. A real phone, iOS and Android: the on-screen keyboard over dialogs, and drag versus "Move to".
 4. Real Windows High Contrast, browser zoom and text-only zoom.

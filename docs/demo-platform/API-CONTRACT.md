@@ -131,6 +131,12 @@ administration route.
 
 A revoked device fails its **next** request with `UNAUTHENTICATED`.
 
+A browser has one cookie for all its tabs. A page may name the account it shows
+in `x-cocurrent-account` (the user id from `/me`); if the session cookie belongs
+to another account, any route that reads it answers `CONFLICT` with first detail
+`ACCOUNT_CHANGED`, before anything is written or counted. Without the header
+nothing is checked. `/auth/login` never reads it.
+
 ## 4. Device pairing
 
 ```
@@ -146,7 +152,9 @@ POST /pilot/v1/devices/:id/revoke       (browser session)
    `PilotDevicePairingCreated`: `pairingId`, a short human `userCode`
    (8 characters from an unambiguous alphabet, shown as `XXXX-XXXX`), a
    high-entropy `pollSecret`, `expiresAt` (10 minutes), and
-   `verificationPath` (`/devices/pair`). **The `pollSecret` stays in the
+   `verificationPath` (`/devices/pair`). `deviceName` is 1 to 120 characters with
+   something visible and no control, bidirectional or invisible formatting
+   character, or `INVALID_INPUT`. **The `pollSecret` stays in the
    connector's private storage; it is never printed, never written where a
    model can read it, and never shown in the dashboard.**
 2. The connector polls `GET /pilot/v1/device-pairings/:id` with header
@@ -187,9 +195,10 @@ approve anything.
 
 Authorisation, identical for both:
 
-* The caller must be a **member of the pairing's project** (any authority) or a
-  Product Admin. A non-member gets `NOT_FOUND`, never `FORBIDDEN` — a
-  non-member must not be able to learn that a code exists.
+* The caller must be a **member of the pairing's project** (any authority). A
+  Product Admin who is not a member gets the same `NOT_FOUND` as any other
+  non-member, never `FORBIDDEN` — a non-member must not be able to learn that a
+  code exists. (The operator sees no company content: company-dashboard SPEC D4.)
 * An unknown, malformed or expired code is `NOT_FOUND`, with one exception: a
   code that exists and has expired answers `NOT_FOUND` on preview and
   `CONFLICT` on approve, because by then the caller has already been shown it.
@@ -197,7 +206,8 @@ Authorisation, identical for both:
   pairing cannot be approved twice.
 
 Throttling, per browser session and per client address: **10 code submissions
-per 5 minutes across preview and approve combined**, then `RATE_LIMITED`. The
+per 5 minutes across preview and approve combined**; the tenth is already
+`RATE_LIMITED`, and the refusals then last 5 minutes. The
 counter is shared so preview cannot be used to brute-force a code that approve
 would have refused. Codes are 8 characters from a 32-symbol unambiguous
 alphabet and expire in 10 minutes.
