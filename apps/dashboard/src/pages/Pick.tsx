@@ -8,7 +8,7 @@ import {
 import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { navigate } from "../router.js";
-import { useMe, useSession } from "../session.js";
+import { useMe, useSession, useSignOut } from "../session.js";
 import type { Authority, Company, CompanyProject, ProjectRole } from "../types.js";
 import { useTitle } from "../shell/Header.js";
 import { useAction, useApi } from "../useApi.js";
@@ -32,7 +32,7 @@ export const authorityRole = (a: Authority): ProjectRole => (a === "member" ? "e
 export function Pick() {
   const me = useMe();
   useTitle("Choose a project");
-  const { signOut } = useSession();
+  const [signOutFailed, signOut] = useSignOut();
   return (
     <main className="centered">
       <div className="narrow wide">
@@ -42,11 +42,16 @@ export function Pick() {
             <Link className="btn-icon" to={{ name: "mySettings" }} label="Your settings">
               <Icon icon={Settings02Icon} size={17} />
             </Link>
-            <button className="btn-line caps" onClick={() => void signOut().catch(() => undefined)}>
+            <button className="btn-line caps" onClick={signOut}>
               Sign out <Icon icon={Logout01Icon} size={14} />
             </button>
           </span>
         </div>
+        {signOutFailed && (
+          <p className="error-text" role="alert">
+            Couldn't sign out. Try again.
+          </p>
+        )}
         <h1 className="lead-title">Choose a project</h1>
         <p className="lead-text">Signed in as {me.user.displayName}.</p>
 

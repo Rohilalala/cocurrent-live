@@ -88,7 +88,7 @@
 .palette .empty { padding: 18px 12px; color: var(--muted); font-size: 13.5px; }
 
 @media (max-width: 960px) {
-  .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .side { position: static; height: auto; overflow: visible; padding: 16px 16px 12px; border-bottom: 1px solid var(--line); }
   .menu-toggle { display: inline-flex; }
   .side .side-menu { display: none; }

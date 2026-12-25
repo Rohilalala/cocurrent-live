@@ -1,10 +1,11 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { navigate, useRoute, type Route } from "./router.js";
 import { useSession } from "./session.js";
 import { CommandPalette } from "./shell/CommandPalette.js";
 import { useTitle } from "./shell/Header.js";
 import { Sidebar } from "./shell/Sidebar.js";
 import type { Company, Me, ProjectSummary } from "./types.js";
+import { focusHeading, keepFocus } from "./ui/focus.js";
 import { Link } from "./ui/Link.js";
 import { Empty, ErrorState, Loading } from "./ui/States.js";
 import { Collection } from "./pages/Collection.js";
@@ -100,6 +101,7 @@ function NotFound() {
     <Centered>
       <div className="card">
         <Empty
+          heading
           title="Nothing here"
           actions={
             <Link className="btn-line caps" to={{ name: "pick" }}>
@@ -123,6 +125,16 @@ export function App() {
     if (signedIn && route.name === "signIn") navigate({ name: "pick" }, true);
   }, [signedIn, route.name]);
 
+  useEffect(() => keepFocus(), []);
+  // The first page is the browser's to announce; every one after it is ours.
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    if (session.status === "loading") return;
+    const now = `${session.status} ${window.location.pathname}`;
+    if (shown.current !== null && shown.current !== now) focusHeading();
+    shown.current = now;
+  });
+
   if (session.status === "loading")
     return (
       <Centered>
@@ -133,12 +145,12 @@ export function App() {
     return (
       <Centered>
         <div className="card">
-          <ErrorState error={session.error} onRetry={() => void refresh()} />
+          <ErrorState heading error={session.error} onRetry={() => void refresh()} />
         </div>
       </Centered>
     );
   }
-  if (session.status === "signedOut") return <SignIn />;
+  if (session.status === "signedOut") return <SignIn ended={session.ended === true} />;
   if (route.name === "pick" || route.name === "signIn") return <Pick />;
   if (route.name === "notFound") return <NotFound />;
   if (route.name === "mySettings") return <MySettings />;

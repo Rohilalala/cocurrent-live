@@ -91,7 +91,11 @@ export function Members({ projectId, company }: { projectId: string; company: Co
                     </span>
                     <span className="kind">{ROLE_LABEL[authorityRole(m.authority)]}</span>
                     {editable && (
-                      <button className="btn-line caps" onClick={() => setEditing(m)}>
+                      <button
+                        className="btn-line caps"
+                        aria-label={`Edit ${m.displayName}`}
+                        onClick={() => setEditing(m)}
+                      >
                         Edit
                       </button>
                     )}
@@ -181,6 +185,7 @@ export function Requests({ projectId, onDecided }: { projectId: string; onDecide
               </span>
               <button
                 className="btn-line caps"
+                aria-label={`Decline ${r.user.name}`}
                 disabled={decline.busy}
                 onClick={() =>
                   void decline.run(r.id).then((done) => {
@@ -190,7 +195,11 @@ export function Requests({ projectId, onDecided }: { projectId: string; onDecide
               >
                 Decline
               </button>
-              <button className="btn-dark caps" onClick={() => setApproving(r)}>
+              <button
+                className="btn-dark caps"
+                aria-label={`Approve ${r.user.name}`}
+                onClick={() => setApproving(r)}
+              >
                 Approve
               </button>
             </li>
@@ -276,6 +285,7 @@ function TaskRoleField({ value, onChange }: { value: string; onChange: (v: strin
         required
         maxLength={64}
         pattern="[A-Za-z0-9][A-Za-z0-9 _\-]*"
+        title="Letters, digits, spaces, dashes and underscores, starting with a letter or digit"
         placeholder="backend, mobile, design"
         value={value}
         onChange={(e) => onChange(e.target.value)}

@@ -145,7 +145,7 @@ select.input { padding-right: 8px; }
 /* "Blue pencil": what the approval would put in the record. */
 .diff .now { color: var(--info-text); background: var(--info-bg); box-shadow: inset 2px 0 0 var(--info-mark); }
 /* Devices: the same table, sized by its content; on a phone it scrolls inside its card. */
-.card.scroll-x { overflow-x: auto; }
+.card.scroll-x { position: relative; overflow-x: auto; } /* holds the hidden column name inside the scroll */
 .diff.devices { table-layout: auto; min-width: 640px; }
 .diff.devices tbody th { width: auto; color: var(--text); }
 .diff.devices .tag { margin: 0 6px 4px 0; }
@@ -268,3 +268,37 @@ fieldset.card { margin: 0; padding: 0; min-width: 0; }
 .knowledge-move .item { justify-content: space-between; }
 .knowledge-move .btn-dark { flex-shrink: 0; }
 @media (max-width: 960px) { .knowledge-move .item { flex-direction: column; align-items: flex-start; } }
+
+/* ---------------------------------------- narrow views, zoom, forced colours */
+h1:focus { outline: none; }
+h1.title { margin: 0; }
+.lead-notice { margin: 0 0 16px; }
+.palette .empty { margin: 0; }
+.page-head > div, .field, .stack, .grid-2 > *, .relations, .option-row > span, .input { min-width: 0; }
+.input { max-width: 100%; }
+.page-head h1, .modal-head h2, .row-title, .change-title, .claims li { overflow-wrap: anywhere; }
+.page-actions, .card-head, .modal-actions { flex-wrap: wrap; }
+.modal-actions .btn-dark, .modal-actions .btn-line { height: auto; min-height: 32px; overflow-wrap: anywhere; }
+.row .btn-line, .pick-row .btn-line, .diff.devices .btn-line { flex-shrink: 0; white-space: nowrap; }
+/* Targets of at least 24px. */
+.page-head .crumb { margin: -3px 0 5px; }
+.page-head .crumb a, .link-quiet { display: inline-block; line-height: 24px; }
+.choice { min-height: 24px; }
+.choice input, .option-row input { flex-shrink: 0; }
+.chip { max-width: 100%; height: auto; min-height: 28px; overflow-wrap: anywhere; }
+.chip-btn { width: 24px; height: 24px; flex-shrink: 0; }
+@media (max-width: 960px) {
+  /* A phone has no hover and no room: nothing a row says is cut off with an ellipsis. */
+  .row-sub { white-space: normal; overflow-wrap: anywhere; }
+  /* A row's words keep a readable width; its buttons and tags move to the next line. */
+  .row > .row-main { flex-basis: 12rem; }
+  .pick-top { flex-wrap: wrap; gap: 12px; }
+  .pick-top .btn-line { white-space: nowrap; }
+}
+/* Forced colours drop background fills, which alone marked the current page and the chosen result. */
+@media (forced-colors: active) {
+  .nav-item[aria-current="page"] { text-decoration: underline; text-underline-offset: 4px; }
+  .palette .option[aria-selected="true"] { outline: 2px solid CanvasText; outline-offset: -2px; }
+}
+.card-foot.end { flex-wrap: wrap; }
+.card-foot.end button { white-space: nowrap; }

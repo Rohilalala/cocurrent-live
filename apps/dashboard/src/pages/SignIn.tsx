@@ -16,13 +16,17 @@ function signInProblem(e: unknown): string {
   return "The server couldn't sign you in. Try again.";
 }
 
-export function SignIn() {
+export function SignIn({ ended = false }: { ended?: boolean }) {
   const { signIn } = useSession();
   useTitle("Sign in");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+
+  // The fields carry what went wrong, so it is heard again on returning to them.
+  const refused = problem === "The username or password is wrong.";
+  const said = problem !== null ? "signin-problem" : ended ? "signin-ended" : undefined;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -42,6 +46,11 @@ export function SignIn() {
         <Brand />
         <h1 className="lead-title">Sign in</h1>
         <p className="lead-text">Use the account your company admin gave you.</p>
+        {ended && (
+          <p id="signin-ended" className="notice quiet lead-notice" role="status">
+            Your session ended. Sign in again to continue.
+          </p>
+        )}
         <form className="card form" onSubmit={submit}>
           <div className="field">
             <label htmlFor="username">Username</label>
@@ -49,6 +58,8 @@ export function SignIn() {
               id="username"
               className="input"
               autoComplete="username"
+              aria-invalid={refused || undefined}
+              aria-describedby={said}
               autoFocus
               required
               value={username}
@@ -62,13 +73,15 @@ export function SignIn() {
               className="input"
               type="password"
               autoComplete="current-password"
+              aria-invalid={refused || undefined}
+              aria-describedby={problem !== null ? "signin-problem" : undefined}
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
           {problem !== null && (
-            <p className="error-text" role="alert">
+            <p id="signin-problem" className="error-text" role="alert">
               {problem}
             </p>
           )}

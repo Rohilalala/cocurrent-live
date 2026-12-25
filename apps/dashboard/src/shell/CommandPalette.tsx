@@ -237,6 +237,11 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
   };
   const current = Math.min(active, Math.max(options.length - 1, 0));
 
+  // The arrow keys move the choice past the bottom of the list; the list follows it.
+  useEffect(() => {
+    document.getElementById(`palette-opt-${String(current)}`)?.scrollIntoView({ block: "nearest" });
+  }, [current]);
+
   return (
     <dialog
       ref={dialog}
@@ -275,8 +280,11 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
           }}
         />
       </div>
+      {/* A listbox holds only options, so "nothing" is said beside it, and announced. */}
+      <div role="status">
+        {options.length === 0 && <p className="empty">Nothing matches “{q}”.</p>}
+      </div>
       <ul id="palette-results" className="results" role="listbox" aria-label="Results">
-        {options.length === 0 && <li className="empty">Nothing matches “{q}”.</li>}
         {options.map((o, i) => (
           <li key={`${o.group}-${String(i)}`} role="presentation">
             {(i === 0 || options[i - 1]?.group !== o.group) && (

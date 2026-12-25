@@ -12,7 +12,7 @@
   --line: #eeeeee;
   --tray: #f6f6f6;
   --hover: #f4f4f4;
-  --focus: #8b8bff;
+  --focus: #7d7dff; /* 3:1 on every light surface (WCAG non-text contrast) */
   --danger: #c43d4f;
   --dash-yellow: #ecc94b;
   --dash-pink: #e77f8f;

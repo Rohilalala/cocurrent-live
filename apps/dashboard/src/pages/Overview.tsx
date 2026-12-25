@@ -211,16 +211,17 @@ function Health({ data, current }: { data: OverviewData; current: boolean }) {
             No open rooms. Combined checks run inside rooms, so nothing here is verified yet.
           </p>
         ) : (
-          <ul className="rows">
+          // A verdict that changes on a re-read is said, with its room: only the row that changed.
+          <ul className="rows" aria-live="polite">
             {health.rooms.map((r) => {
               const v = verdict(r.verification, current);
               return (
-                <li key={r.id}>
+                <li key={r.id} aria-atomic="true">
                   <Link className="row" to={{ name: "room", projectId: p, roomId: r.id }}>
                     <Dot color={v.dot} />
                     <span className="row-main">
                       <span className="row-title">{r.title}</span>
-                      <span className="row-sub">{v.text}</span>
+                      <span className="row-sub wrap">{v.text}</span>
                     </span>
                     <span className="kind">{v.word}</span>
                   </Link>

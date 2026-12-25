@@ -140,7 +140,7 @@ describe("a late session reply never changes who is signed in (CR-05)", () => {
     const read = api("/projects/p/overview").catch(() => undefined);
     take("/projects/p/overview").answer(401, EXPIRED);
     await read;
-    expect(last()).toEqual({ status: "signedOut" });
+    expect(last()).toEqual({ status: "signedOut", ended: true });
   });
 
   test("a reply that arrives after the provider is gone changes nothing", async () => {
