@@ -50,6 +50,9 @@ variable **names** — never values) and
 `config_digest` (sha256 of the variable names and those deploy files); its `evidence[0]` carries
 the inventory's sha256.
 Hashing the manifest therefore pins source, dependencies, build and configuration surface at once.
+"Dependencies" means the pnpm workspace: `website/` has its own `package-lock.json`, is not part of
+the release artifact, and neither the manifest nor `scripts/sbom.mjs` covers it
+(docs/SUPPLY-CHAIN.md).
 Output is byte-identical for the same commit, build and toolchain, and the tool refuses a
 Dockerfile or compose image that is not pinned by digest. To refresh a digest, run
 `docker buildx imagetools inspect <name:tag>`, take the index `Digest:`, and change every

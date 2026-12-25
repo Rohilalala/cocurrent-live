@@ -18,7 +18,7 @@
     "@cocurrent/analysis": "workspace:*",
     "@cocurrent/context": "workspace:*",
     "@cocurrent/contracts": "workspace:*",
-    "fastify": "5.12.3",
+    "fastify": "5.12.10",
     "pg": "8.23.0"
   },
   "devDependencies": {

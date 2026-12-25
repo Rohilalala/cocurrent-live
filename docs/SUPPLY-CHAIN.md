@@ -1,44 +1,86 @@
 # Dependency and supply-chain review (CC-039)
 
-Reviewed 2026-10-06 against `uat` at `94ae486`, pnpm 10.11.0, Node 24.20.0.
-`pnpm-lock.yaml` sha256 `210e664e81995078c21afff7e2da4fa3e6fd99cd6df517c2a0d30f928b12515f`.
-This review changed no manifest, lockfile or runtime code. Rerun everything below on each
-release candidate; the policy is in engineering-library `06-operations/CONFIGURATION-AND-MAINTENANCE.md`.
+Reviewed 2026-12-26 on branch `cc-039-dependencies` (from `uat` at `2073645`), pnpm 10.11.0, npm
+11.19.0, Node 24.20.0. Rerun everything below on each release candidate; the policy is in
+engineering-library `06-operations/CONFIGURATION-AND-MAINTENANCE.md`.
+
+**There are two lockfiles. A command run on one says nothing about the other.**
+
+| Lockfile | What it holds | Audit | sha256 |
+|---|---|---|---|
+| `pnpm-lock.yaml` | the workspace: `apps/*`, `packages/*` (the product) | `corepack pnpm audit` | `2ee969fdfa45446d649a6898a81d43b11b7c5d59ab2d1e1c36dbaf1dfa28568b` |
+| `website/package-lock.json` | the landing page, a separate npm project outside the workspace | `cd website && npm audit --package-lock-only` | `239de35113d02dbb2d95aef6b79c7648b77d1309a76519cd96683a13f5e74090` |
 
 ## Summary
 
 | Area | Result |
 |---|---|
-| Lockfile | lockfileVersion 9.0. 173 third-party packages (72 production, 101 dev-only), all from `registry.npmjs.org`, each with a sha512 `integrity`. No git, tarball-URL or alternate registry sources. `--frozen-lockfile` install passes. Every direct dependency is exact-pinned (`save-exact=true`). No dependency needs an install script (`pnpm ignored-builds`: none), and pnpm 10 does not run dependency lifecycle scripts unless allow-listed. |
-| Advisories | 4 moderate, 0 high, 0 critical, all in production paths. None reachable in the way the advisory needs (see Findings). Exceptions are recorded below. |
-| Licenses | Production: MIT 59, ISC 4, BSD-3-Clause 3, OFL-1.1 3. No copyleft or unknown license in production. Dev-only: also Apache-2.0, MPL-2.0 (lightningcss), Python-2.0 (argparse). |
-| SBOM | `node scripts/sbom.mjs` writes CycloneDX 1.5 JSON. It validates against the official 1.5 schema. |
+| Lockfiles | Workspace: lockfileVersion 9.0, 177 third-party packages (80 production, 97 dev-only). Website: 130 third-party packages in its lockfile (11 production). All from `registry.npmjs.org` with a sha512 `integrity`; no git, tarball-URL or alternate registry sources. Direct workspace dependencies are exact-pinned; the website declares ranges and relies on its lockfile. `pnpm ignored-builds` lists `tree-sitter-go` and `tree-sitter-python` (their scripts do not run); the website's only install script is `fsevents`. This update added none. |
+| Advisories | Both audits report no known vulnerabilities on 2026-12-26, and the maintainers' own repository advisories (below) match nothing installed. No open exception. |
+| Licenses | Workspace production: MIT, ISC, BSD-3-Clause, OFL-1.1 and Apache-2.0 (typescript). No copyleft or unknown license in production. Dev-only also: MPL-2.0 (lightningcss), Python-2.0 (argparse). The website's licenses have not been reviewed. |
+| SBOM | `node scripts/sbom.mjs` writes CycloneDX 1.5 JSON for the **workspace only**, not `website/`. |
 | Container images | The runner image is enforced by digest in code. The Dockerfile base, Postgres and Caddy images are pinned by digest (CC-014). |
 | Artifact provenance | Release manifest only (docs/RELEASE.md). There is no registry. `compose.product.yaml` builds from local source with no SBOM or provenance attestation. |
 | Repository license | None selected. There is no `LICENSE` file and no `license` field. That is an owner decision. |
 
 ## Findings: advisories
 
-Commands: `corepack pnpm audit --prod` and `corepack pnpm audit`. Both exit 1 with the same 4 moderate findings across 81 production and 182 total dependencies (those totals include the 9 workspace packages).
+`pnpm audit` and `npm audit` read GitHub's reviewed advisory database. On 2026-12-26 it lacked
+twelve advisories that maintainers had published on their own repositories (one in the website), among them two high ones
+in fastify. So also read `gh api repos/<owner>/<repo>/security-advisories` for the server's
+direct dependencies and what they pull in.
 
-| Advisory | Package@version | Path | CVSS | Patched | Reachable in Cocurrent? |
-|---|---|---|---|---|---|
-| GHSA-4mh8-r7rc-xpvc: DoS when a response trailer is served over HTTP/2 | fastify@5.12.3 | apps/server > fastify | 5.9 | 5.12.5 | No. All three `Fastify({...})` constructions (`server.ts`, `pilot-serve-cli.ts`, `demo-server.ts`) are HTTP/1.1, and nothing calls `reply.trailer()`. The crash needs both. |
-| GHSA-hrr3-gc8f-f4qj: host case not normalized after percent-decoding | fast-uri@4.1.4 | apps/server > fastify > @fastify/ajv-compiler > fast-uri | 4.8 | 4.1.5 | No. The Fastify AJV compiler uses fast-uri only to resolve `$id`/`$ref` in route schemas, and those schemas are authored in the repository. No request URI is parsed or compared with fast-uri. |
-| GHSA-jvvf-x445-j334: `mailto` header smuggling on parse/serialize | fast-uri@4.1.4 | same | 4.8 | 4.1.5 | No. Nothing parses or serializes `mailto:` URIs. |
-| GHSA-hrr3-gc8f-f4qj (3.x line) | fast-uri@3.1.7 | packages/contracts > ajv > fast-uri | 4.8 | 3.1.8 | No. `packages/contracts/src/validate.ts` registers `uri`/`uri-reference` through ajv-formats, which validates with regular expressions, not fast-uri. Ajv's own fast-uri use only resolves `$id`/`$ref` in the repository's `specs/*.json`. |
+"Reachable" is for the versions before this update. No environment is provisioned
+(docs/RELEASE.md), so no deployed Cocurrent server was exposed.
+
+### Workspace, fixed 2026-12-26
+
+| Advisory (GHSA) | Package, before → after | Severity | Reachable in Cocurrent? |
+|---|---|---|---|
+| 5jx6-q7gq-p2vm: a body sent in tiny chunks costs about 200 times its size in memory | fastify 5.12.3 → 5.12.10 | high | **Yes.** Bodies are read before the handler checks sign-in, so an unauthenticated client could do it on any write route that takes a large body. `connectionTimeout` only closes an idle socket. |
+| xf8g-mcp2-r5vm: handler runs after a hook refused, if the client leaves | fastify | high | No. No hook refuses with `return reply.send`, and our `onSend` hooks do no I/O. |
+| 7qrp-hgc9-5878, 4mh8-r7rc-xpvc: HTTP/2 stream leak and trailer crash | fastify | high, moderate | No. HTTP/1.1 only. |
+| 3qgw-9275-xf8w, fqjj-x8w6-f5vq: crashes with `handlerTimeout` | fastify | moderate | No. Not set. |
+| 5qj4-j8jg-phhx, 389g-gv7q-r4x8: header schema bypass | fastify | moderate, low | No. No route has a header schema. |
+| 8cmm-mhw6-v7xq, fmr2-3fr5-78g8: a client trusted as the proxy | @fastify/proxy-addr 5.1.0 → 5.1.3 | critical, moderate | Only if `COCURRENT_PILOT_TRUST_PROXY` held a short IPv4-mapped block or a zoned link-local address. The staging file names one plain IPv4 address. |
+| fcj7-c534-vj7f: regex route ReDoS | find-my-way 9.9.0 → 9.10.1 (fastify now requires ^9.10.0) | moderate | No. No regex routes. |
+| hrr3-gc8f-f4qj, jvvf-x445-j334, w74x-v6f9-j3xg, wjr9-j795-jxcr, xhq7-xmqj-769h, 333x-w4r6-6crp: URI parsing | fast-uri 3.1.7 → 3.1.9 (ajv) and 4.1.4 → 4.2.3 (fastify's compiler) | moderate, low | No. It only resolves `$id`/`$ref` in schemas written in this repository. |
+| rfgr-cjwv-66j6: range parsing ReDoS | semver 7.8.5 → 7.8.6 (fastify) | moderate | No. No range comes from a request. |
+| p4f5-76q4-ffq7: a dev server on the network runs a stranger's code | vite 8.2.2 → 8.2.6 (8.2.5 is not on npm) | critical | Only a developer who started the dashboard's dev server with `--host` or `server.host`. No script or config here does. CI builds and tests; it starts no dev server. |
+| 587h-7wmj-h5pm, 698v-4r3x-3vcv, r825-w8mm-5pxw, 9jrq-w75r-8gcw, rq7h-c2jc-7f22, vfpm-58rq-9qcg: dev server file reads and editor launch | vite | high and lower | Only while a developer runs the dev server; the command injection also needs Windows. |
+| 68fv-2mgg-jv7q: a crafted source map blocks the process | source-map-js 1.2.1 → 1.2.2 (vite > postcss) | high | No. The only source maps are from our own build. |
+| qxg6-89mg-rqv8, xp26-3454-mjgp: mock registration in a dev server | vitest, @vitest/mocker 5.0.0 → 5.0.3 | moderate | No. `vitest run` listens on no port; browser mode and the UI are not used. |
+| 2xrw-5p2q-h55j: a crafted YAML exhausts memory | js-yaml 4.3.2 → 4.3.3 (json-schema-to-typescript) | high | No. It reads this repository's schemas. |
+| 4cm8-f57v-mqm6: slow Markdown tables | prettier 3.9.6 → 3.9.10 | moderate | No. No Markdown is formatted. |
+
+vite 8.2.6 needs rolldown ~1.2.18, and vitest 5.0.3 needs why-is-node-running 3.2.1. Nothing else
+moved, and no `overrides` entry remains.
+
+### Website, fixed 2026-12-26
+
+The public page ships only `gsap`, `motion`, `ogl`, `react`, `react-dom` and `three` (plus what Vite
+emits). **None of the advisories is in them.** Everything below runs on a developer's machine or in
+the build (Vercel installs the dev dependencies to build), not in a visitor's browser.
+
+| Advisory (GHSA) | Package, before → after | Severity | Where it runs |
+|---|---|---|---|
+| p4f5-76q4-ffq7 and the six vite ones above | vite 8.2.2 → 8.2.6, rolldown 1.2.7 → 1.2.18 | critical and lower | `npm run dev` (localhost unless `--host` is given) and the build |
+| mrhx-c7xc-m3w5: memory exhaustion | zod 3.25.76 → 4.6.6 (puppeteer-core 25.10.0 → 25.13.0, chromium-bidi 17.0.2 → 157.0.8090-0; the old range allowed no patched zod) | high | `scripts/shoot.mjs` and `verify.mjs`, run by hand |
+| 37g9-w4hg-h9qr: memory exhaustion | ws 8.21.3 → 8.23.0 | high | same scripts, talking to a local Chrome |
+| wq5f-xc86-pv6w: librsvg | sharp 0.35.4 → 0.35.5 | high | installed for image preparation; no committed script imports it |
+| rfgr-cjwv-66j6 | semver 7.8.5 → 7.8.6 (sharp) | moderate | same |
+| 68fv-2mgg-jv7q | source-map-js 1.2.1 → 1.2.2 | high | the build |
+| j623-49p3-cqv8: tar members misread (not in `npm audit`) | modern-tar 0.8.5 → 0.8.7 | moderate | puppeteer's browser downloader; the scripts use an installed Chrome |
 
 ### Exceptions
 
+`apps/server/test/supply-chain-exceptions.test.ts` reads this table and fails the unit tests from
+the day after a date in `Expires` (UTC). Keep the header as it is, one row per exception, the date
+first in the last column. No row means no exception. SC-EX-1 and SC-EX-2 expired on 2026-10-20
+unnoticed; both are closed by this update.
+
 | ID | Covers | Basis | Owner | Expires |
 |---|---|---|---|---|
-| SC-EX-1 | GHSA-4mh8-r7rc-xpvc (fastify 5.12.3) | Not reachable: no HTTP/2 and no trailers. It becomes reachable as soon as either is added. | Aditya (owns manifests and lockfile) | 2026-10-20, or earlier at the next release candidate |
-| SC-EX-2 | GHSA-hrr3-gc8f-f4qj and GHSA-jvvf-x445-j334 (fast-uri 3.1.7 and 4.1.4) | Not reachable: fast-uri sees only repository-authored schema identifiers. | Aditya | 2026-10-20, or earlier at the next release candidate |
-
-These are deferred, not accepted forever. Each fix was trialled on a scratch copy and is ready to apply:
-
-1. `corepack pnpm update -r --depth Infinity fast-uri` changes only fast-uri in the lockfile (3.1.7 → 3.1.8, 4.1.4 → 4.2.1, a 9-line diff) and clears 3 of the 4 findings. Both new versions are inside the ranges ajv and @fastify/ajv-compiler already declare.
-2. Change `apps/server/package.json` `fastify` from `5.12.3` to `5.12.5` and run `corepack pnpm install`. Together with step 1, `pnpm audit` then reports no known vulnerabilities. On that trial tree, build and typecheck pass, `@cocurrent/server` unit tests pass 210/210 and `@cocurrent/contracts` tests pass 391/391. The PostgreSQL integration and e2e suites were not run on the trial.
 
 ## Findings: licenses
 
@@ -50,16 +92,18 @@ Command: `corepack pnpm licenses list --prod --json` (and without `--prod` for t
 | MIT / ISC / BSD-3-Clause | the rest of production | Their notices must travel with redistributed copies. The same third-party notices file covers this. |
 | MPL-2.0 | lightningcss (dev-only, used by Vite at build time) | File-level copyleft. It is not shipped in any artifact, so there is no obligation unless its files are modified and redistributed. |
 | Python-2.0 | argparse (dev-only, via js-yaml) | Permissive. Not shipped. |
-| Apache-2.0 | typescript, detect-libc, expect-type (dev-only) | Permissive. Not shipped. |
+| Apache-2.0 | typescript (production, `packages/conflicts`); detect-libc, expect-type (dev-only) | Permissive. Its notice travels with redistributed copies. |
 
-No production dependency has an unknown or missing license. Cocurrent itself has no license, so outside parties have no right to use or redistribute it. Choosing one (or confirming it stays proprietary) is an **owner decision**.
+No workspace production dependency has an unknown or missing license. Cocurrent itself has no license, so outside parties have no right to use or redistribute it. Choosing one (or confirming it stays proprietary) is an **owner decision**.
 
 ## SBOM
 
 ```
 corepack pnpm install --frozen-lockfile
-node scripts/sbom.mjs > sbom.cdx.json     # stderr: "sbom: 173 components, 72 production, 101 dev-only"
+node scripts/sbom.mjs > sbom.cdx.json     # stderr: "sbom: 177 components, 80 production, 97 dev-only"
 ```
+
+It covers `pnpm-lock.yaml` only. `website/` is not part of the release artifact and has no SBOM.
 
 The script was chosen after trying the available tools:
 - pnpm 10.11 has no `pnpm sbom` command.
@@ -122,19 +166,21 @@ Claude Code and Codex CLI are qualified one exact version at a time. A version r
 ```
 export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"   # or any Node 24.20.0
 corepack pnpm install --frozen-lockfile
-corepack pnpm audit --prod; corepack pnpm audit            # advisories (network)
-corepack pnpm licenses list --prod --json                  # license inventory
-corepack pnpm outdated -r                                  # drift (network)
-node scripts/sbom.mjs > sbom.cdx.json                      # CycloneDX 1.5
-shasum -a 256 pnpm-lock.yaml                               # lockfile hash for the release manifest
+corepack pnpm audit --prod; corepack pnpm audit            # workspace advisories (network)
+(cd website && npm audit --package-lock-only)              # website advisories (network)
+corepack pnpm licenses list --prod --json                  # license inventory (workspace)
+corepack pnpm outdated -r; (cd website && npm outdated)    # drift (network)
+node scripts/sbom.mjs > sbom.cdx.json                      # CycloneDX 1.5 (workspace)
+shasum -a 256 pnpm-lock.yaml website/package-lock.json
 docker buildx imagetools inspect node:24.20.0-bookworm-slim   # current base digest
 ```
 
 For each new advisory, record the affected version, the path, whether Cocurrent can reach it, the fix, the owner and the deadline in the tables above. Prioritize reachable auth, path, runner and parser issues. Raw advisory counts are not a risk measure.
 
-## Not done here (recorded, not blocking this review)
+## Not done here
 
-- **Upgrades.** No dependency was upgraded. The two moderate fixes above wait on SC-EX-1 and SC-EX-2. `pnpm outdated -r` also shows patch drift in `pg` (8.23.0 → 8.23.1) and in dev tools; none of it is advisory-driven.
+- **Audit in CI.** CI does not run either audit, so a new advisory is found only when someone reruns the commands above. Only an expired exception fails a build.
+- **Drift.** Newer releases exist that no advisory asks for (for example `pg` 8.23.1); they were not taken.
 - **Image scanning.** No image vulnerability scan (for example Trivy or Grype) was run on the built pilot image or on the Postgres image.
-- **Release automation.** There is no CI, so lockfile-keyed caching, pinned action refs and per-build SBOM and provenance generation cannot be checked. They return when CI exists (CC-003).
+- **SBOM and provenance per build** are not generated in CI.
 - **Pending decisions.** The repository license and the third-party notices file for the dashboard bundle are owner decisions.
