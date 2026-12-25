@@ -4,3 +4,8 @@
 packages:
   - apps/*
   - packages/*
+
+# CC-039: apps/dashboard pins vite 8.2.2, which has a critical dev-server advisory
+# (GHSA-p4f5-76q4-ffq7). Remove this once that pin is 8.2.6 or later.
+overrides:
+  "vite@8.2.2": 8.2.6
