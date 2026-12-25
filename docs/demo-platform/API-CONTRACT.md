@@ -205,7 +205,8 @@ Authorisation, identical for both:
   pairing cannot be approved twice.
 
 Throttling, per browser session and per client address: **10 code submissions
-per 5 minutes across preview and approve combined**, then `RATE_LIMITED`. The
+per 5 minutes across preview and approve combined**; the tenth is already
+`RATE_LIMITED`, and the refusals then last 5 minutes. The
 counter is shared so preview cannot be used to brute-force a code that approve
 would have refused. Codes are 8 characters from a 32-symbol unambiguous
 alphabet and expire in 10 minutes.
