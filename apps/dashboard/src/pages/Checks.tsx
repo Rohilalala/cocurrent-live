@@ -162,14 +162,25 @@ export function Checks({ projectId }: { projectId: string }) {
 }
 
 /** The files an approver cannot read here, said before they are asked for a password. */
-function Unseen({ files }: { files: readonly CheckFile[] }) {
+function Unseen({
+  files,
+  approved = false,
+  pad = "",
+}: {
+  files: readonly CheckFile[];
+  approved?: boolean;
+  pad?: string;
+}) {
   const unseen = files.filter((f) => f.note === "binary" || f.note === "too_large");
   if (unseen.length === 0) return null;
+  const them = unseen.length === 1 ? "it" : "them";
   return (
-    <p className="hint break">
-      {plural(unseen.length, "file is", "files are")} not shown, so approving approves{" "}
-      {unseen.length === 1 ? "it" : "them"} by name and hash:{" "}
-      <bdi>{unseen.map((f) => f.path).join(", ")}</bdi>
+    <p className={`${pad}hint break`}>
+      {plural(unseen.length, "file")} can't be shown here:{" "}
+      <bdi>{unseen.map((f) => f.path).join(", ")}</bdi>.{" "}
+      {approved
+        ? `${unseen.length === 1 ? "It was" : "They were"} approved by name and hash.`
+        : `You approve ${them} by name and hash.`}
     </p>
   );
 }
@@ -219,11 +230,7 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
               </div>
             </div>
           </div>
-          {check !== null && (
-            <div className="pad">
-              <Unseen files={check.files} />
-            </div>
-          )}
+          {check !== null && <Unseen files={check.files} approved={state === "approved"} pad="pad-all " />}
           {view.canApprove && (
             <div className="card-foot end">
               <button className="btn-dark caps" type="button" onClick={onApprove}>
@@ -368,7 +375,7 @@ function ApproveCheck({
   return (
     <DecisionDialog
       title="Approve this check"
-      hint={`Rooms are then checked by running these files on people's combined work. You're approving exactly what you reviewed (digest ${digest.slice(0, 12)}).`}
+      hint={`Rooms are then checked by running these files on people's combined work. Your approval covers exactly this version (digest ${digest.slice(0, 12)}).`}
       confirm="Approve"
       busy={approve.busy}
       error={approve.error}
