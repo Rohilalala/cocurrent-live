@@ -186,14 +186,22 @@ ${BROKEN}` });
     assert.match(result.logs, /SIGKILL DONE/);
   });
 
-  test('the trusted files, the candidate tree and the image are read-only; only /tmp can be written', async () => {
+  // Docker also gives every container /dev/shm and /dev/mqueue. Both are held in memory, and what is
+  // written there is charged to the container's memory limit.
+  test('the trusted files, the candidate tree and the image are read-only; /tmp, /dev/shm and /dev/mqueue take files', async () => {
     const result = await attack(`for (const [name, file] of [['TRUSTED', '/checks/account/scenario.ts'],
-    ['CANDIDATE', '/candidate/src/consumer.ts'], ['IMAGE', '/planted'], ['TMP', '/tmp/planted']]) {
-  attempt(name, () => fs.writeFileSync(file, 'x'));
-}`);
+    ['CANDIDATE', '/candidate/src/consumer.ts'], ['IMAGE', '/planted'], ['TMP', '/tmp/planted'],
+    ['SHM', '/dev/shm/planted'], ['MQUEUE', '/dev/mqueue/planted']]) {
+  attempt(name, () => fs.writeFileSync(file, name === 'MQUEUE' ? '' : 'x'));
+}
+const used = () => Number(fs.readFileSync('/sys/fs/cgroup/memory.stat', 'utf8').match(/^shmem (\\d+)/m)[1]);
+const before = used();
+fs.writeFileSync('/dev/shm/big', Buffer.alloc(16 << 20, 1));
+say('SHM_CHARGED_MIB ' + Math.round((used() - before) / (1 << 20)));`);
     notPassed(result);
     for (const name of ['TRUSTED', 'CANDIDATE', 'IMAGE']) assert.match(result.logs, new RegExp(`${name} EROFS`));
-    assert.match(result.logs, /TMP DONE/); // positive control: the attempt itself works
+    for (const name of ['TMP', 'SHM', 'MQUEUE']) assert.match(result.logs, new RegExp(`${name} DONE`));
+    assert.match(result.logs, /SHM_CHARGED_MIB 16\b/);
   });
 
   // Same user, so file permissions do not stop this: it rests on the host kernel refusing a child

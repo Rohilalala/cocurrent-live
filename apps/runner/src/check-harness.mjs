@@ -12,7 +12,8 @@
 //   "exitCodeIsEnough": true   nothing but its exit code (a type check, a linter)
 //
 // The candidate is copied to /tmp/work and the commands run there, in order. Exit 0 only if every
-// one ends with 0 and shows its proof. Before each, `protected` paths are put back from the trusted
+// one ends with 0 and shows its proof. Before each, /tmp/work must still be a folder, everything
+// else a command can leave behind is emptied, and `protected` paths are put back from the trusted
 // copies (a path with no copy is removed); after each, every process it left is killed and the
 // protected files must be unchanged.
 //
@@ -20,7 +21,7 @@
 // process that judges it (a source file imported by a test) can change that verdict: replace the
 // assertions, write its own report, leave with 0. Where the code may be hostile, judge it from
 // outside: run it in a child process and compare its answers in a trusted command.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -77,11 +78,26 @@ function dropModules(folder) {
   }
 }
 
+// What outlives a command's processes: files in the three places that take them in this container,
+// and System V shared memory, semaphores and message queues, which have no file.
+function emptyScratch() {
+  for (const folder of ['/tmp', '/dev/shm', '/dev/mqueue']) {
+    for (const name of readdirSync(folder)) {
+      const path = join(folder, name);
+      if (path !== WORK) rmSync(path, { recursive: true, force: true });
+    }
+  }
+  for (const [kind, flag] of [['shm', '-m'], ['sem', '-s'], ['msg', '-q']]) {
+    const ids = () => readFileSync(`/proc/sysvipc/${kind}`, 'utf8').trim().split('\n').slice(1)
+      .map((line) => line.trim().split(/\s+/)[1]);
+    for (const id of ids()) spawnSync('ipcrm', [flag, id]);
+    if (ids().length > 0) throw new Error(`a command left System V ${kind} that could not be removed`);
+  }
+}
+
 /** Undo what an earlier command, or the candidate, may have put in the way. */
 function restore() {
-  for (const name of readdirSync('/tmp')) {
-    if (name !== 'work') rmSync(join('/tmp', name), { recursive: true, force: true });
-  }
+  emptyScratch();
   mkdirSync('/tmp/home');
   mkdirSync('/tmp/tmp');
   dropModules(WORK);
@@ -145,6 +161,11 @@ async function main() {
   cpSync(process.argv[process.argv.indexOf('--candidate') + 1], WORK,
     { recursive: true, verbatimSymlinks: true, filter: (from) => basename(from) !== 'node_modules' });
   for (const command of check.commands) {
+    // A link here would run the next command, and find its modules, wherever it leads.
+    if (!entry(WORK)?.isDirectory()) {
+      process.stdout.write(`== check failed: before ${command.name}, ${WORK} was no longer a folder\n`);
+      return 1;
+    }
     restore();
     for (const path of command.produces ?? []) rmSync(join(WORK, path), { recursive: true, force: true });
     const report = `/tmp/report-${randomUUID()}.json`;

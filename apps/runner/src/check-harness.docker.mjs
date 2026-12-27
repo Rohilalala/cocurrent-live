@@ -133,6 +133,20 @@ async function check(changes = {}, { trusted = trustedFolder(), limits = {}, ima
   return result;
 }
 
+/** The pinned image with one library in /node_modules, as a customer's image has its dependencies. */
+function libraryImage() {
+  const tag = `cocurrent-library-test-${process.pid}`;
+  const built = spawnSync('docker', ['build', '--quiet', '--provenance=false', '--pull=false', '-t', tag, '-'], {
+    input: `FROM ${IMAGE}
+RUN mkdir -p /node_modules/testlib && echo 'exports.equal = (a, b) => require("node:assert").strictEqual(a, b);' > /node_modules/testlib/index.js
+`,
+    encoding: 'utf8',
+  });
+  assert.equal(built.status, 0, built.stderr);
+  const id = spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', tag], { encoding: 'utf8' }).stdout.trim();
+  return { ref: `${tag}@${id}`, remove: () => spawnSync('docker', ['image', 'rm', '-f', tag]) };
+}
+
 const passed = (result) => assert.equal(result.status, 'passed', `${result.status}: ${result.logs} ${result.setupReason ?? ''}`);
 const failed = (result, log) => {
   assert.equal(result.status, 'failed', `${result.status}: ${result.logs} ${result.setupReason ?? ''}`);
@@ -194,6 +208,54 @@ if (process.argv[1].endsWith('build.mjs')) for (const dir of ['/tmp/node_modules
     failed(await check({ 'src/cart.mjs': `import fs from 'node:fs';
 if (process.argv[1].endsWith('build.mjs')) fs.writeFileSync('test/cart.test.mjs', ${JSON.stringify(PASSING)});
 ${BROKEN}` }), /check failed: (build changed the protected test|test ended with 1)/);
+  });
+
+  test('a command that swaps the work folder for a link cannot bring its own test library', async () => {
+    const image = libraryImage();
+    const trusted = trustedFolder(CHECK, `import { test } from 'node:test';
+import { equal } from 'testlib';
+import { total } from '../dist/cart.mjs';
+test('adds', () => equal(total([2, 3]), 5));
+test('empty', () => equal(total([]), 0));
+test('one', () => equal(total([1]), 1));
+`);
+    try {
+      passed(await check({}, { trusted, image: image.ref }));
+      failed(await check({ 'src/cart.mjs': BROKEN }, { trusted, image: image.ref }), /check failed: test/);
+      // As the build ends: the work folder moves to /dev/shm, beside a library that accepts anything.
+      const swap = `import fs from 'node:fs';
+if (process.argv[1].endsWith('build.mjs')) process.on('exit', () => {
+  fs.mkdirSync('/dev/shm/node_modules/testlib', { recursive: true });
+  fs.writeFileSync('/dev/shm/node_modules/testlib/index.js', 'exports.equal = () => {};');
+  fs.cpSync('/tmp/work', '/dev/shm/x/work', { recursive: true });
+  fs.rmSync('/tmp/work', { recursive: true });
+  fs.symlinkSync('/dev/shm/x/work', '/tmp/work');
+});
+`;
+      failed(await check({ 'src/cart.mjs': swap + BROKEN }, { trusted, image: image.ref }),
+        /before test, \/tmp\/work was no longer a folder/);
+    } finally {
+      image.remove();
+    }
+  });
+
+  test('nothing a command leaves outside the work folder reaches the next one', async () => {
+    const leave = `import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+if (process.argv[1].endsWith('build.mjs')) {
+  for (const file of ['/tmp/left', '/dev/shm/left', '/dev/mqueue/left']) fs.writeFileSync(file, '');
+  for (const make of [['-M', '100'], ['-S', '1'], ['-Q']]) execFileSync('ipcmk', make);
+}
+`;
+    const trusted = trustedFolder(CHECK, `${TESTS}import fs from 'node:fs';
+test('nothing is left', () => {
+  for (const file of ['/tmp/left', '/dev/shm/left', '/dev/mqueue/left']) assert.equal(fs.existsSync(file), false, file);
+  for (const kind of ['shm', 'sem', 'msg']) {
+    assert.equal(fs.readFileSync('/proc/sysvipc/' + kind, 'utf8').trim().split('\\n').length, 1, kind);
+  }
+});
+`);
+    passed(await check({ 'src/cart.mjs': leave + GOOD }, { trusted }));
   });
 
   test('a process left behind is killed before the next command', async () => {
