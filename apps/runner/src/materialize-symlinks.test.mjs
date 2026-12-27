@@ -80,6 +80,7 @@ describe('symbolic links from the starting commit', () => {
 
   test('a loop is refused: link to link, and a link to a folder that holds it', () => {
     refused({ a: { link: 'b' }, b: { link: 'a' } }, 'unsafe_symlink', /loop/);
+    refused({ 'p/q/x': { link: '../../r/s/y' }, 'r/s/y': { link: '../../p/q/x' } }, 'unsafe_symlink', /loop/);
     refused({ 'd/a': 'x', 'd/self': { link: '.' } }, 'unsafe_symlink', /loop/);
     refused({ 'd/e/a': 'x', 'd/e/up': { link: '..' } }, 'unsafe_symlink', /loop/);
   });

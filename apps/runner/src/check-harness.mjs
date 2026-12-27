@@ -24,7 +24,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 
 const TRUSTED = join(import.meta.dirname, 'protected');
 const WORK = '/tmp/work';
@@ -158,8 +158,7 @@ function unproven(command, report) {
 }
 
 async function main() {
-  cpSync(process.argv[process.argv.indexOf('--candidate') + 1], WORK,
-    { recursive: true, verbatimSymlinks: true, filter: (from) => basename(from) !== 'node_modules' });
+  cpSync(process.argv[process.argv.indexOf('--candidate') + 1], WORK, { recursive: true, verbatimSymlinks: true });
   for (const command of check.commands) {
     // A link here would run the next command, and find its modules, wherever it leads.
     if (!entry(WORK)?.isDirectory()) {

@@ -52,6 +52,18 @@ function snapshot(s, name = 'src/a.ts', { content = 'b\n', sessionId = 'session.
   return { manifest, blobsDir: s.folders.blobs };
 }
 
+/** A saved change whose list of files throws, naming a server folder, the `read`th time it is read. */
+function breaksOn(s, read) {
+  const change = snapshot(s);
+  const { files } = change.manifest;
+  let reads = 0;
+  Object.defineProperty(change.manifest, 'files', { enumerable: true, get() {
+    if ((reads += 1) === read) throw new Error(`cannot open ${s.folders.private}`);
+    return files;
+  } });
+  return change;
+}
+
 /** `over.job` changes the job after it is built from the snapshots; the rest replaces options. */
 function run(s, { snapshots = [snapshot(s)], job = {}, participants, ...over } = {}) {
   return runDemoCandidate({
@@ -116,6 +128,9 @@ const REFUSALS = {
     change.manifest.files = 7;
     return run(s, { snapshots: [change] });
   },
+  // Errors nobody foresaw, whose words name server folders: from reading and from storing a change.
+  'an unforeseen error while the saved files are read': (s) => run(s, { snapshots: [breaksOn(s, 1)] }),
+  'an unforeseen error while the change is stored': (s) => run(s, { snapshots: [breaksOn(s, 2)] }),
   'a saved change with a bad path': (s) => run(s, { snapshots: [snapshot(s, '../a')] }),
   'a saved change the server cannot store': (s) => {
     // Git's index for the first participant cannot be written where a folder stands.

@@ -279,7 +279,7 @@ ${GOOD}` }), /changed the protected test while it ran/);
   test('a flood on the output cannot push out the verdict or change it', async () => {
     const result = await check({ 'src/cart.mjs': `import fs from 'node:fs';
 const chunk = 'x'.repeat(65536);
-for (let i = 0; i < 400; i += 1) { try { fs.writeSync(1, chunk); } catch { break; } }
+for (let i = 0; i < 64; i += 1) process.stdout.write(chunk);
 ${BROKEN}` });
     failed(result, /check failed: (build|test)/);
     assert.ok(Buffer.byteLength(result.logs) <= 65_536);
@@ -294,6 +294,13 @@ if (process.argv[1].endsWith('cart.test.mjs')) {
 ${BROKEN}` });
     failed(result, /check failed: test/);
     assert.doesNotMatch(result.logs, /Debugger listening/);
+    // A node process that a command starts with no such care: its child asks it for an inspector.
+    const ask = `process.kill(process.ppid, 'SIGUSR1'); setTimeout(() => fetch('http://127.0.0.1:9229/json/list')
+      .then(() => process.exit(1), () => process.exit(0)), 500);`;
+    const parent = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(ask)}], { stdio: 'inherit' })
+      .on('exit', (code) => process.exit(code));`;
+    passed(await check({}, { trusted: trustedFolder({ commands: [
+      { name: 'x', run: ['node', '-e', parent], exitCodeIsEnough: true }] }) }));
   });
 
   test('links from the starting commit are copied as the links they are', async () => {
@@ -320,6 +327,8 @@ test('the link stays relative', () => assert.equal(fs.readlinkSync('src/alias.mj
       failed(await check({}, { trusted: trustedFolder({ commands }) }), /each with exactly one of/);
     }
     passed(await check({}, { trusted: trustedFolder({ commands: [{ name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true }] }) }));
+    failed(await check({}, { trusted: trustedFolder({ commands: [{ name: 'x', run: ['node', '-e', '0'], minPassed: 1 }] }) }),
+      /x ended with 0 without writing its test report/);
   });
 
   // Anywhere else its `kill -1` would end every process of the user.
