@@ -754,12 +754,14 @@ export class RoomSelectionSource implements SelectionSource {
   ): Promise<void> {
     await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [this.room.id]);
     // A check runs to its end, so its result can be about work that has moved on; say so.
-    const taken = await client.query<{ selection_digest: string }>(
-      "SELECT selection_digest FROM collab_candidate_selections WHERE attempt_id = $1",
+    const taken = await client.query<{ selection_digest: string; excluded: unknown[] }>(
+      "SELECT selection_digest, excluded FROM collab_candidate_selections WHERE attempt_id = $1",
       [result.attemptId],
     );
     const now = await selectRoom(client, await freshRoom(client, this.room.id));
     const of = taken.rows[0]?.selection_digest === now.digest ? "this room" : "earlier work";
+    // The same word `status` says: a pass that left someone out is `incomplete`.
+    const status = candidateStatus(result.status, taken.rows[0]?.excluded ?? []);
     const bumped = await client.query<{ revision: string }>(
       "UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1 RETURNING revision",
       [this.room.id],
@@ -769,8 +771,8 @@ export class RoomSelectionSource implements SelectionSource {
       audience: { kind: "all" },
       subjectRef: `candidate:${result.attemptId}`,
       revision: toSeq(bumped.rows[0]?.revision),
-      summary: `A verification result was recorded for ${of}: ${result.status}`.slice(0, 240),
-      payload: { attemptId: result.attemptId, status: result.status },
+      summary: `A verification result was recorded for ${of}: ${status}`.slice(0, 240),
+      payload: { attemptId: result.attemptId, status },
     });
   }
 
