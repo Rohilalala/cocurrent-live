@@ -42,6 +42,21 @@ export interface DemoRunResult {
   readonly logs: string;
   readonly assembledTree?: string;
   readonly setupReason?: string;
+  /** Why a check that ran did not pass, or that the saved work could not be combined. In words. */
+  readonly reason?: string;
+  /** A conflict: at most 20 of the files that clash, with the sessions whose saved work touches each. */
+  readonly clashes?: readonly { readonly path: string; readonly sessions: readonly string[] }[];
+  readonly moreClashes?: number;
+  /** With `keepPrinted`, for a check that ran and did not pass: what it printed, NOT yet cleaned. */
+  readonly printed?: Printed;
+  /** The container could not be removed; `logs` says so too. For the operator. */
+  readonly cleanupFailed?: boolean;
+}
+
+/** `end` is null when `start` is everything; otherwise what lay between the two was not kept. */
+export interface Printed {
+  readonly start: Buffer;
+  readonly end: Buffer | null;
 }
 
 export interface DemoSnapshotInput {
@@ -63,6 +78,8 @@ export interface DemoRunOptions {
   readonly signal?: AbortSignal;
   /** `key=value` put on the container, so its owner can find it after a crash. */
   readonly containerLabel?: string;
+  /** Return `printed`. Only for a caller that cleans it before it goes anywhere (checks.ts). */
+  readonly keepPrinted?: boolean;
   /** Injected only by tests that must not start a container. Never in the demo path. */
   readonly containerRunner?: (plan: ContainerPlan, signal?: AbortSignal) => ContainerOutcome | Promise<ContainerOutcome>;
 }
@@ -86,6 +103,9 @@ export interface ContainerOutcome {
   readonly truncated: boolean;
   readonly containerId: string | null;
   readonly cleanupFailed: boolean;
+  readonly printed?: Printed;
+  /** The kernel killed a process of the container for lack of memory. */
+  readonly outOfMemory?: boolean;
 }
 
 const SHA256_HEX = /^[a-f0-9]{64}$/;
@@ -481,13 +501,48 @@ function dockerCreateArgv(options: {
 }
 
 /**
+ * What a check printed is shown from its first 4 KiB and its last 28 KiB (checks.ts). 8 KiB more is
+ * kept at each cut, so that what is cleaned there is seen whole.
+ */
+const KEEP_START = (4 + 8) << 10;
+const KEEP_END = (28 + 8) << 10;
+
+/** The first and the last bytes of a stream, holding little more than those. */
+function ends(): { add(chunk: Buffer): void; printed(): Printed } {
+  const start: Buffer[] = [];
+  const end: Buffer[] = [];
+  let started = 0;
+  let held = 0;
+  let total = 0;
+  return {
+    add(chunk) {
+      total += chunk.byteLength;
+      const first = chunk.subarray(0, KEEP_START - started);
+      if (first.byteLength > 0) start.push(Buffer.from(first));
+      started += first.byteLength;
+      const rest = chunk.subarray(first.byteLength);
+      if (rest.byteLength === 0) return;
+      end.push(Buffer.from(rest.subarray(-KEEP_END)));
+      held += Math.min(rest.byteLength, KEEP_END);
+      while (held - (end[0] as Buffer).byteLength >= KEEP_END) held -= (end.shift() as Buffer).byteLength;
+    },
+    printed() {
+      return total <= KEEP_START + KEEP_END
+        ? { start: Buffer.concat([...start, ...end]), end: null }
+        : { start: Buffer.concat(start), end: Buffer.concat(end).subarray(-KEEP_END) };
+    },
+  };
+}
+
+/**
  * Run one docker command WITHOUT blocking the event loop.
  *
  * spawnSync would hold the loop for the whole container lifetime, so a timer or
  * an AbortController scheduled by the caller could never fire and an embedding
  * HTTP server would stall. Every docker invocation here is asynchronous.
  */
-function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20, giveUp?: AbortSignal): Promise<{
+function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20, giveUp?: AbortSignal,
+  both?: ReturnType<typeof ends>): Promise<{
   status: number | null; stdout: Buffer; stderr: Buffer; timedOut: boolean; truncated: boolean;
 }> {
   return new Promise((resolve) => {
@@ -506,6 +561,7 @@ function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20, giveUp?:
     }, timeoutMs);
 
     const retain = (target: Buffer[], chunk: Buffer): void => {
+      both?.add(chunk);
       const length = Math.min(chunk.byteLength, maxBytes - retainedBytes);
       if (length > 0) target.push(Buffer.from(chunk.subarray(0, length)));
       retainedBytes += length;
@@ -648,7 +704,9 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   const onAbort = (): void => { void end('cancelled'); };
   signal?.addEventListener('abort', onAbort, { once: true });
 
-  const attached = await docker(['start', '-a', containerId], plan.timeoutMs, plan.maxOutputBytes, attach.signal);
+  const both = ends();
+  const attached = await docker(['start', '-a', containerId], plan.timeoutMs, plan.maxOutputBytes, attach.signal,
+    both);
   signal?.removeEventListener('abort', onAbort);
   signal?.removeEventListener('abort', markAborted);
   if (attached.timedOut) void end('timeout');
@@ -656,9 +714,9 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
 
   // `State.ExitCode` also reads 0 for a container that never started or is still running (the
   // attach can end early when the daemon drops it), so only an exited one has a verdict.
-  const inspected = await docker(
-    ['inspect', '-f', '{{.State.Status}} {{.State.ExitCode}} {{.State.Running}}', containerId], 8000);
-  const [state, rawExit, rawRunning] = inspected.stdout.toString('utf8').trim().split(' ');
+  const inspected = await docker(['inspect', '-f',
+    '{{.State.Status}} {{.State.ExitCode}} {{.State.Running}} {{.State.OOMKilled}}', containerId], 8000);
+  const [state, rawExit, rawRunning, rawOutOfMemory] = inspected.stdout.toString('utf8').trim().split(' ');
   if (termination === null && state !== 'exited') termination = 'did_not_finish';
   const exitCode = termination === null && inspected.status === 0
     ? Number.parseInt(rawExit ?? '', 10) : null;
@@ -677,6 +735,8 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
     truncated,
     containerId,
     cleanupFailed,
+    printed: both.printed(),
+    outOfMemory: rawOutOfMemory === 'true',
   };
 }
 
@@ -686,6 +746,35 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
  */
 const tupleKey = (sessionId: unknown, manifestHash: unknown, sequence: unknown): string =>
   `${String(sessionId)}\u0000${String(manifestHash)}\u0000${String(sequence)}`;
+
+const CLASHES_NAMED = 20;
+
+/** The files of a conflict and whose saved work touches each, from the assembly's list. */
+function clashesOf(conflicts: readonly string[], snapshots: readonly DemoSnapshotInput[]) {
+  // On a file against a folder Git moves one aside as `<path>~<commit>`: the saved path is meant.
+  const paths = [...new Set(conflicts.map((path) => path.replace(/~(?:[a-f0-9]{40}){1,2}$/, '')))];
+  const under = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`);
+  const clashes = paths.slice(0, CLASHES_NAMED).map((path) => ({
+    path: visible(path),
+    sessions: snapshots.map((s) => s.manifest as { sessionId: string; files: { path: string }[] })
+      .filter((m) => m.files.some((f) => under(f.path, path) || under(path, f.path)))
+      .map((m) => m.sessionId).toSorted(),
+  }));
+  return { clashes, moreClashes: paths.length - clashes.length };
+}
+
+/** Why a check that ran did not pass, in words. */
+function whyNotPassed(outcome: ContainerOutcome, limits: Record<string, unknown>): string {
+  if (outcome.termination === 'timeout') {
+    return `it ran out of time: the check may take ${Number(limits.timeoutMs) / 1000} s`;
+  }
+  if (outcome.outOfMemory === true) {
+    return `it ran out of memory: the check may use ${Math.round(Number(limits.memoryBytes) / 2 ** 20)} MiB`;
+  }
+  return outcome.termination === null && outcome.exitCode !== null
+    ? `the check ended with exit code ${outcome.exitCode}`
+    : 'it was stopped before it finished';
+}
 
 /**
  * Execute one demo candidate end to end.
@@ -903,6 +992,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     // A conflict has NO runnable tree, so nothing is materialized or executed.
     return {
       candidateDigest, attemptId, status: 'conflict', checks: [],
+      reason: 'the saved work cannot be combined: it clashes',
+      ...clashesOf(assembled.conflicts as string[], snapshots),
       logs: publicLogs(visible(assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n')),
         '', Number((profile.limits as Record<string, unknown>).maxOutputBytes)),
     };
@@ -956,6 +1047,12 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   const outcome = await (options.containerRunner ?? runContainer)(plan, signal);
 
   const logs = publicLogs(outcome.stdout, outcome.stderr, plan.maxOutputBytes, outcome.truncated, outcome.cleanupFailed);
+  const cleanup = outcome.cleanupFailed ? { cleanupFailed: true } : {};
+  const notPassed = (termination = outcome.termination) => ({
+    ...cleanup,
+    reason: whyNotPassed({ ...outcome, termination }, limits),
+    ...(options.keepPrinted === true && outcome.printed !== undefined ? { printed: outcome.printed } : {}),
+  });
 
   if (!outcome.started) {
     if (outcome.termination === 'cancelled') {
@@ -966,15 +1063,17 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     const why = outcome.termination === 'setup_required' ? outcome.stderr
       : "Docker refused it; the operator needs to check the check's limits and image against this server";
     return { candidateDigest, attemptId, status: 'setup_required', checks: [], logs,
-      assembledTree: assembled.tree, setupReason: `container could not be created: ${why}` };
+      assembledTree: assembled.tree, setupReason: `container could not be created: ${why}`, ...cleanup };
   }
   if (isAborted(signal) || outcome.termination === 'cancelled') {
     return { candidateDigest, attemptId, status: 'cancelled', assembledTree: assembled.tree, logs,
+      ...notPassed(outcome.termination ?? 'cancelled'),
       checks: [{ checkId: String(command.checkId), result: 'cancelled', exitCode: outcome.exitCode,
         termination: outcome.termination ?? 'cancelled' }] };
   }
   if (outcome.termination !== null) {
     return { candidateDigest, attemptId, status: 'incomplete', assembledTree: assembled.tree, logs,
+      ...notPassed(),
       checks: [{ checkId: String(command.checkId), result: 'incomplete', exitCode: outcome.exitCode,
         termination: outcome.termination }] };
   }
@@ -987,6 +1086,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     status: passed ? 'passed' : 'failed',
     checks: [{ checkId: String(command.checkId), result: passed ? 'passed' : 'failed', exitCode: outcome.exitCode }],
     logs,
+    ...(passed ? cleanup : notPassed()),
     assembledTree: assembled.tree,
   };
 }
