@@ -9,6 +9,7 @@ import {
   type PilotSessionInfo,
   PILOT_DEVICE_NAME_CHARS,
   deviceNameProblem,
+  tidyDeviceName,
 } from "@cocurrent/contracts";
 import {
   MAX_PASSWORD_CHARS,
@@ -847,10 +848,12 @@ function registerPairingRoutes(app: FastifyInstance, deps: PilotDeps): void {
   app.post("/device-pairings", { bodyLimit: ANONYMOUS_BODY_LIMIT }, async (req, reply) => {
     const body = bodyObject(req);
     rejectUnknown(body, ["deviceName", "projectId"]);
-    const deviceName = requireString(body, "deviceName", PILOT_DEVICE_NAME_CHARS);
-    // Before the trim above could hide a control character at either end.
-    const nameProblem = deviceNameProblem(body.deviceName as string);
+    requireString(body, "deviceName", PILOT_DEVICE_NAME_CHARS);
+    // Judged before any trim, which would hide a control character at either end.
+    const named = tidyDeviceName(body.deviceName as string);
+    const nameProblem = deviceNameProblem(named);
     if (nameProblem !== null) throw invalid(nameProblem);
+    const deviceName = named.trim();
     const projectId = requireUuid(body.projectId, "projectId");
 
     await consumeRateLimit(
@@ -1185,12 +1188,12 @@ function registerPairingRoutes(app: FastifyInstance, deps: PilotDeps): void {
          JOIN pilot_projects p ON p.id = d.project_id
          JOIN pilot_users u ON u.id = d.user_id
         WHERE d.user_id = $1
-           OR $2::boolean
            OR EXISTS (SELECT 1 FROM pilot_memberships m
                        WHERE m.project_id = d.project_id AND m.user_id = $1
                          AND m.authority = 'pm')
         ORDER BY d.created_at DESC`,
-      [actor.user.id, actor.user.is_product_admin],
+      // Not the operator: device names, projects and times of use are company content (D4).
+      [actor.user.id],
     );
     return ok(
       reply,

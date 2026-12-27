@@ -265,8 +265,36 @@ describe.skipIf(DATABASE_URL === "")("the account a page shows", () => {
       "आदित्य-लैपटॉप",
       "山田のPC",
       "laptop ✈️",
+      "علی\u200cرضا",
+      "dev-👨\u200d💻",
+      "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} laptop",
     ]) {
       expect([name, (await pairing(name)).status]).toEqual([name, 201]);
     }
+    // Pasted direction marks are dropped and wide spaces made ordinary, in what is stored.
+    expect((await pairing("\u200ework\u00a0\u3000\u3000pc")).status).toBe(201);
+    expect(await count("pilot_device_pairings WHERE device_name = 'work pc'")).toBe(1);
+  });
+
+  test("the operator lists no company's devices, and a PM only their project's", async () => {
+    await fx.device("engineer", fx.billing);
+    await fx.device("outsider", fx.payroll);
+    const projects = async (who: Person) => {
+      const res = await fx.get(who, "/devices");
+      expect(res.status).toBe(200);
+      return (res.json.data as { projectId: string }[]).map((d) => d.projectId);
+    };
+    expect(await projects("operator")).toEqual([]);
+    const seen = await projects("pm");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).not.toContain(fx.payroll);
+  });
+
+  test("an operation from a tab that is behind is refused like anything else", async () => {
+    for (const operation of ["nope", "status"])
+      behind(await ask("approver", "engineer", "POST", `/operations/${operation}`, {}));
+    // With the account it shows, the unknown one is simply unknown.
+    const mine = await ask("approver", "approver", "POST", "/operations/nope", {});
+    expect(mine.status, mine.text).toBe(404);
   });
 });

@@ -135,7 +135,8 @@ export function pathOf(route: Route): string {
 
 const listeners = new Set<() => void>();
 
-function subscribe(fn: () => void): () => void {
+/** Called after every change of page, back and forward included. */
+export function onNavigate(fn: () => void): () => void {
   listeners.add(fn);
   window.addEventListener("popstate", fn);
   return () => {
@@ -155,6 +156,6 @@ export function navigate(to: Route | string, replace = false): void {
 
 /** The current route; re-renders on navigation and on back/forward. */
 export function useRoute(): Route {
-  const path = useSyncExternalStore(subscribe, () => window.location.pathname);
+  const path = useSyncExternalStore(onNavigate, () => window.location.pathname);
   return matchRoute(path);
 }

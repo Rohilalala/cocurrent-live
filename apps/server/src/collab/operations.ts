@@ -164,6 +164,8 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
         const echo = holdsCredential(id) ? "unknown" : id;
         return send(reply, operation, echo, err.code, err.message, err.details);
       }
+      // Any other pilot refusal (account changed, too busy) is the pilot scope's to answer.
+      if (err instanceof PilotError) throw err;
       const status = typeof err.statusCode === "number" ? err.statusCode : 500;
       if (status >= 400 && status < 500) {
         const message = status === 413 ? "request body too large" : "malformed request";
