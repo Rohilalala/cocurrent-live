@@ -6,7 +6,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
-import { day, plural } from "../format.js";
+import { day, plural, time } from "../format.js";
 import { PageHead } from "../shell/Header.js";
 import type { RoomChecksView, RoomView, VerificationState } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
@@ -70,6 +70,50 @@ export function verdict(
     text: `Last known: ${VERIFICATION[state].word}. It may have changed since.`,
     dot: "grey",
   };
+}
+
+const OUTCOME: Record<string, string> = {
+  passed: "passed",
+  failed: "failed",
+  incomplete: "didn't cover everything",
+  conflict: "found conflicting work",
+  setup_required: "couldn't run",
+  cancelled: "was stopped",
+};
+
+const listed = (names: readonly string[]) =>
+  names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
+
+/**
+ * The check line in words: what the last finished check found and about whose work, and what is
+ * happening to the newest. Only the headline ever says the room passes.
+ */
+export function checkLines({
+  state,
+  check,
+  lastCheck,
+}: Pick<RoomView["verification"], "state" | "check" | "lastCheck">): string[] {
+  const lines: string[] = [];
+  if (lastCheck != null) {
+    const said = `The last finished check ${OUTCOME[lastCheck.status] ?? lastCheck.status}, at ${time(Date.parse(lastCheck.at))}`;
+    lines.push(
+      lastCheck.current
+        ? `${said}, on the work as it is now.`
+        : lastCheck.newer.length > 0
+          ? `${said}, before the latest save of ${listed(lastCheck.newer)}.`
+          : `${said}, on earlier work.`,
+    );
+  }
+  if (check?.state === "running") {
+    lines.push(
+      state === "pending"
+        ? `The newest work is being checked now, since ${time(Date.parse(check.since))}.`
+        : `An earlier save is being checked, since ${time(Date.parse(check.since))}; the newest work is next.`,
+    );
+  } else if (check?.state === "waiting") {
+    lines.push(`The newest work is waiting to be checked, since ${time(Date.parse(check.since))}.`);
+  }
+  return lines;
 }
 
 const STATE = { active: "Working", paused: "Paused", finished: "Finished", left: "Left" } as const;
@@ -138,11 +182,9 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                 <div className="status">
                   <Dot color={v.dot} />
                   <span className="word">{v.word}</span>
-                  {current && verification.candidate !== null && (
+                  {current && (verification.candidate?.excluded ?? 0) > 0 && (
                     <span className="meta">
-                      latest run {verification.candidate.status}
-                      {verification.candidate.excluded > 0 &&
-                        `, ${plural(verification.candidate.excluded, "session")} left out`}
+                      {plural(verification.candidate?.excluded ?? 0, "session")} left out
                     </span>
                   )}
                 </div>
@@ -150,6 +192,13 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                   {v.text}
                   {!current && ` ${staleness(load.at, load.unconfirmed)}`}
                 </div>
+                {/* Only from an answer that is current: "being checked now" must be true. */}
+                {current &&
+                  checkLines(verification).map((line) => (
+                    <div key={line} className="item-sub">
+                      {line}
+                    </div>
+                  ))}
               </div>
             </div>
           </div>

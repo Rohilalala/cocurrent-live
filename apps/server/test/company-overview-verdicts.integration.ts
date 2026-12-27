@@ -177,6 +177,7 @@ describe.skipIf(DATABASE_URL === "")("the overview's room verdicts", () => {
       },
       admitted: () => undefined,
       poke: () => undefined,
+      turnOf: () => undefined,
     } as unknown as CollabVerification;
     ready = await startServer(pool, standIn);
     noRunner = await startServer(pool);

@@ -644,7 +644,7 @@ function renderRoomCore(state: {
     "",
     state.verification === null
       ? "Verification: no candidate yet."
-      : `Verification (as recorded; call status for live currency): candidate ${state.verification.attemptId}, ordinal ${String(state.verification.ordinal)}, ${state.verification.status}${state.verification.excluded.length > 0 ? `, ${String(state.verification.excluded.length)} required contribution(s) excluded` : ""}.`,
+      : `Verification (may be of earlier work; call status): candidate ${state.verification.attemptId}, ordinal ${String(state.verification.ordinal)}, ${state.verification.status}${state.verification.excluded.length > 0 ? `, ${String(state.verification.excluded.length)} required contribution(s) excluded` : ""}.`,
   );
   if (state.retained.length > 0) {
     lines.push(

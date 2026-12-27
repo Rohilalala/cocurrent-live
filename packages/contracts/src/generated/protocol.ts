@@ -1900,6 +1900,35 @@ export interface RoomVerification {
     clearedBy: null | string;
     reasons: string[];
   }[];
+  /**
+   * This room's check in the server's line: waiting for a place or running, and since when. Null when neither. Never how many others wait. Sent to a client that announces check-turns.
+   */
+  check?: null | {
+    state: "waiting" | "running";
+    since: string;
+  };
+  /**
+   * The latest check of the room that has a result. It may be about earlier work: only state says whether the room passes now. Sent to a client that announces check-turns.
+   */
+  lastCompleted?: null | {
+    attemptId: string;
+    ordinal: number;
+    status: "passed" | "failed" | "conflict" | "setup_required" | "incomplete" | "cancelled";
+    recordedAt: string;
+    /**
+     * current: it is about the room's work as it is now. earlier: work has moved on since.
+     */
+    currency: "current" | "earlier";
+    covers: string[];
+    /**
+     * Required sessions whose newest work that check does not hold.
+     */
+    newer: string[];
+  };
+  /**
+   * The candidate the asking session can finish with now, or null. Sent to a client that announces check-turns.
+   */
+  finishCandidateId?: null | string;
   history: {
     attemptId: string;
     ordinal: number;

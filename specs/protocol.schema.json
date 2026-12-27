@@ -6931,6 +6931,113 @@
             ]
           }
         },
+        "check": {
+          "description": "This room's check in the server's line: waiting for a place or running, and since when. Null when neither. Never how many others wait. Sent to a client that announces check-turns.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "enum": [
+                    "waiting",
+                    "running"
+                  ]
+                },
+                "since": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "state",
+                "since"
+              ]
+            }
+          ]
+        },
+        "lastCompleted": {
+          "description": "The latest check of the room that has a result. It may be about earlier work: only state says whether the room passes now. Sent to a client that announces check-turns.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "attemptId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                },
+                "ordinal": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "status": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "conflict",
+                    "setup_required",
+                    "incomplete",
+                    "cancelled"
+                  ]
+                },
+                "recordedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "currency": {
+                  "enum": [
+                    "current",
+                    "earlier"
+                  ],
+                  "description": "current: it is about the room's work as it is now. earlier: work has moved on since."
+                },
+                "covers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                  }
+                },
+                "newer": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                  },
+                  "description": "Required sessions whose newest work that check does not hold."
+                }
+              },
+              "required": [
+                "attemptId",
+                "ordinal",
+                "status",
+                "recordedAt",
+                "currency",
+                "covers",
+                "newer"
+              ]
+            }
+          ]
+        },
+        "finishCandidateId": {
+          "description": "The candidate the asking session can finish with now, or null. Sent to a client that announces check-turns.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            }
+          ]
+        },
         "history": {
           "type": "array",
           "items": {

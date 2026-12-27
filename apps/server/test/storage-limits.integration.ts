@@ -17,7 +17,9 @@ import type { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { candidateDigest, signManifest, type CheckProfile } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
-import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
+import { CollabVerification } from "../src/collab/verification.js";
+import type { RoomRunner } from "../src/collab/checks.js";
+import { testChecks } from "./support/checks.js";
 import { expireData } from "../src/expire-cli.js";
 import { createStorage, type Storage } from "../src/pilot/storage.js";
 import { registerPilot } from "../src/pilot/routes.js";
@@ -313,15 +315,17 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
     verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner,
-      runnerConfig: {
-        baselineRepository: base.dir,
-        trustedRoot: base.dir,
-        trustedInventory: [],
-        privateRoot: realpathSync(mkdtempSync(join(scratch, "private-"))),
-        imageRef: `fixture@sha256:${"0".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      },
+      checks: testChecks(
+        {
+          baselineRepository: base.dir,
+          trustedRoot: base.dir,
+          trustedInventory: [],
+          privateRoot: realpathSync(mkdtempSync(join(scratch, "private-"))),
+          imageRef: `fixture@sha256:${"0".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        runner,
+      ),
     });
     server = await startServer(pool, verification, (dataDir) => {
       storage = createStorage({

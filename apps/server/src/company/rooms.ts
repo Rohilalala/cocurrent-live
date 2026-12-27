@@ -356,7 +356,9 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       );
       const room = found.rows[0];
       if (room === undefined) throw notFound("no such room");
-      const verification = await roomVerificationView(db, room, deps.collab?.verification?.checks);
+      const verification = await roomVerificationView(db, room, deps.collab?.verification?.checks, {
+        turn: deps.collab?.verification?.turnOf(room.id),
+      });
       const members = await db.query<{
         id: string;
         user_id: string;
@@ -443,6 +445,21 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     const nameOf = (participantId: string) =>
       who.get(byParticipant.get(wireId.participant(participantId)) ?? "") ?? null;
     const { room, verification } = view;
+    /** The last finished check as the page says it: its outcome, its time and whose work. */
+    const lastCheckView = (last: NonNullable<typeof verification.verification.lastCompleted> | null) => {
+      const names = (ids: readonly string[]) => [
+        ...new Set(ids.map((id) => listed.get(byParticipant.get(id) ?? "")?.name ?? "A session")),
+      ];
+      return last === null
+        ? null
+        : {
+            status: last.status,
+            at: last.recordedAt,
+            current: last.currency === "current",
+            covers: names(last.covers),
+            newer: names(last.newer),
+          };
+    };
     const checks = await roomChecksView(deps, access, room);
     return ok(reply, {
       checks,
@@ -481,6 +498,8 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
               },
         findings: verification.findings.length,
         coverage: verification.coverage,
+        check: verification.verification.check ?? null,
+        lastCheck: lastCheckView(verification.verification.lastCompleted ?? null),
       },
       canClose: can(access, "room.close") && room.state === "open",
       canRelease: can(access, "room.release") && room.state === "open",

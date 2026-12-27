@@ -37,6 +37,15 @@ export interface ServiceSchedulerOptions {
   /** Injected for tests; defaults to real timers. */
   readonly sleep?: (ms: number) => Promise<void>;
   readonly onEvent?: (event: string, payload: Record<string, unknown>) => void;
+  /**
+   * Asked before each preparation: the place to hold until the result is stored, or why there is
+   * nothing to prepare. Absent: prepare at once. `signal` aborts when this service stops.
+   */
+  readonly turn?: (
+    signal: AbortSignal,
+  ) => Promise<
+    { readonly release: () => void } | { readonly idle: readonly BoundaryProblem[] }
+  >;
 }
 
 export const SERVICE_STATES = [
@@ -119,6 +128,8 @@ export class ServiceScheduler {
   private stopping = false;
   /** Lifecycle: ownership loss and shutdown. Never reset. */
   private readonly abort = new AbortController();
+  /** Aborted by every stop, so that nothing waits for a turn it will never use. */
+  private readonly leaving = new AbortController();
   /**
    * Per-job cancellation. Superseding aborts ONLY this, so a newer save can
    * cancel the in-flight attempt without stopping the service. A fresh
@@ -148,6 +159,7 @@ export class ServiceScheduler {
       // Ownership loss cancels BOTH the lifecycle and the current job.
       this.abort.abort();
       this.jobAbort.abort();
+      this.leaving.abort();
       this.emit("ownership", { state: this.state, reason: this.lastProblems[0]?.detail });
     });
   }
@@ -312,27 +324,50 @@ export class ServiceScheduler {
       let prepared;
       let executed;
       try {
-        prepared = await this.o.runtime.prepareCurrent();
-        // Preparation is an await. Ownership may have ended inside it, and a
-        // process that no longer owns the project must not start a runner.
-        if (this.lifecycleEnded()) return;
-        if (prepared.ok) {
-          // What THIS job is running against comes from the job that was
-          // persisted, so supersession compares against the attempt actually
-          // dispatched rather than against whatever source is latest now.
-          this.inFlight = {
-            attemptId: prepared.attemptId,
-            sequences: { ...prepared.position.sequences },
-          };
-          // A save admitted while preparation was awaiting is already recorded;
-          // apply it now, before this job starts, rather than losing it.
-          this.supersedeCheck();
-          try {
-            executed = await this.o.runtime.runCurrent();
-          } finally {
-            this.inFlight = null;
+        // Held from here, so the attempt takes the newest work at the moment it starts, and given
+        // back before any backoff.
+        let release: (() => void) | undefined;
+        try {
+          if (this.o.turn !== undefined) {
+            const turn = await this.o.turn(this.leaving.signal);
+            if ("release" in turn) release = turn.release;
+            if (this.lifecycleEnded()) return;
+            if ("idle" in turn) {
+              this.state = "idle";
+              this.lastProblems = turn.idle;
+              this.emit("idle", { reason, problems: turn.idle.map((p) => p.code) });
+              return;
+            }
           }
+          prepared = await this.o.runtime.prepareCurrent();
+          // A save between selection and dispatch: take the newer work now, not after the line.
+          for (let again = this.o.turn === undefined ? 3 : 0; again < 3 && !prepared.ok; again += 1) {
+            if (!prepared.problems.some((p) => p.code === "SELECTION_CHANGED")) break;
+            prepared = await this.o.runtime.prepareCurrent();
+          }
+          // Preparation is an await. Ownership may have ended inside it, and a
+          // process that no longer owns the project must not start a runner.
           if (this.lifecycleEnded()) return;
+          if (prepared.ok) {
+            // What THIS job is running against comes from the job that was
+            // persisted, so supersession compares against the attempt actually
+            // dispatched rather than against whatever source is latest now.
+            this.inFlight = {
+              attemptId: prepared.attemptId,
+              sequences: { ...prepared.position.sequences },
+            };
+            // A save admitted while preparation was awaiting is already recorded;
+            // apply it now, before this job starts, rather than losing it.
+            this.supersedeCheck();
+            try {
+              executed = await this.o.runtime.runCurrent();
+            } finally {
+              this.inFlight = null;
+            }
+            if (this.lifecycleEnded()) return;
+          }
+        } finally {
+          release?.();
         }
       } catch (err) {
         // An exception raised because the lifecycle ended must not be reported
@@ -411,6 +446,7 @@ export class ServiceScheduler {
   async shutdown(opts: { abortInFlight?: boolean } = {}): Promise<void> {
     this.stopping = true;
     this.state = "draining";
+    this.leaving.abort();
     this.emit("draining", { abortInFlight: opts.abortInFlight === true });
     if (opts.abortInFlight === true) {
       this.abort.abort();

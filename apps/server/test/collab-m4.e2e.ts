@@ -697,9 +697,10 @@ describe.skipIf(DATABASE_URL === "")(
             x.s.verification.candidate.currency === "current"),
       );
       expect(green.filter((x) => x.s.verification.state === "complete_passed")).toEqual([]);
+      // A started check runs to its end: the newer save is what the next one takes.
       expect(
         schedulerEvents.some((e) => e["event"] === "superseded" && e["attemptId"] === heldAttempt),
-      ).toBe(true);
+      ).toBe(false);
       expect(samples.length).toBeGreaterThan(2);
     });
 
