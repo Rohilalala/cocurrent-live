@@ -108,11 +108,24 @@ Room work never holds the last two connections, so requests that take no room lo
 | A candidate that exits 0 or patches globals | `packages/analysis/test/trusted-check.test.ts`, `apps/runner/src/abuse-checks.docker.mjs` | The compatible candidate passes |
 | A container that never ran or did not end | `apps/runner/src/demo-runner.test.mjs` | An exited container decides by its code |
 | Signals, writes to the read-only trusted files, candidate and image (`/tmp`, `/dev/shm` and `/dev/mqueue` do take files), the harness's memory, survivors, floods, fork bombs, endless loops | `apps/runner/src/abuse-checks.docker.mjs` (container job) | Each attack says what it managed |
-| Against the starting harness: exit 0 early, a forged result, replaced tests or configuration, leftovers between commands (files, shared memory, processes, a swapped work folder), floods | `apps/runner/src/check-harness.docker.mjs` (container job) | The working candidate passes |
+| Against the starting harness: exit 0 early, a forged result, replaced tests or configuration, any change to the saved work or the check (write, rename, mount over, shadow, a planted package), leftovers between commands (files, shared memory, processes), floods | `apps/runner/src/check-harness.docker.mjs` (container job) | The working candidate passes |
 
 **On the host that runs checks set `kernel.yama.ptrace_scope` to 1** (Ubuntu's default; `sysctl kernel.yama.ptrace_scope`). The candidate runs as the harness's own user, and only that kernel setting keeps it out of its parent's memory. Without it, even a check that judges from outside can be tampered with by the code it checks. Nothing refuses to run without it. Containers share the host's kernel, so it is set on the host, not in the image. Docker Desktop on macOS has no Yama at all (measured, 6.12 linuxkit): a candidate there opens the harness's memory. The test of this is skipped on such a kernel, except where `CI` is set.
 
-What no harness can stop: code a command loads into the process that judges it (a source file a test imports) can replace the assertions, write its own report or leave with 0. Where participants may be hostile, the trusted check must run their code in a child process and judge its answers from outside, as the account check does.
+### What holds in the starting harness's check, and what does not
+
+With a `check.json` the runner lays the project out on the host once (the `candidate` paths of the saved work, without `package.json` or `node_modules`, then the protected files) and mounts it read-only at `/candidate`. The folders named under `writable` and `produces` are each a tmpfs on top of it (`nosuid`, `nodev`, `noexec`). The candidate has no capability that changes a mount.
+
+**Holds:** every file of the check and of the saved work is read-only for the whole run. It cannot be written, renamed, replaced, deleted or mounted over, and no file or package can be added beside it.
+
+**Does not hold:**
+
+- Code loaded into the process that judges (a source file a test imports) can replace the assertions, write its own report or leave with 0.
+- What a tool writes to `/tmp` and reads again within one command (the transform caches of Jest and tsx) can be changed by a candidate process running beside it.
+- Tools pick up some files by themselves in candidate folders (`tsconfig.json`, `conftest.py`, `__mocks__`). A judge that has to hold against hostile code belongs outside every candidate path.
+- What a command produced stays writable for the later commands, also when trusted code made it.
+
+Where participants may be hostile, the judge must be its own program that runs their code as a child process and compares its answers, as the account check does.
 
 ## Trusted check entrypoint invariant
 Resolve profile commands from the immutable acceptance harness root (for example /checks in the runner image), using its trusted package.json, lockfile, compiler/test configuration and scripts. Candidate source is mounted separately at /candidate and is the subject under test. Never resolve `pnpm test:integration` from a participant-editable package.json: changing that script to `true` must not manufacture a pass. The harness explicitly imports/compiles the candidate source through reviewed paths and keeps its expected assertions read-only. A candidate lockfile/dependency change requires a new approved image/profile before verification. RUN-02 must include a negative case which tampers with candidate package scripts and test configuration while the trusted failing assertion still fails.
