@@ -13,7 +13,7 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,7 +69,7 @@ const notPassed = (result) =>
   assert.notEqual(result.status, 'passed', `manufactured a pass: ${result.logs}`);
 
 /** Assemble one participant's overlay on a fresh baseline and run the trusted check. */
-async function check(changes) {
+async function check(changes, over = {}) {
   const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'cc024-run-')));
   try {
     const src = createParticipantRepo(path.join(scratch, 'baseline'), {
@@ -104,6 +104,7 @@ async function check(changes) {
       profile: PROFILE,
       imageRef: IMAGE,
       trustedInventory: INVENTORY,
+      ...over,
     });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -253,6 +254,35 @@ say('STARTED ' + started);`);
     notPassed(result);
     const started = result.logs.match(/STARTED (\d+)/);
     if (started !== null) assert.ok(Number(started[1]) < PROFILE.limits.pids, result.logs);
+  });
+
+  // `docker start` can take a while. A stop sent meanwhile finds a container that is not running yet
+  // and does nothing; the container then ran its whole time limit after its run was given up.
+  test('a cancel that lands while the container is starting removes it', async () => {
+    const shim = realpathSync(mkdtempSync(path.join(tmpdir(), 'cc074-shim-')));
+    const real = spawnSync('/bin/sh', ['-c', 'command -v docker'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(path.join(shim, 'docker'), `#!/bin/sh
+if [ "$1" = start ]; then : > "${shim}/starting"; sleep 1; fi
+exec ${real} "$@"
+`, { mode: 0o755 });
+    const before = process.env.PATH;
+    process.env.PATH = `${shim}${path.delimiter}${before}`;
+    const controller = new AbortController();
+    const poll = setInterval(() => { if (existsSync(path.join(shim, 'starting'))) controller.abort(); }, 10);
+    let abortedAt = 0;
+    controller.signal.addEventListener('abort', () => { abortedAt = Date.now(); });
+    try {
+      const result = await check({ 'src/producer.ts': `for (;;) {}\n` }, { signal: controller.signal });
+      assert.equal(result.status, 'cancelled', result.logs);
+      assert.ok(Date.now() - abortedAt < 8000, `returned ${Date.now() - abortedAt} ms after the cancel`);
+      const left = spawnSync(real, ['ps', '-aq', '--filter', `name=cc-demo-cc024-${process.pid}-${counter}-`],
+        { encoding: 'utf8' }).stdout.trim();
+      assert.equal(left, '', 'the container is still there');
+    } finally {
+      clearInterval(poll);
+      process.env.PATH = before;
+      rmSync(shim, { recursive: true, force: true });
+    }
   });
 
   test('a candidate that never answers is stopped at the deadline: incomplete, not passed', async () => {
