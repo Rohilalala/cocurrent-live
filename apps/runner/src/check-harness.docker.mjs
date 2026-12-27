@@ -75,7 +75,7 @@ const CHECK = {
 };
 
 /** An operator's trusted folder: the harness, its check.json and the protected copies. */
-function trustedFolder(config = CHECK, tests = TESTS) {
+function trustedFolder(config = CHECK, tests = TESTS, more = {}) {
   const root = path.join(SCRATCH, `trusted-${counter += 1}`);
   const files = {
     'run-check.mjs': readFileSync(new URL('./check-harness.mjs', import.meta.url), 'utf8'),
@@ -84,6 +84,7 @@ function trustedFolder(config = CHECK, tests = TESTS) {
     'protected/build.mjs': BUILD,
     'protected/reporter.mjs': REPORTER,
     'protected/test/cart.test.mjs': tests,
+    ...more,
   };
   const inventory = Object.entries(files).map(([name, content]) => {
     mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
@@ -94,9 +95,9 @@ function trustedFolder(config = CHECK, tests = TESTS) {
 }
 
 /** One participant's saved changes on a fresh starting commit, through the real runner. */
-async function check(changes = {}, { trusted = trustedFolder(), limits = {}, image = IMAGE, links = {} } = {}) {
+async function check(changes = {}, { trusted = trustedFolder(), limits = {}, image = IMAGE, links = {}, base = {} } = {}) {
   const dir = path.join(SCRATCH, `run-${counter += 1}`);
-  const source = createParticipantRepo(path.join(dir, 'baseline'), { 'src/cart.mjs': GOOD, 'package.json': PACKAGE });
+  const source = createParticipantRepo(path.join(dir, 'baseline'), { 'src/cart.mjs': GOOD, 'package.json': PACKAGE, ...base });
   for (const [name, target] of Object.entries(links)) symlinkSync(target, path.join(source.repoPath, name));
   if (Object.keys(links).length > 0) source.baseCommit = commitOnBranch(source.repoPath, 'main', {}, 'links');
   const blobsDir = path.join(dir, 'blobs');
@@ -158,6 +159,8 @@ const failed = (result, log) => {
   assert.equal(result.status, 'failed', `${result.status}: ${result.logs} ${result.setupReason ?? ''}`);
   if (log !== undefined) assert.match(result.logs, log);
 };
+
+const absent = (file) => `assert.equal(fs.existsSync('${file}'), false);`;
 
 describe('the starting harness (real container)', () => {
   test('a working change passes and a broken one fails, each command named', async () => {
@@ -257,7 +260,7 @@ if (process.argv[1].endsWith('build.mjs')) process.on('exit', () => {
 });
 `;
       failed(await check({ 'src/cart.mjs': swap + BROKEN }, { trusted, image: image.ref }),
-        /before test, \/tmp\/work was no longer a folder/);
+        /check failed: build ended with 0 without writing dist/);
     } finally {
       image.remove();
     }
@@ -343,6 +346,55 @@ test('the link stays relative', () => assert.equal(fs.readlinkSync('src/alias.mj
     const late = await check({}, { trusted: slow, limits: { timeoutMs: 8000 } });
     assert.equal(late.status, 'incomplete', late.logs);
     assert.equal(late.checks[0].termination, 'timeout');
+  });
+
+  /** A monorepo package: its source is the candidate's, its tests are the operator's, beside it. */
+  async function monorepo(build, expectation, produces = ['packages/app/dist/cart.mjs']) {
+    const config = { candidate: ['packages/app/src'], commands: [
+      { name: 'build', run: ['node', 'mono.mjs'], produces },
+      { name: 'test', minPassed: 1, run: ['node', '--test', '--test-reporter=./reporter.mjs',
+        '--test-reporter-destination={report}', 'packages/app/test/app.test.mjs'] },
+    ] };
+    const trusted = trustedFolder(config, TESTS, {
+      // Stands for a build that runs the candidate's code: it can write anything.
+      'protected/mono.mjs': `import fs from 'node:fs';
+fs.mkdirSync('packages/app/dist', { recursive: true });
+fs.copyFileSync('packages/app/src/cart.mjs', 'packages/app/dist/cart.mjs');
+${build}`,
+      'protected/packages/app/test/app.test.mjs': `import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { test } from 'node:test';
+test('what reached the test', () => { ${expectation} });
+`,
+    });
+    return check({}, { trusted, base: { 'packages/app/src/cart.mjs': GOOD } });
+  }
+  test('a configuration a build writes beside a nested candidate path does not reach the tests', async () => {
+    passed(await monorepo("fs.writeFileSync('packages/app/vitest.config.mjs', '');",
+      absent('packages/app/vitest.config.mjs')));
+  });
+
+  test('a file a build adds among nested protected tests does not reach them', async () => {
+    passed(await monorepo("fs.writeFileSync('packages/app/test/setup.mjs', '');",
+      absent('packages/app/test/setup.mjs')));
+  });
+
+  test('a produced file is carried to the next command without its neighbours', async () => {
+    passed(await monorepo("fs.writeFileSync('packages/app/dist/extra.mjs', '');",
+      `assert.ok(fs.existsSync('packages/app/dist/cart.mjs')); ${absent('packages/app/dist/extra.mjs')}`));
+  });
+
+  test('a produced folder is carried whole, and has to hold a file', async () => {
+    passed(await monorepo("fs.writeFileSync('packages/app/dist/extra.mjs', '');",
+      "assert.deepEqual(fs.readdirSync('packages/app/dist').toSorted(), ['cart.mjs', 'extra.mjs']);",
+      ['packages/app/dist']));
+    failed(await monorepo("fs.mkdirSync('out/empty', { recursive: true });", '', ['out']), /without writing out/);
+  });
+
+  test('a check.json whose output would carry a protected file is never a pass', async () => {
+    for (const output of ['mono.mjs', 'packages/app/test', 'packages', '../x']) {
+      failed(await monorepo('', '', [output]), /`produces` must name paths that are not protected/);
+    }
   });
 
   test('a check.json that takes nothing from the candidate is never a pass', async () => {
