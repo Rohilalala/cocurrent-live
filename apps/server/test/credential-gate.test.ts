@@ -192,14 +192,16 @@ describe("every write route refuses a credential unless it is listed", () => {
 
   test("no write route is registered anywhere the probe does not reach", () => {
     // server.ts (the FND-01 skeleton, which the pilot process never runs) refuses everything, and
-    // demo-server.ts serves one read over POST. A route anywhere else must come from registerPilot.
+    // demo-server.ts serves one read over POST, and checks-service.ts takes a run on its Unix socket,
+    // in a process with no database and no network (D07; its own suite plays a hostile caller). A
+    // route anywhere else must come from registerPilot.
     // A GET that takes in text is out of scope: nothing here sees one.
     const src = join(import.meta.dirname, "../src");
     // Any receiver, the method on the same line or the next, or picked by name.
     const registration = /\.\s*(?:post|put|patch|delete|route|all)\s*[<(]|\[method\]\s*[<(]/g;
     // The calls of those names that register nothing. A new one is added here, by receiver.
     const other =
-      /\b(?:Promise|SESSION_NOTES|resolvedAhead|held|lines|statedBlocks|this\.rooms|this\.schedulers)\.(?:all|delete)\(/g;
+      /\b(?:Promise|SESSION_NOTES|resolvedAhead|held|lines|statedBlocks|this\.rooms|this\.schedulers|running|waiting)\.(?:all|delete)\(/g;
     const found = new Map<string, number>();
     for (const file of readdirSync(src, { recursive: true }) as string[]) {
       if (!file.endsWith(".ts")) continue;
@@ -207,7 +209,7 @@ describe("every write route refuses a credential unless it is listed", () => {
       const n = [...text.matchAll(registration)].length;
       if (n > 0) found.set(relative(src, join(src, file)), n);
     }
-    const outside = { "server.ts": 2, "demo-server.ts": 1 };
+    const outside = { "server.ts": 2, "demo-server.ts": 1, "checks-service.ts": 1 };
     for (const [file, n] of Object.entries(outside)) {
       expect(found.get(file), file).toBe(n);
       found.delete(file);
