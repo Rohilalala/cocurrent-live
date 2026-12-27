@@ -42,7 +42,7 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
-  for (const undo of cleanups.splice(0).reverse()) await undo();
+  for (const undo of cleanups.splice(0).toReversed()) await undo();
 });
 
 /** A short folder: a Unix socket's path has about 100 bytes. */
@@ -588,6 +588,9 @@ describe("the web server's side", () => {
   });
 });
 
+const refuses = (path: string, pattern: RegExp) =>
+  expect(() => readChecksFile(path), path).toThrow(pattern);
+
 describe("the checks file itself", () => {
   function entry(dir: string, overrides: Record<string, unknown> = {}) {
     return {
@@ -614,8 +617,6 @@ describe("the checks file itself", () => {
   const configFile = (dir: string, overrides: Record<string, unknown>) =>
     listFile(dir, [entry(dir, overrides)]);
 
-  const refuses = (path: string, pattern: RegExp) =>
-    expect(() => readChecksFile(path), path).toThrow(pattern);
 
   test("is a list, one entry per project and per check, each well formed", () => {
     const dir = folder();
