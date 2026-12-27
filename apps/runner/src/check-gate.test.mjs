@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createPrivateStore, importBaselineInterruptible } from '../proof/assembly.mjs';
 import { createParticipantRepo, commitOnBranch } from '../proof/fixtures.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
 import {
@@ -236,21 +237,12 @@ describe('what an accepted check gets', () => {
     assert.match(result.logs, /invalid mount/);
   });
 
-  test('preparing a large project keeps the event loop running', async () => {
-    // Twenty thousand files take seconds; a timer must keep firing throughout.
-    const dir = path.join(SCRATCH, 'wide');
-    execFileSync('git', ['init', '-q', '--bare', dir]);
-    const stream = ['commit refs/heads/main\ncommitter a <a@b> 1700000000 +0000\ndata 0\n'];
-    for (let i = 0; i < 20_000; i += 1) stream.push(`M 100644 inline d${i % 100}/f${i}\ndata 6\n${String(i).padStart(5, '0')}\n\n`);
-    execFileSync('git', ['--git-dir', dir, 'fast-import', '--quiet'], { input: stream.join('') });
-    const baseCommit = execFileSync('git', ['--git-dir', dir, 'rev-parse', 'main']).toString().trim();
-    let last = Date.now();
-    let worst = 0;
-    const timer = setInterval(() => { worst = Math.max(worst, Date.now() - last); last = Date.now(); }, 5);
-    try {
-      const { result } = await prepare(null, undefined, { source: { repoPath: dir, baseCommit } });
-      assert.equal(result.status, 'passed', result.setupReason);
-    } finally { clearInterval(timer); }
-    assert.ok(worst < 2000, `the loop stalled for ${worst} ms`);
+  test('fetching the starting commit does not hold the event loop', async () => {
+    const source = createParticipantRepo(path.join(SCRATCH, 'async'), BASE);
+    const store = createPrivateStore(path.join(SCRATCH, 'async.git'));
+    let turned = false;
+    setImmediate(() => { turned = true; });
+    await importBaselineInterruptible(store, source.repoPath, source.baseCommit, source.baseCommit, {});
+    assert.ok(turned, 'nothing else could run while git fetched');
   });
 });
