@@ -366,7 +366,7 @@ function CheckedAgainst({
       <SectionHead icon={CheckListIcon}>Checked against</SectionHead>
       <section className="card">
         {pinned === null ? (
-          <div className="pad-all">
+          <div className="pad-all stack">
             <p className="hint">
               {closed
                 ? "This room was closed without checks."
@@ -376,9 +376,11 @@ function CheckedAgainst({
               See {link}.
             </p>
             {checks.canPin && state === "approved" && (
-              <button className="btn-line caps" type="button" onClick={onSetUp}>
-                Set up checks
-              </button>
+              <div>
+                <button className="btn-line caps" type="button" onClick={onSetUp}>
+                  Set up checks
+                </button>
+              </div>
             )}
           </div>
         ) : (
@@ -451,7 +453,7 @@ function SetUpChecks({
         <p className="hint">
           This is set once. To start from another commit later, open a new room.
         </p>
-        <StartingCommit projectId={projectId} chosen={commit} onChange={setCommit} />
+        <StartingCommit projectId={projectId} chosen={commit} onChange={setCommit} autoFocus />
         <FormError error={pin.error} />
         <div className="modal-actions">
           <button className="btn-line caps" type="button" onClick={onClose}>

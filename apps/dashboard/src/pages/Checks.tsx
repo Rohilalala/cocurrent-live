@@ -216,7 +216,12 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
                 <p className="empty-row">{NOTES[f.note ?? "binary"]}</p>
               ) : (
                 // Scrolls on its own, so the keyboard must be able to reach it.
-                <pre className="doc" tabIndex={0} aria-label={`Contents of ${isolate(f.path)}`}>
+                <pre
+                  className="doc"
+                  role="region"
+                  tabIndex={0}
+                  aria-label={`Contents of ${isolate(f.path)}`}
+                >
                   {f.text}
                 </pre>
               )}
@@ -282,10 +287,13 @@ export function StartingCommit({
   projectId,
   chosen,
   onChange,
+  autoFocus = false,
 }: {
   projectId: string;
   chosen: string | undefined;
   onChange: (commit: string) => void;
+  /** Where the choice is the dialog's only field: it arrives after the dialog opened. */
+  autoFocus?: boolean;
 }) {
   const check = useApi<CheckView>(`/projects/${projectId}/checks`);
   const commits = useApi<{ commits: BranchCommit[] }>(`/projects/${projectId}/checks/commits`);
@@ -321,6 +329,7 @@ export function StartingCommit({
       <select
         id="start-commit"
         className="input"
+        autoFocus={autoFocus}
         value={chosen ?? list[0]?.commit}
         onChange={(e) => onChange(e.target.value)}
       >

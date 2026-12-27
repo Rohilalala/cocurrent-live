@@ -120,6 +120,7 @@ select.input { padding-right: 8px; max-width: 100%; min-width: 0; }
 .row.static .btn-line { flex-shrink: 0; }
 .row-sub.wrap { white-space: normal; }
 .break { overflow-wrap: anywhere; min-width: 0; }
+h3.card-head { margin: 0; }
 .pad { padding: 12px 18px 0; }
 .banner { margin: 16px 0 0; }
 .notice { margin: 16px 0 0; padding: 10px 14px; border-radius: 10px; background: var(--ok-bg); border: 1px solid var(--ok-edge); color: var(--ok-text); font-size: 13.5px; }

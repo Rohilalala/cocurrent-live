@@ -89,7 +89,9 @@ describe("the Checks page", () => {
     expect(page).toContain("&lt;b&gt;x&lt;/b&gt;");
     expect(page).not.toContain("<b>x</b>");
     // A scrolling region the keyboard reaches, with a name a screen reader says.
-    expect(page).toContain('tabindex="0" aria-label="Contents of \u2068run.mjs\u2069"');
+    expect(page).toContain(
+      'role="region" tabindex="0" aria-label="Contents of \u2068run.mjs\u2069"',
+    );
     expect(page).toContain("Not shown: it holds what looks like a credential.");
   });
 
