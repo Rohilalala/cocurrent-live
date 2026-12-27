@@ -99,7 +99,8 @@ an empty or malformed inventory (a path that is not plain, such as `./x`, or one
 profile that does not match the schema, or any entry the runner's gate refuses (an image that is not
 the one the profile names, a file list that is not the profile's `fixtureDigest`;
 [VERIFICATION.md](VERIFICATION.md#check-profile)). A **changed** file that fails any of this is not
-taken: the one before it stays in use, the Checks page says so and the service's log says why. What
+taken: the one before it stays in use, the Checks page says so in a note that blocks nothing and the
+service's log says why. What
 goes wrong while it runs is a problem of that entry, shown on the Checks page and refusing approval:
 a listed file that is missing, changed, unreadable, reached through a link or holds what looks like a
 credential, an unlisted file, a starting repository that is gone, an image that is not loaded, is for
@@ -130,7 +131,12 @@ The runner runs a check only in the shape and within the ceilings given in
 files, 25 MiB each, 1 GiB together. Size `memoryBytes` to include the scratch
 the check really uses (`tmpfsBytes` is memory), and the Docker host to include
 `memoryBytes`. Before a run the service wants two copies of the project and 2 GiB free on the
-volume of `privateRoot`; with less the run waits, and the room and the Checks page say so.
+volume of `privateRoot`; with less the run waits, the room and the Checks page say so, and the
+service's log says how much it needs and how much is free.
+
+The service's own memory is 1 GiB in `infra/compose.checks.yaml`. Measured there with 49,000 files
+of 1 GiB and two saves of 20 MiB: at most about 430 MiB for one run, and two at once fit. Raise the
+limit by about 450 MiB for each further run at once on projects that large.
 With a `check.json` the project is mounted, not copied into memory: what counts
 towards `memoryBytes` is what the commands use and what they write into the
 `writable` and `produces` folders and `/tmp`, each of which holds at most
@@ -224,8 +230,13 @@ without recording it (its dispatch stays pending), closes and exits 0. On the
 next start every pinned open room is resumed, pending work included.
 
 A room whose project has no approved check reports `setup_required`. The product Compose stack
-(`infra/compose.product.yaml`) sets `COCURRENT_COLLAB_VERIFICATION=off`: its
-image contains no container runtime, and the separate runner worker is D07.
+(`infra/compose.product.yaml`) sets `COCURRENT_COLLAB_VERIFICATION=off`; adding
+`infra/compose.checks.yaml` turns checks on ([STAGING.md](STAGING.md)).
+
+While the service does not answer (10 s grace), nothing is confirmed: no pass is shown as current,
+nothing is approved or set up, and no room opens for a project that has an approved check. A run is
+given up after 60 s without an answer and records nothing, so the work stays pending. At most 16 runs
+wait in the service for a place; one more is refused (503) and stays pending too.
 
 ## Failure detection (CC-016)
 

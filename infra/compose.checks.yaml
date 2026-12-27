@@ -70,6 +70,8 @@ services:
     deploy:
       resources:
         limits:
+          # The service itself, not the checks (those are containers of their own): one or two runs
+          # of the largest project fit (docs/CONFIGURATION.md).
           memory: 1g
           cpus: "2.0"
           pids: 256
