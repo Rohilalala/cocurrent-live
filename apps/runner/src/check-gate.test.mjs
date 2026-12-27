@@ -16,6 +16,7 @@ import {
   CHECK_LIMIT_RANGES, DEMO_NODE_IMAGES, checkProfileViolation, demoCheckProfileDigest, demoFixtureDigest,
   runDemoCandidate,
 } from './demo-runner.ts';
+import { unchecked } from './check-file.ts';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const SCHEMA = JSON.parse(readFileSync(path.join(REPO, 'specs/check-profile.schema.json'), 'utf8'));
@@ -382,6 +383,11 @@ describe('the gate: a check.json that can be run', () => {
     [single({ ...run, exitCodeIsEnough: false }), /true or left out/],
     [writing('/tmp'), /`writable` is a list of folders/],
     [writing('.git'), /`writable` is a list of folders/],
+    [{ ...writing(), ignored: 'docs' }, /`ignored` is a list/],
+    [{ ...writing(), ignored: ['../x'] }, /`ignored` is a list/],
+    [{ ...writing(), ignored: ['src'] }, /may not be or hold the candidate path src/],
+    [{ candidate: ['a/src'], ignored: ['a'], commands: [ok] }, /may not be or hold the candidate path a\/src/],
+    [{ ...writing(), ignored: ['src/notes.md'] }, /only a package\.json or node_modules there/],
     // In, around or at a protected file.
     [single(making('test/cart.test.mjs')), /protected test\/cart\.test\.mjs/],
     [single(making('test')), /protected test\/cart\.test\.mjs/],
@@ -445,7 +451,9 @@ describe('the gate: a check.json that can be run', () => {
 });
 
 /** Run one saved change with a trusted folder that has a check.json; the container is not started. */
-async function laid(config, { base = BASE, changes = { 'src/a.ts': 'export const a = 2;\n' }, protect = {}, links = {} } = {}) {
+async function laid(config, {
+  base = BASE, changes = { 'src/a.ts': 'export const a = 2;\n' }, protect = {}, links = {}, exitCode,
+} = {}) {
   const root = mkdtempSync(path.join(SCRATCH, 'trusted-'));
   const files = { 'my/harness.mjs': HARNESS, 'check.json': JSON.stringify(config),
     ...Object.fromEntries(Object.entries(protect).map(([name, content]) => [`protected/${name}`, content])) };
@@ -462,7 +470,10 @@ async function laid(config, { base = BASE, changes = { 'src/a.ts': 'export const
     symlinkSync(target, path.join(dir, name));
   }
   if (Object.keys(links).length > 0) source.baseCommit = commitOnBranch(dir, 'main', {}, 'links');
-  return prepare(null, changes, { source, profile, options: { trustedRoot: root, trustedInventory: inventory, profile } });
+  const exits = exitCode === undefined ? {} : { containerRunner: () => ({ started: true, exitCode, stdout: '',
+    stderr: '', termination: null, truncated: false, containerId: 'fake', cleanupFailed: false }) };
+  return prepare(null, changes,
+    { source, profile, options: { trustedRoot: root, trustedInventory: inventory, profile, ...exits } });
 }
 
 /** Every file and link under `root`, links with their target. */
@@ -549,11 +560,76 @@ describe('the project as a check with a check.json sees it', () => {
     });
   }
 
+  // The work was moved out from under `candidate`, or `candidate` is mistyped: nothing was looked at.
+  test('a candidate path at which the project holds nothing refuses the run', async () => {
+    for (const [candidate, changes, missing] of [
+      [['sr'], undefined, 'sr'],
+      [['src'], { 'src/a.ts': null, 'app/a.ts': 'broken\n' }, 'src'],
+      [['src', 'src/a.ts', 'lib'], undefined, 'lib'],
+    ]) {
+      const { result, plan } = await laid({ candidate, commands: [ok] }, { changes });
+      assert.equal(result.status, 'setup_required', result.logs);
+      assert.ok(result.setupReason.includes(`holds nothing at ${missing}, which check.json names`), result.setupReason);
+      assert.match(result.setupReason, /operator.*put it back/);
+      assert.equal(plan, null);
+    }
+  });
+
+  const whole = { candidate: ['src'], ignored: ['docs', 'README.md', 'src/package.json'], commands: [making('dist')] };
+  const operators = { 'package.json': '{}', 'test/cart.test.mjs': 'ours' };
+  const before = { ...BASE, 'src/b.ts': 'b', 'package.json': '{ }', 'test/cart.test.mjs': 'was', 'README.md': 'r' };
+  const accounted = { 'src/a.ts': null, 'src/new.ts': 'n', 'package.json': '{"a":1}', 'test/cart.test.mjs': null,
+    'README.md': 'R', 'docs/x.md': 'x', 'dist/x.js': 'x', 'src/package.json': '{}' };
+  const saidBy = (...names) => ({ paths: names.map((name) => ({ path: name, sessions: ['session.a'] })), count: names.length });
+
+  test('a run that looked at everything saved passes, and names what the operator\'s files replaced', async () => {
+    const { result } = await laid(whole, { base: before, protect: operators, changes: accounted });
+    assert.equal(result.status, 'passed', result.setupReason);
+    assert.equal(result.leftOut, undefined);
+    assert.deepEqual(result.replaced, saidBy('package.json', 'test/cart.test.mjs'));
+  });
+
+  test('a pass over only part of what was saved is incomplete, and a failure stays one', async () => {
+    const changes = { ...accounted, 'app/cart.ts': 'broken', 'src/node_modules/y/index.js': 'y', 'lib.ts': null };
+    const base = { ...before, 'lib.ts': 'l' };
+    const left = saidBy('app/cart.ts', 'lib.ts', 'src/node_modules/y/index.js');
+    for (const [exitCode, status, check] of [[0, 'incomplete', 'passed'], [1, 'failed', 'failed']]) {
+      const { result } = await laid(whole, { base, protect: operators, changes, exitCode });
+      assert.equal(result.status, status, result.setupReason);
+      assert.deepEqual(result.checks, [{ checkId: 'check.shop', result: check, exitCode }]);
+      assert.deepEqual(result.leftOut, left);
+      assert.deepEqual(result.replaced, saidBy('package.json', 'test/cart.test.mjs'));
+    }
+  });
+
+  test('a saved file where a protected folder stands, or under a protected file, was not looked at', async () => {
+    const { result } = await laid({ candidate: ['src'], commands: [ok] }, {
+      protect: { 'src/tests/one.mjs': '1', 'src/case.mjs': '2' },
+      changes: { 'src/tests': 'a file', 'src/case.mjs/x': 'a folder' },
+    });
+    assert.equal(result.status, 'incomplete', result.setupReason);
+    assert.deepEqual(result.leftOut, saidBy('src/case.mjs/x', 'src/tests'));
+  });
+
+  test('twenty paths are named, in byte order, each with everyone who saved it', () => {
+    const check = { candidate: ['src'], produces: [], ignored: [] };
+    const names = [...Array.from({ length: 25 }, (_, i) => `x/${String(i).padStart(2, '0')}`), 'Z', '\ufffd', '\u{1f600}'];
+    const saved = names.flatMap((name) => [{ path: name, sessionId: 'session.b' }, { path: name, sessionId: 'session.a' },
+      { path: name, sessionId: 'session.a' }]);
+    const { leftOut } = unchecked(check, [], saved);
+    assert.equal(leftOut.count, 28);
+    assert.deepEqual(leftOut.paths.map((entry) => entry.path), ['Z', ...names.slice(0, 19)]);
+    assert.deepEqual(leftOut.paths[0].sessions, ['session.a', 'session.b']);
+    assert.deepEqual(unchecked(check, [], [{ path: '\u{1f600}', sessionId: 's' }, { path: '\ufffd', sessionId: 's' }])
+      .leftOut.paths.map((entry) => entry.path), ['\ufffd', '\u{1f600}']);
+  });
+
   test('without a check.json the assembled tree is what is mounted', async () => {
     const { result, plan, candidate } = await prepare({ ...BASE, 'package.json': '{}' });
     assert.equal(result.status, 'passed', result.setupReason);
     assert.deepEqual(listed(candidate), ['package.json', 'src/a.ts']);
     assert.equal(plan.createArgv.filter((value) => value === '--tmpfs').length, 1);
+    assert.equal('leftOut' in result || 'replaced' in result, false);
   });
 });
 

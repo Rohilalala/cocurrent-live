@@ -5,7 +5,7 @@
  */
 import { lstatSync, mkdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { entriesOf } from '../proof/assembly.mjs';
+import { comparePathsByCodePoint, entriesOf } from '../proof/assembly.mjs';
 import { git, gitText } from '../proof/git.mjs';
 import { isSafeTreePath } from './materialize-tree.ts';
 import { stageBoundary } from './cooperative.ts';
@@ -15,6 +15,9 @@ export interface CheckFile {
   readonly writable: readonly string[];
   /** Every `writable` and `produces` folder, each once. */
   readonly folders: readonly string[];
+  readonly produces: readonly string[];
+  /** Saved files and folders the operator says need no checking. */
+  readonly ignored: readonly string[];
 }
 
 /** Folders the check may write, all in all. Each is a mount. */
@@ -28,6 +31,9 @@ const paths = (value: unknown): value is string[] => Array.isArray(value) && val
 const folders = (value: unknown): value is string[] => paths(value) && value.every((path) => !/[:\p{Cc}]/u.test(path));
 /** Whether `path` is `folder` or lies inside it. */
 const within = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder}/`);
+/** Dependencies and package.json never come from the saved work, wherever they were saved. */
+const neverTaken = (path: string): boolean =>
+  path.split('/').some((part) => part === 'node_modules' || part === 'package.json');
 
 /** What is wrong with one folder the check may write, or null. */
 function misplaced(folder: string, produced: boolean, candidate: string[], guarded: readonly string[]): string | null {
@@ -55,12 +61,22 @@ export function readCheckFile(content: string, guarded: readonly string[]): Chec
   } catch {
     return 'it is not JSON';
   }
-  if (!only(check, ['candidate', 'writable', 'commands'])) {
-    return 'it is an object with `candidate`, `writable` and `commands` and nothing else';
+  if (!only(check, ['candidate', 'ignored', 'writable', 'commands'])) {
+    return 'it is an object with `candidate`, `ignored`, `writable` and `commands` and nothing else';
   }
-  const { candidate, commands, writable = [] } = check;
+  const { candidate, commands, writable = [], ignored = [] } = check;
   if (!paths(candidate) || candidate.length === 0) {
     return '`candidate` is a list of the paths to take from the saved work, such as ["src"]';
+  }
+  if (!paths(ignored)) return '`ignored` is a list of files and folders such as ["README.md", "docs"]';
+  for (const path of ignored) {
+    const holds = candidate.find((taken) => within(taken, path));
+    if (holds !== undefined) return `\`ignored\`: ${path} may not be or hold the candidate path ${holds}`;
+    const around = candidate.find((taken) => within(path, taken));
+    if (around !== undefined && !neverTaken(path)) {
+      return `\`ignored\`: ${path} lies inside the candidate path ${around}, which is checked; `
+        + 'only a package.json or node_modules there can be ignored';
+    }
   }
   if (!folders(writable)) return '`writable` is a list of folders such as ["node_modules/.cache"]';
   if (!Array.isArray(commands) || commands.length === 0) return '`commands` is a list of at least one command';
@@ -101,7 +117,7 @@ export function readCheckFile(content: string, guarded: readonly string[]): Chec
     if (around !== undefined) return `${folder} lies inside ${around}; name only one of the two`;
   }
   if (all.length > MAX_FOLDERS) return `\`produces\` and \`writable\` name at most ${MAX_FOLDERS} folders in all`;
-  return { candidate, writable, folders: all };
+  return { candidate, writable, folders: all, produces: produced, ignored };
 }
 
 export class LayoutError extends Error {
@@ -109,6 +125,60 @@ export class LayoutError extends Error {
     super(message);
     this.name = 'LayoutError';
   }
+}
+
+/** Saved paths, at most 20 of them named, each with the sessions that saved it. */
+export interface PathList {
+  readonly paths: readonly { readonly path: string; readonly sessions: readonly string[] }[];
+  /** How many there are, named or not. */
+  readonly count: number;
+}
+
+/** What a run did not take from the saved work. */
+export interface Unchecked {
+  /** Saved, changed or deleted by a participant and neither checked nor said to need no check. */
+  readonly leftOut?: PathList;
+  /** Saved by a participant where the operator has a protected file, which was used instead. */
+  readonly replaced?: PathList;
+}
+
+/** Paths named in a list. */
+const NAMED = 20;
+
+/**
+ * Where every saved path went: taken (under `candidate`), replaced by a protected file, in a folder
+ * the check produces itself, named under `ignored`, or left out. `saved` is every path of every
+ * participant's manifest, deletions included.
+ */
+export function unchecked(
+  check: CheckFile, guarded: readonly string[], saved: Iterable<{ path: string; sessionId: string }>,
+): Unchecked {
+  const protectedFiles = new Set(guarded);
+  const above = new Set(guarded.flatMap((path) => [...lineage(path)].slice(1)));
+  const candidate = new Set(check.candidate);
+  const accounted = new Set([...check.produces, ...check.ignored]);
+  const leftOut = new Map<string, Set<string>>();
+  const replaced = new Map<string, Set<string>>();
+  const note = (list: Map<string, Set<string>>, path: string, session: string): void => {
+    list.set(path, (list.get(path) ?? new Set()).add(session));
+  };
+  for (const { path, sessionId } of saved) {
+    const way = [...lineage(path)];
+    if (protectedFiles.has(path)) note(replaced, path, sessionId);
+    else if (!way.some((at) => accounted.has(at))
+      // A protected file standing where the path or a folder of it was keeps it out too.
+      && !(way.some((at) => candidate.has(at)) && !neverTaken(path) && !above.has(path)
+        && !way.some((at) => protectedFiles.has(at)))) note(leftOut, path, sessionId);
+  }
+  const list = (found: Map<string, Set<string>>): PathList => ({
+    paths: [...found.keys()].toSorted(comparePathsByCodePoint).slice(0, NAMED)
+      .map((path) => ({ path, sessions: [...found.get(path) as Set<string>].toSorted() })),
+    count: found.size,
+  });
+  return {
+    ...(leftOut.size > 0 && { leftOut: list(leftOut) }),
+    ...(replaced.size > 0 && { replaced: list(replaced) }),
+  };
 }
 
 /** A path and every folder above it. */
@@ -138,12 +208,19 @@ export async function layOut(
   const taken = new Set([...check.folders, ...guarded.map((file) => file.path)].map(bytes));
   const above = new Set([...taken].flatMap((path) => [...lineage(path)].slice(1)));
   const wanted = new Map<string, string>();
+  const found = new Set<string>();
   for (const [name, value] of entriesOf(store, tree, () => {}) as Map<string, string>) {
     const way = [...lineage(name)];
-    if (way.some((at) => candidate.has(at)) && !way.some((at) => taken.has(at)) && !above.has(name)
-      && !name.split('/').some((part) => part === 'node_modules' || part === 'package.json')) {
+    const under = way.filter((at) => candidate.has(at));
+    for (const path of under) found.add(path);
+    if (under.length > 0 && !way.some((at) => taken.has(at)) && !above.has(name) && !neverTaken(name)) {
       wanted.set(name, value);
     }
+  }
+  const missing = check.candidate.find((path) => !found.has(bytes(path)));
+  if (missing !== undefined) {
+    throw new LayoutError(`the project holds nothing at ${missing}, which check.json names under \`candidate\`; `
+      + 'the operator needs to correct check.json, or whoever removed it needs to put it back');
   }
   for (let from = 0; from < guarded.length; from += HASH_BATCH) {
     await stageBoundary(signal, 'layout');

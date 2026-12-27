@@ -22,7 +22,7 @@ import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapsho
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
-import { LayoutError, layOut, makeFolders, readCheckFile, type CheckFile } from './check-file.ts';
+import { LayoutError, layOut, makeFolders, readCheckFile, unchecked, type CheckFile, type PathList } from './check-file.ts';
 
 export type DemoStatus =
   | 'passed' | 'failed' | 'conflict' | 'setup_required' | 'incomplete' | 'cancelled';
@@ -42,6 +42,13 @@ export interface DemoRunResult {
   readonly logs: string;
   readonly assembledTree?: string;
   readonly setupReason?: string;
+  /**
+   * With a check.json only. What a participant saved, changed or deleted that the check did not
+   * look at: a run that would have passed is `incomplete` with this, and covers nothing.
+   */
+  readonly leftOut?: PathList;
+  /** With a check.json only. Saved files the operator's protected ones were used instead of. */
+  readonly replaced?: PathList;
 }
 
 export interface DemoSnapshotInput {
@@ -914,6 +921,11 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
   }
 
+  const notChecked = check === null ? {} : unchecked(check, guardedPaths(trustedFiles), snapshots.flatMap(({ manifest }) => {
+    const { sessionId, files } = manifest as { sessionId: string; files: { path: string }[] };
+    return files.map(({ path }) => ({ path, sessionId }));
+  }));
+
   // ---- real container execution -----------------------------------------
   const limits = profile.limits as Record<string, unknown>;
   const command = (profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
@@ -949,7 +961,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
         termination: outcome.termination ?? 'cancelled' }] };
   }
   if (outcome.termination !== null) {
-    return { candidateDigest, attemptId, status: 'incomplete', assembledTree: assembled.tree, logs,
+    return { candidateDigest, attemptId, ...notChecked, status: 'incomplete', assembledTree: assembled.tree, logs,
       checks: [{ checkId: String(command.checkId), result: 'incomplete', exitCode: outcome.exitCode,
         termination: outcome.termination }] };
   }
@@ -958,8 +970,9 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   // candidate-written file or a line of candidate stdout.
   const passed = outcome.exitCode === 0;
   return {
-    candidateDigest, attemptId,
-    status: passed ? 'passed' : 'failed',
+    candidateDigest, attemptId, ...notChecked,
+    // The commands passed, but not over everything that was saved.
+    status: !passed ? 'failed' : notChecked.leftOut === undefined ? 'passed' : 'incomplete',
     checks: [{ checkId: String(command.checkId), result: passed ? 'passed' : 'failed', exitCode: outcome.exitCode }],
     logs,
     assembledTree: assembled.tree,
