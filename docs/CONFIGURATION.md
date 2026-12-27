@@ -106,10 +106,14 @@ down) and `docker info` answers within 5 s; otherwise 503, and it answers within
 2 s even when the database does not. On the public port it is a bare
 `{"ready":…}`; the per-check breakdown (`config`, `database`, `migrations`,
 `verification`) and `GET /metrics` are served only on the operator listener
-(`COCURRENT_OPERATOR_PORT`, below). Scheduler events (`executed`, `superseded`,
+(`COCURRENT_OPERATOR_PORT`, below). Scheduler events (`executed`, `retrying`,
 `degraded`, `draining`, …) and the start-up lines go to stderr; stdout carries
 only the one-JSON-line-per-request log. Both are described in
 [OPERATIONS.md](OPERATIONS.md#failure-detection).
+
+`COCURRENT_COLLAB_CONCURRENT_CHECKS` is how many checks run at once on this host: a whole
+number from 1 to 32, default 1; anything else exits 2. Each running check uses the check
+profile's memory and CPUs, so size it to the host. A newer save never cancels a running check.
 
 On SIGTERM or SIGINT the process reports not ready, aborts an in-flight run
 without recording it (its dispatch stays pending), closes and exits 0. On the

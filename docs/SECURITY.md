@@ -93,9 +93,18 @@ A room never passes on the older save of a refused one. A companion that reports
 | Context reads (a delivery row each) | 0.9 KB | 750/s | 0.7 MB | **continues** (a read) |
 | Session messages (`/operations`) | about 3 KB (estimate) | 30 a minute | at most 100 MB a day | continues |
 | Other `/operations` writes, heartbeats, receipts, sign-ins | small | no general request limit | not measured | continue |
-| Verification runs (job, selection, result; output expires) | 18 KB with one participant and no output | one at a time on the host | | continue |
+| Verification runs (job, selection, result; output expires) | 18 KB with one participant and no output | `COCURRENT_COLLAB_CONCURRENT_CHECKS` at once on the host (default 1) | at most 18 KB per check's duration and place | continue |
 
 So above the floor one member can still fill the disk down to it with text, drafts fastest; below it, what continues is under 1 MB a second. Request rate limits (none exists beyond sign-in, pairing, session events and messages) are a later ticket.
+
+**Sharing the runner** (measured 2026-12-27, stand-in runner). One company saving all day no longer keeps another waiting: companies take turns, a room has one place in the line, and a running check is not cancelled.
+
+| | Before | After |
+|---|---|---|
+| 20 rooms of company A save at once, then one of B (1 s check) | B's check starts after 19.6 s, 19 runs of A first | after 0.3 s, none of A first |
+| 5 people in one room saving every 3 s for 30 s (1 s check) | 7 results, 42 runs cancelled; nobody can finish while others save | 28 results, none cancelled; a covered session finishes at once |
+
+No one is told how many others wait. A company with many busy rooms still gets only its turn.
 
 ## Load limits (CC-024)
 

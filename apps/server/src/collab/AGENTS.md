@@ -73,6 +73,7 @@ Design and invariants: docs/mcp-collaboration/PLAN.md §7.1 (lock order), §7.2 
 - An accepted transfer moves both intents, so each side's earlier snapshot is `stale_intent_revision` until its companion's next capture (at most the 30 s sweep): the room is briefly and honestly `incomplete`.
 - A run this process cancelled while shutting down is not a result: `CollabVerification.run` throws once `close()` has begun. A stored `cancelled` made the attempt terminal and the restarted owner never re-ran it (A37, fixed in `d394c8d`).
 - Checkpoint routes answer only a target of an OPEN offer, and only blobs referenced in scope. A left participant's blobs, snapshots and heartbeats are refused `PARTICIPANT_FINISHED` ("finished or left"); `snapshots/latest` still answers so its companion sees it left.
+- Turns and finishing (2026-12-27, PLAN §7.10). `turns.ts` is the line for the host's places; a scheduler asks `due()` first (newer or unexecuted work only) and holds its place from preparation to stored result. Never cancel a run for a newer save, and never allocate before the place. `cannotFinish` in `verification.ts` is the one rule, shared by `finish` and `status.finishCandidateId`: comparing the view hash covers sequence, hand-offs and withdrawals; `fresh.included` covers blocked, undelivered, absent and stale intent; keep both. `replayClearance` counts results recorded after newer saves (`SOURCE_MOVED`), for failures and for clearing.
 
 # Last updated
 2026-12-23

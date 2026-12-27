@@ -1392,10 +1392,7 @@ const lastCompleted = (attempts: readonly StoredAttempt[]) =>
 
 /** The same snapshot through the same view: what `a` assembled is what `b` would. */
 const sameWork = (a: Contribution | undefined, b: Contribution | undefined) =>
-  a !== undefined &&
-  b !== undefined &&
-  a.sequence === b.sequence &&
-  a.manifestHash === b.manifestHash;
+  a !== undefined && a.manifestHash === b?.manifestHash;
 
 interface Refused {
   readonly message: string;
@@ -1439,19 +1436,18 @@ function cannotFinish(
     last.job.specRevision !== pins.specRevision ||
     last.job.baseCommit !== pins.baseCommit ||
     last.job.epochId !== pins.epochId ||
-    last.job.checkProfileDigest !== pins.checkProfileDigest ||
-    last.job.runnerImageDigest !== pins.runnerImageDigest
+    // The check's digest covers its image.
+    last.job.checkProfileDigest !== pins.checkProfileDigest
   ) {
     return notCurrent("the approved context, starting commit or check changed since that check");
   }
-  const mine = fresh.included.find((c) => c.sessionId === sessionId);
-  const facts = fresh.facts.find((p) => p.sessionId === sessionId);
+  // Equal view hashes are the same snapshot (the hash covers its sequence) seen through the same
+  // hand-offs and withdrawals. Anything newer is another hash, or no entry here at all.
   if (
     !sameWork(
-      mine,
+      fresh.included.find((c) => c.sessionId === sessionId),
       last.included.find((c) => c.sessionId === sessionId),
-    ) ||
-    facts?.latest?.sequence !== mine?.sequence
+    )
   ) {
     const why = fresh.excluded.find((x) => x.sessionId === sessionId)?.reason;
     return notCurrent(

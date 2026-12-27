@@ -271,6 +271,8 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(metric(text, "cocurrent_ready")).toBe(1);
     expect(metric(text, 'cocurrent_readiness_check{check="database"}')).toBe(1);
     expect(metric(text, "cocurrent_verification_queue_depth")).toBe(0);
+    expect(metric(text, "cocurrent_verification_waiting")).toBe(0);
+    expect(metric(text, "cocurrent_verification_waiting_oldest_age_seconds")).toBe(0);
     // CC-027: the disk, and the fullest company as a share with no name or id on it.
     expect(metric(text, "cocurrent_data_volume_free_bytes")).toBeGreaterThan(0);
     await vi.waitFor(async () =>
