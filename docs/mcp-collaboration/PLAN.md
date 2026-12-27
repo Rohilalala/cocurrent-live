@@ -855,6 +855,8 @@ The rule that only the one designated lead approves specification revisions (R04
 | HD-C | May anyone other than the contributor forcibly release an absent participant's claims, withdraw its required contribution, or end its participation, and who? | The only documented mechanism is a lead-approved coordination **exception** with identity and expiry (INTENT-LIFECYCLE.md), not revocation. | The forced-release half of A39 and any removal path. Nothing else. |
 | HD-D | On which surface does the designated lead approve: browser session (the pilot's existing review precedent) or native interactive confirmation (COMMANDS.md, NOT_TESTED)? | R04: "Native human confirmation must be proven"; DECISIONS.md: "Any unsupported native human-approval path requires a specific user scope decision; no silent model approval or web fallback." Native confirmation is NOT_TESTED on both clients. | The approval route and A01/A02 surface rows. Not the approval transaction logic. |
 
+HD-B, as decided for configuration (CC-012, 2026-12-27): whoever may open rooms gives a room its starting commit, among the commits of the branch the operator's checks file names; the check is the one the approver approved. See docs/company-dashboard/SPEC.md, "Checks".
+
 Prerequisites (not product decisions): Docker Desktop running for M4+ gates; explicit authorization for billable native rehearsals (which accounts, which models) before M8; two distinct pilot member accounts for the two participants.
 
 ---

@@ -245,23 +245,24 @@ carries:
 
 Change your declaration later with `cocurrent_change`.
 
-### 4. Save, and 5. the verification result: not available on a production server yet
+### 4. Save, and 5. the verification result
 
-On a server started from the shipped entry point (`pilot-serve-cli.js`), rooms opened from the
-dashboard pin no baseline and no check profile, and no route pins them. The server runs a runner
-when one is configured; the product and staging compose stacks turn verification off. In practice:
+A room is checked only when three things are in place:
 
-- `node "$CLI" companion --room ws.<uuid>`, the process that captures your saved files, stops at
-  once with `cocurrent-pilot: the room pins no epoch and baseline`.
-- `doctor` reports `room setup MISSING the room pins no epoch, baseline or check profile (HD-B)`.
-- `cocurrent_status` reports `verification.state` `setup_required`; the dashboard's room page says
-  **Checks not set up**: "This room has no pinned baseline and check profile, or no runner, so
-  nothing here is verified."
+1. The person who runs the server has added your project to its checks file
+   ([../CONFIGURATION.md](../CONFIGURATION.md)).
+2. Your project's approver has approved that check on the dashboard's **Checks** page. The page
+   shows what it covers, the command, image, limits and the harness files themselves.
+3. The room has a starting commit. A room opened after the approval gets one: the dashboard offers
+   the branch's last 20 commits with the newest chosen; a room a session opens takes the newest. A
+   room opened earlier can be given one later, once, from its page (**Set up checks**), by whoever
+   may open rooms. To start from another commit, open a new room.
 
-So today a production room gives you approved context, declared scope and conflict refusal, but
-**no combined check**. Nothing about your work is verified until a room can be pinned. The rest of this
-section describes what a room shows once verification is configured; so far that has happened only
-on rooms the team configured as test fixtures.
+Without them a room still gives you approved context, declared scope and conflict refusal, but **no
+combined check**: the companion stops with `cocurrent-pilot: the room pins no epoch and baseline`,
+`doctor` reports `room setup MISSING`, and the room page says **Checks not set up**. Your `HEAD`
+must descend from the room's starting commit. The packaged Compose stacks run no runner, so they
+check nothing.
 
 When a room is configured, run the companion in your workspace after joining and leave it running.
 It watches only that worktree and uploads every saved file except: anything under `.git`,
@@ -279,7 +280,7 @@ sees in the browser; the session sees the codes.
 
 | Code | Room page | Meaning |
 |---|---|---|
-| `setup_required` | Checks not set up | No baseline, check profile or runner. Nothing is verified. |
+| `setup_required` | Checks not set up | No starting commit, no approved check, or the server cannot run it. Nothing is verified. |
 | `awaiting_participants` | Waiting for work | Nobody has contributed saved work yet. |
 | `pending` | Checking | Combined checks are queued or running. |
 | `stale` | Out of date | Work changed after the last check; it has to run again. |
@@ -389,9 +390,8 @@ note for you to review. It moves no claims.
 
 ## Known limitations
 
-- **No combined verification in production.** No route pins a room's baseline and check profile,
-  and the packaged compose stacks run no runner. Without them there is no save, no verification result, no handoff and no finish on a
-  production server.
+- **Verification needs a server installed beside Docker.** The packaged Compose stacks run no
+  runner, and today's runner checks only the demo contract.
 - **Secret detection is partial.** The companion does not upload listed credential files or a file
   holding a listed provider credential shape; other secrets pass ([../SECURITY.md](../SECURITY.md)).
 - **Codex needs a standalone clone** for hooks; a linked worktree silently delivers nothing between
@@ -416,7 +416,7 @@ missing item, and the last line counts them.
 | `credential` | `unusable (<code>)` | `logout`, then pair again |
 | `server` | `refused or was unreachable (<code>)` | check the forward or the server, then `status` |
 | `room` | `this device is in no room` | join with `cocurrent_project_join` |
-| `room setup` | the room is not configured for verification | the operator's job; see the limitation above |
+| `room setup` | the room is not configured for verification | approve the check, then set up the room (step 4) |
 | `companion` | not seen, or no room binding | `companion --room <ws.id>` (configured rooms only) |
 | `docker` | no Docker, or the daemon did not answer | only matters where verification runs locally |
 | `claude install` / `codex install` | hooks, MCP or skill missing | `install --client <client>` |
@@ -446,7 +446,7 @@ Command-line refusals print as `cocurrent-pilot: <message>`; tool refusals as
 | `REVISION_CONFLICT` | you sent an old revision number | re-read, then retry with the current one |
 | `CLAIMS_HELD` | you still hold claims | `cocurrent_change` to an empty scope first |
 | `RATE_LIMITED` | too many messages, logins or pairing attempts | wait and retry |
-| `ROOM_NOT_CONFIGURED` / `the room pins no epoch and baseline` | the room has no verification setup | expected in production today |
+| `ROOM_NOT_CONFIGURED` / `the room pins no epoch and baseline` | the room has no checks | see [step 4](#4-save-and-5-the-verification-result): approve the check, then set up the room |
 | `RESULT: FAIL` from `node "$CLI" smoke` | see the `status` lines above it | follow the matching row here |
 
 More symptoms, including server hosting: [../../onboarding/TROUBLESHOOTING.md](../../onboarding/TROUBLESHOOTING.md).
