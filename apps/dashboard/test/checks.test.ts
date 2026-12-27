@@ -174,11 +174,19 @@ describe("the Checks page", () => {
       ],
     };
     const page = detail({ check: unseen, youApprove: true, canApprove: true });
-    expect(page).toContain("2 files are not shown, so approving approves them by name and hash");
-    expect(page).toContain("<bdi>big.mjs, blob.bin</bdi>");
+    const said = "2 files can&#x27;t be shown here: <bdi>big.mjs, blob.bin</bdi>.";
+    expect(page).toContain(`${said} You approve them by name and hash.`);
     expect(page.indexOf("by name and hash")).toBeLessThan(
       page.indexOf("Approve this check</button>"),
     );
+    // Once approved, run or not, it says what happened and asks nothing.
+    for (const problems of [[], ["a file changed"]]) {
+      const after = detail({ state: "approved", check: { ...unseen, problems } });
+      expect(after).toContain(`${said} They were approved by name and hash.`);
+    }
+    const one = { ...unseen, files: unseen.files.slice(1) };
+    expect(detail({ check: one })).toContain("You approve it by name and hash.");
+    expect(detail({ state: "approved", check: one })).toContain("It was approved by name and hash.");
   });
 
   test("loading and failing are states of their own", () => {
