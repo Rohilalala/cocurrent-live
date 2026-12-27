@@ -10,7 +10,8 @@ commit, writes it out, verifies the trusted files and runs one trusted harness i
 container. `checkProfileViolation` is the gate it applies (exported, so a server can apply it at
 startup, with the content of `check.json`); [docs/VERIFICATION.md](../../docs/VERIFICATION.md#check-profile)
 states the rule and the limits. `src/check-harness.mjs` is the harness an operator starts from;
-`src/check-file.ts` reads its `check.json` and lays out the project it runs on. The trusted folder holds
+`src/check-file.ts` reads its `check.json` and lays out the project it runs on;
+`src/check-reporter.mjs` is the report `node --test` needs for `minPassed`. The trusted folder holds
 exactly the listed files: anything else in it refuses the check.
 
 ```sh
