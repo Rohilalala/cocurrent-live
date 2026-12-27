@@ -69,11 +69,11 @@ const CHECK = {
 };
 
 /** An operator's trusted folder: the harness, its check.json and the protected copies. */
-function trustedFolder(check = CHECK, tests = TESTS) {
+function trustedFolder(config = CHECK, tests = TESTS) {
   const root = path.join(SCRATCH, `trusted-${counter += 1}`);
   const files = {
     'run-check.mjs': readFileSync(new URL('./check-harness.mjs', import.meta.url), 'utf8'),
-    'check.json': JSON.stringify(check),
+    'check.json': JSON.stringify(config),
     'protected/package.json': PACKAGE,
     'protected/build.mjs': BUILD,
     'protected/reporter.mjs': REPORTER,
