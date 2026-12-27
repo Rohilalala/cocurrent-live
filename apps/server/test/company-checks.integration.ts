@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -17,7 +19,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { ChecksUnreachable } from "../src/collab/checks-client.js";
 import { createRoomChecks, type CheckEntry, type RoomChecks } from "../src/collab/checks.js";
 import { inspect, type RunnerModule } from "../src/checks-service.js";
-import { checkProfileViolation, unlistedEntries } from "../../runner/src/demo-runner.ts";
+import { checkProfileViolation } from "../../runner/src/demo-runner.ts";
 import { CollabVerification } from "../src/collab/verification.js";
 import { approveSpecProposal, proposeSpec, specProjectId } from "../src/collab/spec.js";
 import { createPool } from "../src/pool.js";
@@ -69,6 +71,7 @@ function operatorFor(
   acceptanceIds: string[] = ["ac.email", "ac.nowhere"],
 ): Operator {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cc012-checks-")));
+  folders.push(root);
   const trustedRoot = join(root, "trusted");
   const repository = join(root, "baseline");
   mkdirSync(trustedRoot);
@@ -136,6 +139,9 @@ function operatorFor(
   };
 }
 
+/** Every folder a test made, removed after it however it ended. */
+const folders: string[] = [];
+
 const refused = (answer: { status: number; error: Json }) => [
   answer.status,
   answer.error?.["details"]?.[0] ?? answer.error?.["code"],
@@ -169,7 +175,6 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
   const checksOf = (entries: CheckEntry[]) => {
     const runner: RunnerModule = {
       checkProfileViolation,
-      unlistedEntries,
       imageViolation: async () => null,
       runDemoCandidate: async (input) => {
         runs.push(input);
@@ -341,7 +346,7 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
   });
 
   afterEach(() => {
-    for (const o of [a, b]) rmSync(o.root, { recursive: true, force: true });
+    for (const root of folders.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
   afterAll(async () => {
@@ -438,18 +443,6 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     ]);
     a.write("harness/run-check.mjs", "process.exit(0);\n");
 
-    // A list of files that is not the one the check was written for, and another image.
-    const skewed = await serve(
-      checksOf([{ ...a.entry, profile: { ...a.entry.profile, fixtureDigest: "0".repeat(64) } }]),
-    );
-    const otherDigest = checkProfileDigest({ ...a.entry.profile, fixtureDigest: "0".repeat(64) });
-    expect(
-      refused(await approve({ expectedDigest: otherDigest, password: PASSWORD }, skewed)),
-    ).toEqual([409, "HARNESS_CHANGED"]);
-    const image = await serve(
-      checksOf([{ ...a.entry, imageRef: `node@sha256:${"b".repeat(64)}` }]),
-    );
-    expect(refused(await approve(undefined, image))).toEqual([409, "IMAGE_MISMATCH"]);
     expect(await approvals()).toBe(0);
   });
 
@@ -500,6 +493,207 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     expect(shown["state"]).toBe("approved");
     expect(shown["approval"]["by"]).toBeTruthy();
     expect(shown["canApprove"]).toBe(false);
+  });
+
+  test("the harness folder may hold only what is listed", async () => {
+    const o = operatorFor(project, "profile.unlisted");
+    o.write("harness/assert.mjs", "export default 1;\n");
+    for (let i = 0; i < 5; i += 1) o.write(`extra/${String(i)}.mjs`, "x\n");
+    symlinkSync("/etc", join(o.trustedRoot, "linked"));
+    const at = await serve(checksOf([o.entry]));
+    const shown = await view(at);
+    expect(shown["canApprove"]).toBe(false);
+    expect(shown["check"]["problems"]).toHaveLength(1);
+    expect(shown["check"]["problems"][0]).toMatch(
+      /^the trusted check folder on the server holds what is not on the approved list: ([^,;]+, ){4}[^,;]+ \(7 in all\); the operator needs to remove it/,
+    );
+    const answer = await approve(
+      { expectedDigest: checkProfileDigest(o.entry.profile), password: PASSWORD },
+      at,
+    );
+    expect(refused(answer)).toEqual([409, "HARNESS_CHANGED"]);
+    expect(await approvals()).toBe(0);
+  });
+
+  test("a credential in any listed file blocks approval; other unshown files do not", async () => {
+    const token = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+    // Across the end of the first piece a large file is scanned in.
+    const big = Buffer.alloc((1 << 20) + 200_000, " ");
+    big.write(token, (1 << 20) - 10);
+    for (const [name, content] of [
+      ["big.mjs", big],
+      ["blob.bin", Buffer.concat([Buffer.from([0, 255, 10]), Buffer.from(`${token}\n`)])],
+    ] as const) {
+      const o = operatorFor(project, `profile.${name}`, { [name]: content });
+      const at = await serve(checksOf([o.entry]));
+      for (let load = 0; load < 2; load += 1) {
+        const shown = await view(at);
+        expect(shown["check"]["files"][0], name).toMatchObject({ note: "credential" });
+        expect(shown["check"]["problems"][0]).toBe(
+          `${name} holds what looks like a credential; the operator needs to take it out`,
+        );
+      }
+      const body = { expectedDigest: checkProfileDigest(o.entry.profile), password: PASSWORD };
+      expect(refused(await approve(body, at))).toEqual([409, "HARNESS_CREDENTIAL"]);
+    }
+    const unseen = operatorFor(project, "profile.unseen", {
+      // The file the command runs: the gate wants it listed.
+      "harness/run-check.mjs": "process.exit(0);\n",
+      "big.mjs": Buffer.alloc(70_000, " "),
+      "blob.bin": Buffer.from([0, 255]),
+    });
+    const at = await serve(checksOf([unseen.entry]));
+    expect((await view(at))["canApprove"]).toBe(true);
+  });
+
+  test("a file the server cannot read, or reached through a link, is a named problem", async () => {
+    const o = operatorFor(project, "profile.unreadable", {
+      "locked.mjs": "1\n",
+      "sub/inner.mjs": "2\n",
+    });
+    chmodSync(join(o.trustedRoot, "locked.mjs"), 0o000);
+    // A link that stays inside the folder: the runner refuses it all the same.
+    renameSync(join(o.trustedRoot, "sub"), join(o.trustedRoot, "store"));
+    symlinkSync("store", join(o.trustedRoot, "sub"));
+    const shown = await view(await serve(checksOf([o.entry])));
+    expect(shown["check"]["files"].map((f: Json) => f["note"])).toEqual(["unreadable", "missing"]);
+    expect(shown["check"]["problems"]).toContain("locked.mjs cannot be read by the server");
+    expect(shown["check"]["problems"]).toContain(
+      "sub/inner.mjs is not a file in the harness folder",
+    );
+    chmodSync(join(o.trustedRoot, "locked.mjs"), 0o600);
+  });
+
+  test("nothing outside the harness folder is read, whatever a path says", async () => {
+    const o = operatorFor(project, "profile.outside");
+    writeFileSync(join(o.root, "outside.mjs"), "not yours\n");
+    // Straight to RoomChecks: the checks file refuses such a path at start.
+    const direct = checksOf([
+      {
+        ...o.entry,
+        trustedInventory: [{ path: "../outside.mjs", sha256: sha("not yours\n") }],
+      },
+    ]);
+    const { files } = await direct.harness(project);
+    expect(files[0]).toMatchObject({ note: "missing", text: null });
+  });
+
+  test("a commit with an impossible date breaks neither the list nor opening a room", async () => {
+    await approve();
+    const tree = a.git("rev-parse", "HEAD^{tree}");
+    const who = "a <a@example.invalid> 99999999999999 +0000";
+    const bad = execFileSync(
+      "git",
+      ["-C", a.repository, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"],
+      {
+        env: GIT_ENV,
+        encoding: "utf8",
+        input: `tree ${tree}\nparent ${commits[2]}\nauthor ${who}\ncommitter ${who}\n\nbad date\n`,
+      },
+    ).trim();
+    a.git("update-ref", "refs/heads/main", bad);
+    const listed = await as("pm", "GET", `${P()}/checks/commits`);
+    expect(listed.status).toBe(200);
+    expect(listed.data["commits"][0]).toEqual({ commit: bad, subject: "bad date", at: null });
+    expect(listed.data["commits"]).toHaveLength(4);
+    const opened = await openRoom();
+    expect(opened.status).toBe(201);
+    expect(opened.data["checks"]["pinned"]["baseCommit"]).toBe(bad);
+    const laptop = await device(pool, project, users.pm, "date-laptop");
+    const viaDevice = await fetch(`${server.origin}/pilot/v1${P()}/rooms`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${laptop.secret}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: "t" }),
+    });
+    expect(viaDevice.status).toBe(201);
+  });
+
+  test("the repository's own settings start no program and fake no ancestry", async () => {
+    await approve();
+    a.git("checkout", "--quiet", "-b", "side", commits[0]!);
+    const off = a.commit("off the branch");
+    a.git("checkout", "--quiet", "main");
+    const onBranch = async () => (await checks.find(project, off))?.onBranch;
+    // A grafts file and a replacement ref can each claim the branch descends from that commit.
+    writeFileSync(join(a.repository, ".git/info/grafts"), `${commits[2]} ${off}\n`);
+    expect(await onBranch()).toBe(false);
+    rmSync(join(a.repository, ".git/info/grafts"));
+    a.git("replace", "--graft", commits[2]!, off);
+    expect(await onBranch()).toBe(false);
+    a.git("replace", "--delete", commits[2]!);
+    // A partial clone would run `uploadpack` to fetch a commit it does not have.
+    const marker = join(a.root, "ran");
+    const program = join(a.root, "uploadpack.sh");
+    writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+    for (const [key, value] of [
+      ["core.repositoryformatversion", "1"],
+      ["extensions.partialClone", "origin"],
+      ["remote.origin.url", a.repository],
+      ["remote.origin.promisor", "true"],
+      ["remote.origin.uploadpack", program],
+    ]) {
+      a.git("config", key!, value!);
+    }
+    expect(await checks.find(project, "1".repeat(40))).toBeNull();
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("git reads no one's global configuration", async () => {
+    const home = mkdtempSync(join(tmpdir(), "cc012-home-"));
+    folders.push(home);
+    mkdirSync(join(home, "git"));
+    for (const file of [".gitconfig", "git/config"]) writeFileSync(join(home, file), "[[[\n");
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      HOME: home,
+      XDG_CONFIG_HOME: home,
+      GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+    });
+    try {
+      expect(await checks.commits(project)).toHaveLength(3);
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  test("an approver disabled while the request waits for the lock approves nothing", async () => {
+    const lead = await holdLead();
+    const waiting = approve();
+    expect(await lead.waiting(1)).toBeGreaterThan(0);
+    await pool.query("UPDATE pilot_users SET disabled_at = now() WHERE id = $1", [users.approver]);
+    try {
+      await lead.release();
+      expect(refused(await waiting)).toEqual([403, "FORBIDDEN"]);
+      expect(await approvals()).toBe(0);
+    } finally {
+      await pool.query("UPDATE pilot_users SET disabled_at = NULL WHERE id = $1", [users.approver]);
+      cookies.set("approver", await signIn(names.approver));
+    }
+  });
+
+  test("a device neither reads a check, lists commits nor sets a room up", async () => {
+    const room = (await openRoom()).data;
+    await approve();
+    const laptop = await device(pool, project, users.approver, "approvers-laptop");
+    for (const [method, path] of [
+      ["GET", "checks"],
+      ["GET", "checks/commits"],
+      ["POST", `rooms/${room["id"]}/pins`],
+    ] as const) {
+      const res = await fetch(`${server.origin}/pilot/v1${P()}/${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${laptop.secret}`,
+          ...(method === "POST" ? { "content-type": "application/json" } : {}),
+        },
+        ...(method === "POST" ? { body: "{}" } : {}),
+      });
+      expect(res.status, path).toBe(403);
+      expect(((await res.json()) as Json)["error"]["message"]).toBe(
+        "approving and rejecting are human acts in the dashboard",
+      );
+    }
+    expect((await roomRow(room["id"])).base_commit).toBeNull();
   });
 
   /* ---------------------------------------------------------------- the page */
@@ -562,7 +756,6 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     const total = shown.reduce((n, f) => n + (f["text"] === null ? 0 : (f["size"] as number)), 0);
     expect(total).toBeLessThanOrEqual(512 * 1024);
     expect(shown.filter((f) => f["note"] === "too_large").length).toBeGreaterThan(1);
-    rmSync(o.root, { recursive: true, force: true });
   });
 
   test("prose keeps its joiners; harness text writes them out", async () => {
@@ -577,7 +770,6 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     const file = (await view(at))["check"]["files"][0]["text"] as string;
     expect(file).toContain("\\u{200C}");
     expect(file).toContain("\\u{200D}");
-    rmSync(o.root, { recursive: true, force: true });
   });
 
   test("a commit once read is shown from memory, and pinning still asks the repository", async () => {
@@ -612,7 +804,6 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     for (const who of ["engineer", "viewer"] as const) {
       expect((await as(who, "GET", `${P()}/checks/commits`, undefined, at)).status).toBe(403);
     }
-    rmSync(o.root, { recursive: true, force: true });
   });
 
   /* ------------------------------------------------------------ opening a room */

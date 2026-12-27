@@ -6,17 +6,16 @@ import { PilotError } from "../pilot/errors.js";
 import { bodyObject, ok, recordActivity, rejectUnknown, type PilotDeps } from "../pilot/routes.js";
 import { can } from "./access.js";
 import { currentRevision } from "./drafts.js";
-import { actorLabel, requireDecider } from "./review.js";
+import { actorLabel, requireDashboard, requireDecider } from "./review.js";
 import { approverOf, people, projectAccess, specError } from "./routes.js";
 
 /**
  * A project's check (SPEC.md "Checks"). What it is comes from the operator's checks file through
  * `RoomChecks`; whether it may be used is one approval by the project's approver, in the
- * dashboard, with a password, bound to the digest shown. Every member reads it.
+ * dashboard, with a password, bound to the digest shown. Every member reads it, in the dashboard.
  */
 
-export type CheckState =
-  "unreachable" | "not_configured" | "not_approved" | "approved" | "changed";
+export type CheckState = "unreachable" | "not_configured" | "not_approved" | "approved" | "changed";
 
 type Queryable = { query: PilotDeps["pool"]["query"] };
 
@@ -65,7 +64,7 @@ export async function approvalOf(
 /** The harness text and why this check cannot be approved as it is, both asked for now. */
 async function lookedAt(checks: RoomChecks, projectId: string) {
   return {
-    files: await checks.harness(projectId),
+    files: (await checks.harness(projectId)).files,
     problems: await checks.problems(projectId),
   };
 }
@@ -76,6 +75,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
 
   app.get<{ Params: { projectId: string } }>("/projects/:projectId/checks", async (req, reply) => {
     const access = await projectAccess(deps, req, req.params.projectId, "project.read");
+    requireDashboard(access);
     const checks = checksNow();
     let configured = checks?.configured(access.projectId);
     let seen: Awaited<ReturnType<typeof lookedAt>> | null = null;
@@ -150,6 +150,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
     "/projects/:projectId/checks/commits",
     async (req, reply) => {
       const access = await projectAccess(deps, req, req.params.projectId, "room.create");
+      requireDashboard(access);
       return ok(reply, { commits: (await checksNow()?.commits(access.projectId)) ?? [] });
     },
   );

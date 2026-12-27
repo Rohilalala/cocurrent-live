@@ -542,10 +542,16 @@ async function authorizeLead(
   if (principal.userId !== leadUserId) {
     throw new SpecRefusal("FORBIDDEN", "only the project's designated lead may approve");
   }
-  const member = await db.query<{ authority: string }>(
-    "SELECT authority FROM pilot_memberships WHERE project_id = $1 AND user_id = $2 FOR SHARE",
+  // Read after the lead lock was waited for: the account may have been disabled meanwhile.
+  const member = await db.query<{ authority: string; disabled: boolean }>(
+    `SELECT m.authority, u.disabled_at IS NOT NULL AS disabled
+       FROM pilot_memberships m JOIN pilot_users u ON u.id = m.user_id
+      WHERE m.project_id = $1 AND m.user_id = $2 FOR SHARE OF m`,
     [pilotProjectId, leadUserId],
   );
+  if (member.rows[0]?.disabled === true) {
+    throw new SpecRefusal("FORBIDDEN", "the designated lead's account is disabled");
+  }
   const authority = member.rows[0]?.authority;
   if (authority === undefined) {
     throw new SpecRefusal("FORBIDDEN", "the designated lead is no longer a member of this project");

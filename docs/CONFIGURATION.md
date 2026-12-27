@@ -95,17 +95,23 @@ restart (write it beside and rename it, so that half a file is never read).
 
 The service exits 2 at start with every reason for: a file that is not such a list, two entries for
 one project or with one digest, a branch that is not a full name, a relative or missing directory,
-an empty or malformed inventory, a profile that does not match the schema, or any entry the runner's
-gate refuses ([VERIFICATION.md](VERIFICATION.md#check-profile)). A **changed** file that fails any
-of this is not taken: the one before it stays in use, the Checks page says so and the service's log
-says why. What goes wrong while it runs is a problem of that entry, shown on the Checks page and
-refusing approval: a harness file that differs or is missing, an unlisted file, a starting
-repository that is gone, an image that is not loaded, is for another platform or declares a volume.
+an empty or malformed inventory (a path that is not plain, such as `./x`, or one listed twice), a
+profile that does not match the schema, or any entry the runner's gate refuses (an image that is not
+the one the profile names, a file list that is not the profile's `fixtureDigest`;
+[VERIFICATION.md](VERIFICATION.md#check-profile)). A **changed** file that fails any of this is not
+taken: the one before it stays in use, the Checks page says so and the service's log says why. What
+goes wrong while it runs is a problem of that entry, shown on the Checks page and refusing approval:
+a listed file that is missing, changed, unreadable, reached through a link or holds what looks like a
+credential, an unlisted file, a starting repository that is gone, an image that is not loaded, is for
+another platform or declares a volume.
+
+The harness folder may hold **only what is listed**: anything else in it blocks approval.
 
 **Nothing is verified until the project's approver approves the check** on the dashboard's Checks
 page (with their password, bound to the digest shown). The page shows the harness files' text;
 they are **readable by every member of the project**, so keep secrets out of them. Approval is
-refused while the entry has a problem (above). A room is given its check and starting
+refused while the entry has a problem (above). A binary file or one too large to show is approved by
+name and hash. A room is given its check and starting
 commit when it is opened, or once later from its page; both are permanent. A run uses the
 project's own entry, and only while it hashes to the digest the room was set up with: change the
 entry and rooms already set up report `setup_required` (open new ones after approving).

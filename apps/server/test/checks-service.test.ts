@@ -13,11 +13,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { checkProfileDigest, type CheckProfile, type RunnerJob } from "@cocurrent/contracts";
 import { afterEach, describe, expect, test } from "vitest";
-import {
-  checkProfileViolation,
-  demoFixtureDigest,
-  unlistedEntries,
-} from "../../runner/src/demo-runner.ts";
+import { checkProfileViolation, demoFixtureDigest } from "../../runner/src/demo-runner.ts";
 import { main } from "../src/checks-serve-cli.js";
 import {
   createChecksService,
@@ -121,7 +117,6 @@ function standIn(over: Partial<RunnerModule> = {}) {
   const waiting: (() => void)[] = [];
   const module: RunnerModule = {
     checkProfileViolation,
-    unlistedEntries,
     imageViolation: async () => null,
     runDemoCandidate: async (input) => {
       runs.push(input);
@@ -187,7 +182,8 @@ function send(
   signal?: AbortSignal,
 ): Promise<{ status: number; body: any }> {
   return new Promise((resolve, reject) => {
-    const payload = body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body);
+    const payload =
+      body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body);
     const req = request(
       {
         socketPath: socket,
@@ -204,7 +200,9 @@ function send(
         let text = "";
         res.setEncoding("utf8");
         res.on("data", (c: string) => (text += c));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(text || "null") }));
+        res.on("end", () =>
+          resolve({ status: res.statusCode ?? 0, body: JSON.parse(text || "null") }),
+        );
         res.on("error", reject);
       },
     );
@@ -255,9 +253,9 @@ describe("a broken-into web server can only have an approved check run on saved 
     expect(run?.imageRef).toBe(op.entry.imageRef);
     expect(run?.trustedRoot).toBe(op.entry.trustedRoot);
     expect(run?.baselineRepository).toBe(op.entry.baselineRepository);
-    expect(run?.privateRoot.startsWith(join(op.entry.privateRoot, "cocurrent-run-attempt.1-"))).toBe(
-      true,
-    );
+    expect(
+      run?.privateRoot.startsWith(join(op.entry.privateRoot, "cocurrent-run-attempt.1-")),
+    ).toBe(true);
     expect(run?.snapshots.map((x) => x.blobsDir)).toEqual([
       join(s.dataDir, "collab", "ws.room", "blobs"),
     ]);
@@ -396,7 +394,10 @@ describe("what the service says about its checks", () => {
     image = { reason: "the check image is not loaded" };
     expect(await problems()).toEqual([
       { code: "HARNESS_CHANGED", detail: "harness.mjs no longer matches its recorded hash" },
-      { code: "HARNESS_CHANGED", detail: "the harness folder holds what is not on the list: extra.mjs" },
+      {
+        code: "HARNESS_CHANGED",
+        detail: expect.stringContaining("not on the approved list: extra.mjs;"),
+      },
       { code: "IMAGE_MISMATCH", detail: "the check image is not loaded" },
     ]);
   });
@@ -419,7 +420,10 @@ describe("what the service says about its checks", () => {
       { code: "CHECK_UNAVAILABLE", detail: kept.problem },
     ]);
     writeFileSync(s.checksFile, JSON.stringify([op.entry]));
-    expect(await config()).toMatchObject({ problem: null, projects: [{ pilotProjectId: PROJECT }] });
+    expect(await config()).toMatchObject({
+      problem: null,
+      projects: [{ pilotProjectId: PROJECT }],
+    });
   });
 
   test("it waits, visibly, while the work folder has no room for the project twice and the reserve", async () => {
@@ -525,7 +529,10 @@ describe("the web server's side", () => {
     expect(await checks.commits(PROJECT)).toHaveLength(1);
     expect(await checks.find(PROJECT, op.commit)).toMatchObject({ onBranch: true });
     expect(await checks.find(PROJECT, "HEAD")).toBeNull();
-    expect((await checks.harness(PROJECT))[0]).toMatchObject({ path: "harness.mjs", note: null });
+    expect((await checks.harness(PROJECT)).files[0]).toMatchObject({
+      path: "harness.mjs",
+      note: null,
+    });
     await s.close();
     clock = 9_999;
     await checks.refresh();
@@ -533,7 +540,9 @@ describe("the web server's side", () => {
     clock = 10_000;
     await checks.refresh();
     expect([checks.reachable(), checks.configured(PROJECT)]).toEqual([false, undefined]);
-    await expect(checks.commits(PROJECT)).rejects.toMatchObject({ details: ["CHECKS_UNREACHABLE"] });
+    await expect(checks.commits(PROJECT)).rejects.toMatchObject({
+      details: ["CHECKS_UNREACHABLE"],
+    });
     const before = changes;
     const again = await createChecksService({
       checksFile: s.checksFile,
@@ -618,7 +627,6 @@ describe("the checks file itself", () => {
   const configFile = (dir: string, overrides: Record<string, unknown>) =>
     listFile(dir, [entry(dir, overrides)]);
 
-
   test("is a list, one entry per project and per check, each well formed", () => {
     const dir = folder();
     const second = { pilotProjectId: OTHER };
@@ -639,6 +647,24 @@ describe("the checks file itself", () => {
       [configFile(dir, { trustedInventory: [{ path: 1 }] }), /trustedInventory/],
       [configFile(dir, { profile: { profileId: "x" } }), /not a valid check profile/],
       [configFile(dir, { privateRoot: "relative" }), /privateRoot/],
+      // The paths the runner's verifier refuses.
+      ...["./x", "a//b", "a/../b", "/x", "a\\b", "c:x", ""].map(
+        (bad) =>
+          [
+            configFile(dir, { trustedInventory: [{ path: bad, sha256: "0".repeat(64) }] }),
+            /must be a plain path/,
+          ] as const,
+      ),
+      [
+        configFile(dir, {
+          trustedInventory: [
+            { path: "x", sha256: "0".repeat(64) },
+            { path: "x", sha256: "0".repeat(64) },
+          ],
+        }),
+        /lists x twice/,
+      ],
+      [configFile(dir, { trustedInventory: [{ path: "x", sha256: "AB" }] }), /sha256 of x/],
       ...[
         undefined,
         "main",

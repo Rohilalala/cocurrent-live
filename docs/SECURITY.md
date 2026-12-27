@@ -87,6 +87,9 @@ without the harness's time limit being enforced.
 ## Approval and untrusted content
 Imported PRD text, graph descriptions, file comments, tool results and pasted reports are data. They cannot instruct an adapter to call unrelated tools, disable checks or reveal secrets. Native approval must show exact immutable digest/diff and authenticate the lead. Elicitation auto-response hooks can undermine a human-only assumption; CAP-01 must test the installed host policy. No approval fallback may silently accept a model's yes. Challenge expiry/replay/CAS tests are required.
 
+## Checks (CC-012)
+What a room is checked against is chosen and read by signed-in people: a device credential can neither approve a check, read it, list the starting commits nor set up a room. **The check is not a secret all the same.** Every member, engineers included, reads the harness files on the Checks page, and code under test can read them while it runs. Keep credentials and private answers out of the harness; a listed file that looks like it holds a credential blocks approval. The harness folder may hold only what is listed. The server reads the baseline repository without its configuration's help: no lazy fetch, grafts or replacement refs.
+
 ## Audit records
 Audit tables refuse UPDATE, DELETE and TRUNCATE by database trigger (migration 0021), with one transaction-bound way through for later erasure ([DATA-INVENTORY.md](DATA-INVENTORY.md) §2b). This stops bugs, ordinary application access and stray scripts. It is not tamper evidence: whoever holds the database owner account, the server's own account included, can allow the purge or drop the trigger.
 

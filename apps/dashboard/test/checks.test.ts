@@ -169,6 +169,33 @@ describe("the Checks page", () => {
     expect(approved).toContain("nothing can be checked until");
   });
 
+  test("an approved check whose files moved is never green, and unshown files are said first", () => {
+    const check = { ...view().check!, problems: ["run.mjs no longer matches its recorded hash"] };
+    const stuck = detail({ check, state: "approved", approval: { by: "P", at: "2026-12-01" } });
+    expect(stuck).toContain("Approved, but it can&#x27;t run");
+    expect(stuck).not.toContain('fill="#9fdb52"');
+    expect(stuck).not.toContain("are checked with it");
+    const unseen = {
+      ...view().check!,
+      files: [
+        {
+          path: "big.mjs",
+          sha256: "a".repeat(64),
+          size: 9,
+          text: null,
+          note: "too_large" as const,
+        },
+        { path: "blob.bin", sha256: "b".repeat(64), size: 9, text: null, note: "binary" as const },
+      ],
+    };
+    const page = detail({ check: unseen, youApprove: true, canApprove: true });
+    expect(page).toContain("2 files are not shown, so approving approves them by name and hash");
+    expect(page).toContain("<bdi>big.mjs, blob.bin</bdi>");
+    expect(page.indexOf("by name and hash")).toBeLessThan(
+      page.indexOf("Approve this check</button>"),
+    );
+  });
+
   test("loading and failing are states of their own", () => {
     vi.mocked(useApi).mockReturnValue({ state: "loading", reload: () => undefined } as never);
     expect(html(createElement(Checks, { projectId: "p" }))).toContain('role="status"');

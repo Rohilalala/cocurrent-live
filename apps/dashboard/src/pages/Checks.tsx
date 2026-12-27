@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type ApiError } from "../api.js";
 import { day, isolate, plural } from "../format.js";
 import { PageHead } from "../shell/Header.js";
-import type { BranchCommit, CheckState, CheckView } from "../types.js";
+import type { BranchCommit, CheckFile, CheckState, CheckView } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
 import { DecisionDialog } from "../ui/DecisionDialog.js";
 import { Dot, type DotColor } from "../ui/Marks.js";
@@ -41,6 +41,7 @@ export function whyUnchecked(state: CheckState, approver: string | null): string
 const NOTES = {
   mismatch: "This file no longer matches its recorded hash, so it isn't shown.",
   missing: "This isn't a file in the server's harness folder.",
+  unreadable: "The server can't read this file.",
   credential: "Not shown: it holds what looks like a credential.",
   too_large: "Not shown: over the size a page shows (64 KiB a file, 512 KiB in all).",
   binary: "Not shown: it isn't text.",
@@ -54,7 +55,7 @@ function sayApproval(error: ApiError): string {
     case "CHECKS_NOT_CONFIGURED":
       return "No check is configured for this project any more.";
     case "HARNESS_CHANGED":
-    case "IMAGE_MISMATCH":
+    case "HARNESS_CREDENTIAL":
       return `It can't be approved: ${error.details.slice(1, 4).join("; ")}.`;
   }
   return problem(error);
@@ -160,9 +161,24 @@ export function Checks({ projectId }: { projectId: string }) {
   );
 }
 
+/** The files an approver cannot read here, said before they are asked for a password. */
+function Unseen({ files }: { files: readonly CheckFile[] }) {
+  const unseen = files.filter((f) => f.note === "binary" || f.note === "too_large");
+  if (unseen.length === 0) return null;
+  return (
+    <p className="hint break">
+      {plural(unseen.length, "file is", "files are")} not shown, so approving approves{" "}
+      {unseen.length === 1 ? "it" : "them"} by name and hash:{" "}
+      <bdi>{unseen.map((f) => f.path).join(", ")}</bdi>
+    </p>
+  );
+}
+
 export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: () => void }) {
   const { state, check, approval } = view;
-  const s = STATES[state];
+  // Approved, but what is on the server's disk now is not what a run would accept.
+  const stuck = state === "approved" && check !== null && check.problems.length > 0;
+  const s = stuck ? { word: "Approved, but it can't run", dot: "yellow" as const } : STATES[state];
   const by =
     approval === null ? null : (
       <>
@@ -180,7 +196,11 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
                 <span className="word">{s.word}</span>
               </div>
               <div className="item-sub">
-                {state === "approved" ? (
+                {stuck ? (
+                  <>
+                    Approved by {by}. Every run is refused until what is listed below is put right.
+                  </>
+                ) : state === "approved" ? (
                   <>Approved by {by}. Rooms opened from now on are checked with it.</>
                 ) : view.youApprove && check !== null ? (
                   <>
@@ -199,6 +219,11 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
               </div>
             </div>
           </div>
+          {check !== null && (
+            <div className="pad">
+              <Unseen files={check.files} />
+            </div>
+          )}
           {view.canApprove && (
             <div className="card-foot end">
               <button className="btn-dark caps" type="button" onClick={onApprove}>
@@ -352,7 +377,9 @@ function ApproveCheck({
       onConfirm={async (password) => {
         if ((await approve.run({ expectedDigest: digest, password })) !== undefined) onDone();
       }}
-    />
+    >
+      <Unseen files={view.check?.files ?? []} />
+    </DecisionDialog>
   );
 }
 
@@ -390,7 +417,8 @@ export function StartingCommit({
       </p>
     );
   }
-  if (check.state !== "ready" || commits.state !== "ready") return <Loading label="Loading checks" />;
+  if (check.state !== "ready" || commits.state !== "ready")
+    return <Loading label="Loading checks" />;
   const list = commits.data.commits;
   if (check.data.state !== "approved" || list.length === 0) {
     return (
@@ -412,7 +440,8 @@ export function StartingCommit({
       >
         {list.map((c) => (
           <option key={c.commit} value={c.commit}>
-            {c.commit.slice(0, 8)} {isolate(c.subject)} ({day(c.at)})
+            {c.commit.slice(0, 8)} {isolate(c.subject)}
+            {c.at === null ? "" : ` (${day(c.at)})`}
           </option>
         ))}
       </select>

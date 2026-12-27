@@ -542,15 +542,15 @@ export interface RoomView {
   readonly canRelease: boolean;
 }
 
-export type CheckState =
-  "unreachable" | "not_configured" | "not_approved" | "approved" | "changed";
+export type CheckState = "unreachable" | "not_configured" | "not_approved" | "approved" | "changed";
 
 export interface CheckFile {
   readonly path: string;
   readonly sha256: string;
   readonly size: number | null;
   readonly text: string | null;
-  readonly note: "mismatch" | "missing" | "credential" | "too_large" | "binary" | null;
+  readonly note:
+    "mismatch" | "missing" | "unreadable" | "credential" | "too_large" | "binary" | null;
 }
 
 export interface CheckView {
@@ -586,7 +586,7 @@ export interface CheckView {
 export interface BranchCommit {
   readonly commit: string;
   readonly subject: string;
-  readonly at: string;
+  readonly at: string | null;
 }
 
 export interface RoomChecksView {

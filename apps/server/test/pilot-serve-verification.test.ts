@@ -1,11 +1,21 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/pilot-serve-cli.js";
 import { createPool } from "../src/pool.js";
 
 vi.mock("../src/pool.js", { spy: true });
+
+const made: string[] = [];
+const folder = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 /**
  * CC-005: the shipped entry point refuses to start without an explicit verification decision.
@@ -38,7 +48,7 @@ afterEach(() => {
 });
 
 async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
-  const dir = mkdtempSync(join(tmpdir(), "cc005-serve-"));
+  const dir = folder("cc005-serve-");
   process.env.COCURRENT_DATABASE_URL = "postgresql://nobody:nothing@127.0.0.1:1/none";
   process.env.COCURRENT_PILOT_ENABLED = "1";
   process.env.COCURRENT_PILOT_DATA_DIR = dir;

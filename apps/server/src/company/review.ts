@@ -140,15 +140,20 @@ async function sessionsOn(db: Db, projectId: string, taskIds: readonly string[])
   }));
 }
 
+/** A device credential is refused: what is checked is decided and read by people. */
+export function requireDashboard(access: Access): void {
+  if (access.actor.kind !== "user") {
+    throw forbidden("approving and rejecting are human acts in the dashboard");
+  }
+}
+
 /**
  * The decider, re-checked: a signed-in human who is the project's approver, whose password is
  * right now. A slot whose holder is no longer a PM or engineer reads as no approver. Password
  * attempts share one budget per person (5 in 15 minutes), cleared by a correct one.
  */
 export async function requireDecider(pool: Db, access: Access, password: unknown): Promise<string> {
-  if (access.actor.kind !== "user") {
-    throw forbidden("approving and rejecting are human acts in the dashboard");
-  }
+  requireDashboard(access);
   if (!can(access, "approval.decide")) {
     if ((await approverOf(pool, access.projectId)) === null) {
       throw new PilotError("CONFLICT", "this project has no approver", ["NO_DESIGNATED_LEAD"]);

@@ -3,14 +3,17 @@ import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { readdir, realpath, rm, unlink, lstat, chmod } from "node:fs/promises";
 import { join } from "node:path";
-import Fastify, { type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
+import Fastify, {
+  type FastifyReply,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from "fastify";
 import type { RunnerJob } from "@cocurrent/contracts";
 import {
   COMMIT_PATTERN,
   RUN_FOLDER,
   createRoomChecks,
   readChecksFile,
-  visible,
   type CheckEntry,
   type CheckProblem,
   type RoomChecks,
@@ -37,8 +40,10 @@ export interface RunnerModule {
     imageRef: string,
     inventory: CheckEntry["trustedInventory"],
   ) => string | null;
-  readonly imageViolation: (platform: string, imageRef: string) => Promise<{ reason: string } | null>;
-  readonly unlistedEntries: (root: string, inventory: CheckEntry["trustedInventory"]) => string[];
+  readonly imageViolation: (
+    platform: string,
+    imageRef: string,
+  ) => Promise<{ reason: string } | null>;
 }
 
 export interface ChecksServiceOptions {
@@ -69,7 +74,9 @@ function refusals(entries: readonly CheckEntry[], runner: RunnerModule): string[
     const lost = (["baselineRepository", "trustedRoot"] as const)
       .filter((key) => !(statSync(e[key], { throwIfNoEntry: false })?.isDirectory() ?? false))
       .map((key) => `runner config ${key} is not a directory`);
-    return [...(why === null ? [] : [why]), ...lost].map((r) => `project ${e.pilotProjectId}: ${r}`);
+    return [...(why === null ? [] : [why]), ...lost].map(
+      (r) => `project ${e.pilotProjectId}: ${r}`,
+    );
   });
 }
 
@@ -91,21 +98,13 @@ export async function inspect(entry: CheckEntry, runner: RunnerModule): Promise<
       detail: why,
     });
   }
-  try {
-    const extra = runner.unlistedEntries(entry.trustedRoot, entry.trustedInventory);
-    if (extra.length > 0) {
-      problems.push({
-        code: "HARNESS_CHANGED",
-        detail: `the harness folder holds what is not on the list: ${visible(extra.join(", "))}`,
-      });
-    }
-  } catch {
-    problems.push({ code: "CHECK_UNAVAILABLE", detail: "the harness folder cannot be read" });
-  }
   if (!(statSync(entry.baselineRepository, { throwIfNoEntry: false })?.isDirectory() ?? false)) {
     problems.push({ code: "CHECK_UNAVAILABLE", detail: "the starting repository is not there" });
   }
-  const image = await runner.imageViolation(String(entry.profile.limits["platform"]), entry.imageRef);
+  const image = await runner.imageViolation(
+    String(entry.profile.limits["platform"]),
+    entry.imageRef,
+  );
   if (image !== null) problems.push({ code: "IMAGE_MISMATCH", detail: image.reason });
   return problems;
 }
@@ -170,7 +169,9 @@ const runRequest = exactly({
     epochId: text(NAME),
     baseCommit: text(COMMIT_PATTERN),
     specRevision: whole,
-    participants: list(exactly({ sessionId: text(NAME), manifestHash: text(HEX64), sequence: whole })),
+    participants: list(
+      exactly({ sessionId: text(NAME), manifestHash: text(HEX64), sequence: whole }),
+    ),
     checkProfileDigest: text(HEX64),
     runnerImageDigest: text(/^sha256:[a-f0-9]{64}$/),
     imageIdentityKind: text(/^[a-z-]{1,32}$/),
@@ -342,7 +343,10 @@ export async function createChecksService(o: ChecksServiceOptions) {
         if (!reply.raw.writableFinished) controller.abort();
       });
       const run = handle(req.params.project, req.body as RunBody, controller.signal, reply);
-      running.set(controller, run.catch(() => undefined));
+      running.set(
+        controller,
+        run.catch(() => undefined),
+      );
       try {
         return await run;
       } finally {
@@ -357,33 +361,33 @@ export async function createChecksService(o: ChecksServiceOptions) {
     signal: AbortSignal,
     reply: FastifyReply,
   ) {
-      let release: (() => void) | null = null;
-      try {
-        release = await place(signal);
-        const dir = await blobsFolder(o.dataDir, job.projectId);
-        if (dir === null) return reply.code(409).send({ error: "the room's folder leads elsewhere" });
-        if (release === null || signal.aborted) return reply.hijack();
-        const now = current();
-        const configured = now.configured(project);
-        const result = await now.run(project, {
-          job,
-          attemptId,
-          snapshots: snapshots.map((s) => ({ manifest: s.manifest, blobsDir: dir })),
-          // This process's own copy; the job may only name its digest.
-          profile: configured?.profile,
-          signal,
-        });
-        // A run stopped because this service stops is not the work's result: the web server must
-        // see a lost connection and keep the work waiting.
-        if (closing) {
-          reply.hijack();
-          reply.raw.destroy();
-          return reply;
-        }
-        return reply.send(result);
-      } finally {
-        release?.();
+    let release: (() => void) | null = null;
+    try {
+      release = await place(signal);
+      const dir = await blobsFolder(o.dataDir, job.projectId);
+      if (dir === null) return reply.code(409).send({ error: "the room's folder leads elsewhere" });
+      if (release === null || signal.aborted) return reply.hijack();
+      const now = current();
+      const configured = now.configured(project);
+      const result = await now.run(project, {
+        job,
+        attemptId,
+        snapshots: snapshots.map((s) => ({ manifest: s.manifest, blobsDir: dir })),
+        // This process's own copy; the job may only name its digest.
+        profile: configured?.profile,
+        signal,
+      });
+      // A run stopped because this service stops is not the work's result: the web server must
+      // see a lost connection and keep the work waiting.
+      if (closing) {
+        reply.hijack();
+        reply.raw.destroy();
+        return reply;
       }
+      return reply.send(result);
+    } finally {
+      release?.();
+    }
   }
 
   return {
