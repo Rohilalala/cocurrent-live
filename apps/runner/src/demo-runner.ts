@@ -14,11 +14,13 @@
  */
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint, AdmissionError } from '../proof/assembly.mjs';
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
+
+export { unlistedEntries };
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
 
 export type DemoStatus =
@@ -55,6 +57,8 @@ export interface DemoRunOptions {
   readonly trustedRoot: string;
   readonly profile: Record<string, unknown>;
   readonly imageRef: string;
+  /** `key=value` put on the container, so its owner can find it after a crash. */
+  readonly containerLabel?: string;
   /** Per-file trusted inventory from the coordinator's recorded preparation. */
   readonly trustedInventory?: readonly { path: string; sha256: string }[];
   readonly signal?: AbortSignal;
@@ -325,6 +329,24 @@ const ownWords = (error: unknown): string =>
 /** The largest project a check accepts. */
 const TREE_LIMITS = Object.freeze({ maxFiles: 50_000, maxFileBytes: 25 << 20, maxTotalBytes: 1 << 30 });
 
+/**
+ * A saved file's bytes. Never through a link and never from a pipe or a device, which a writer of
+ * that folder could put there to read something else or to hold this process forever.
+ */
+function readBlob(path: string): Buffer {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    // 1 MiB is the overlay's cap on one saved file.
+    if (!stat.isFile() || stat.size > 1 << 20) {
+      throw new DemoRunnerError('blob_not_a_saved_file', 'a saved file is not a file of at most 1 MiB');
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Verify every declared blob's digest AND length before it is ever admitted. */
 /** Blobs read and verified between yields. */
 const BLOB_BATCH_SIZE = 32;
@@ -346,8 +368,9 @@ function* loadBlobsSteps(
     }
     let bytes: Buffer;
     try {
-      bytes = readFileSync(join(blobsDir, digest));
-    } catch {
+      bytes = readBlob(join(blobsDir, digest));
+    } catch (error) {
+      if (error instanceof DemoRunnerError) throw error;
       throw new DemoRunnerError('blob_missing', `blob ${digest} for ${String(entry.path)} is not on the server`);
     }
     if (sha256Hex(bytes) !== digest) {
@@ -377,7 +400,7 @@ async function loadBlobsInterruptible(
 
 function dockerCreateArgv(options: {
   imageRef: string; name: string; platform: string; candidateDir: string; trustedRoot: string;
-  profile: Record<string, unknown>;
+  profile: Record<string, unknown>; label: string | undefined;
 }): string[] {
   const limits = options.profile.limits as Record<string, unknown>;
   const command = (options.profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
@@ -387,6 +410,7 @@ function dockerCreateArgv(options: {
     // daemon's log, which a check that floods for minutes would fill.
     '--no-healthcheck', '--log-driver', 'none',
     '--name', options.name,
+    ...(options.label === undefined ? [] : ['--label', options.label]),
     '--platform', options.platform,
     '--network', String(limits.network ?? 'none'),
     '--user', String(limits.user ?? '1000:1000'),
@@ -466,6 +490,29 @@ const cancelledBeforeStart = (): ContainerOutcome => ({
   truncated: false, containerId: null, cleanupFailed: false,
 });
 
+/**
+ * Why this image cannot run a check here, or null: what Docker says about the daemon and the image.
+ * `reason` may be shown to a customer; `detail` is Docker's own words, for the logs.
+ */
+export async function imageViolation(
+  platform: string, imageRef: string,
+): Promise<{ reason: string; detail: string } | null> {
+  const daemon = await docker(['info', '--format', '{{.OSType}}/{{.Architecture}}']);
+  // The whole of .Config: an image with no volume may not have the key at all.
+  const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config}}', imageRef]);
+  const [imagePlatform = '', config = ''] = image.stdout.toString('utf8').trim().split(/ (.*)/s);
+  const reason = daemon.status !== 0 || image.status !== 0
+    ? 'Docker or the check image is not available on the server; the operator needs to start Docker and load the image'
+    : demoRuntimeViolation(platform, daemon.stdout.toString('utf8'), imagePlatform)
+      // A declared volume is a writable disk inside an otherwise read-only container.
+      ?? (declaresVolume(config)
+        ? 'the check image declares a volume, which would be writable; the operator needs to build it without VOLUME'
+        : null);
+  return reason === null
+    ? null
+    : { reason, detail: `${daemon.stderr.toString('utf8')}${image.stderr.toString('utf8')}`.slice(0, 2000) };
+}
+
 /** Whether an image's configuration, as JSON, declares a volume. Unreadable counts as declaring one. */
 function declaresVolume(config: string): boolean {
   try {
@@ -485,21 +532,9 @@ function declaresVolume(config: string): boolean {
  * would leave the container running, which is why the id is what gets signalled.
  */
 async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<ContainerOutcome> {
-  const daemon = await docker(['info', '--format', '{{.OSType}}/{{.Architecture}}']);
-  // The whole of .Config: an image with no volume may not have the key at all.
-  const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config}}',
-    plan.imageRef]);
-  const [imagePlatform = '', config = ''] = image.stdout.toString('utf8').trim().split(/ (.*)/s);
-  const runtimeViolation = daemon.status !== 0 || image.status !== 0
-    ? 'Docker or the check image is not available on the server; the operator needs to start Docker and load the image'
-    : demoRuntimeViolation(plan.platform, daemon.stdout.toString('utf8'), imagePlatform)
-      // A declared volume is a writable disk inside an otherwise read-only container.
-      ?? (declaresVolume(config)
-        ? 'the check image declares a volume, which would be writable; the operator needs to build it without VOLUME'
-        : null);
-  if (runtimeViolation) {
-    return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: runtimeViolation,
-      stdout: `${daemon.stderr.toString('utf8')}${image.stderr.toString('utf8')}`.slice(0, 2000) };
+  const refused = await imageViolation(plan.platform, plan.imageRef);
+  if (refused !== null) {
+    return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: refused.reason, stdout: refused.detail };
   }
   // Cancellation is observed from the very first instant, not only once the
   // container exists. An abort can land while the candidate is still being
@@ -826,7 +861,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     createArgv: dockerCreateArgv({
       imageRef, name: `cc-demo-${attemptId}-${Date.now().toString(36)}`,
       platform: String(limits.platform ?? 'linux/arm64'),
-      candidateDir: materialized.destination, trustedRoot, profile,
+      candidateDir: materialized.destination, trustedRoot, profile, label: options.containerLabel,
     }),
     timeoutMs: Number(limits.timeoutMs ?? 10_000),
     maxOutputBytes: Number(limits.maxOutputBytes ?? 65_536),

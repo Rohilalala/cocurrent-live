@@ -40,7 +40,7 @@ const SHOWN = [
 export async function overviewPulse(
   pool: Pool,
   access: Access,
-  checks: Pick<RoomChecks, "configured"> | undefined,
+  checks: Pick<RoomChecks, "configured" | "reachable" | "waiting"> | undefined,
 ) {
   const projectId = access.projectId;
   const userId = access.actor.userId;

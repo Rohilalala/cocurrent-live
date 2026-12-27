@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
-import { canonicalHash } from "@cocurrent/contracts";
 import { visible, type ConfiguredCheck, type RoomChecks } from "../collab/checks.js";
+import { ChecksUnreachable } from "../collab/checks-client.js";
 import { approveConfiguredCheck, readApprovedSpec } from "../collab/spec.js";
 import { PilotError } from "../pilot/errors.js";
 import { bodyObject, ok, recordActivity, rejectUnknown, type PilotDeps } from "../pilot/routes.js";
@@ -15,7 +15,8 @@ import { approverOf, people, projectAccess, specError } from "./routes.js";
  * dashboard, with a password, bound to the digest shown. Every member reads it.
  */
 
-export type CheckState = "not_configured" | "not_approved" | "approved" | "changed";
+export type CheckState =
+  "unreachable" | "not_configured" | "not_approved" | "approved" | "changed";
 
 type Queryable = { query: PilotDeps["pool"]["query"] };
 
@@ -31,6 +32,8 @@ export async function approvalOf(
   db: Queryable,
   projectId: string,
   configured: ConfiguredCheck | undefined,
+  /** False while the checks service is silent: then nothing is said about the check itself. */
+  reachable = true,
 ): Promise<Approval> {
   const res = await db.query<{
     id: string;
@@ -45,8 +48,9 @@ export async function approvalOf(
   const match = res.rows.find((r) => r.profile_digest === configured?.digest);
   const row = match ?? res.rows[0];
   return {
-    state:
-      configured === undefined
+    state: !reachable
+      ? "unreachable"
+      : configured === undefined
         ? "not_configured"
         : match !== undefined
           ? "approved"
@@ -58,43 +62,12 @@ export async function approvalOf(
   };
 }
 
-/** The trusted files' aggregate the profile pins (apps/runner `demoFixtureDigest`). */
-const fixtureDigest = (files: ConfiguredCheck["files"]) =>
-  canonicalHash({
-    version: "demo-trusted-inventory-1",
-    files: files
-      .toSorted((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
-      .map((f) => ({ path: f.path, sha256: f.sha256 })),
-  });
-
-/** Why this configured check cannot be approved as it is; [] when it can. */
-async function problemsOf(checks: RoomChecks, projectId: string, configured: ConfiguredCheck) {
-  const files = await checks.harness(projectId);
-  const problems: { code: "HARNESS_CHANGED" | "IMAGE_MISMATCH"; detail: string }[] = [];
-  for (const f of files) {
-    if (f.note === "mismatch" || f.note === "missing") {
-      problems.push({
-        code: "HARNESS_CHANGED",
-        detail:
-          f.note === "mismatch"
-            ? `${visible(f.path)} no longer matches its recorded hash`
-            : `${visible(f.path)} is not a file in the harness folder`,
-      });
-    }
-  }
-  if (fixtureDigest(configured.files) !== configured.profile.fixtureDigest) {
-    problems.push({
-      code: "HARNESS_CHANGED",
-      detail: "the listed harness files are not the set this check was written for",
-    });
-  }
-  if (configured.imageRef.split("@")[1] !== configured.profile.runnerImageDigest) {
-    problems.push({
-      code: "IMAGE_MISMATCH",
-      detail: "the configured image is not the one this check names",
-    });
-  }
-  return { files, problems };
+/** The harness text and why this check cannot be approved as it is, both asked for now. */
+async function lookedAt(checks: RoomChecks, projectId: string) {
+  return {
+    files: await checks.harness(projectId),
+    problems: await checks.problems(projectId),
+  };
 }
 
 export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void {
@@ -104,12 +77,23 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
   app.get<{ Params: { projectId: string } }>("/projects/:projectId/checks", async (req, reply) => {
     const access = await projectAccess(deps, req, req.params.projectId, "project.read");
     const checks = checksNow();
-    const configured = checks?.configured(access.projectId);
-    const approval = await approvalOf(pool, access.projectId, configured);
+    let configured = checks?.configured(access.projectId);
+    let seen: Awaited<ReturnType<typeof lookedAt>> | null = null;
+    let reachable = checks?.reachable() ?? true;
+    if (checks !== undefined && configured !== undefined) {
+      try {
+        seen = await lookedAt(checks, access.projectId);
+      } catch (error) {
+        if (!(error instanceof ChecksUnreachable)) throw error;
+        configured = undefined;
+        reachable = false;
+      }
+    }
+    const approval = await approvalOf(pool, access.projectId, configured, reachable);
     const approver = await approverOf(pool, access.projectId);
     let check = null;
-    if (checks !== undefined && configured !== undefined) {
-      const { files, problems } = await problemsOf(checks, access.projectId, configured);
+    if (seen !== null && configured !== undefined) {
+      const { files, problems } = seen;
       const revision = await currentRevision(pool, access.projectId);
       const spec = revision === 0 ? null : await readApprovedSpec(pool, access.projectId, revision);
       const nodes = new Map(spec?.graph.nodes.map((n) => [n.id, n]) ?? []);
@@ -140,6 +124,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
         limits: configured.profile.limits,
         files: files.map((f) => ({ ...f, path: visible(f.path) })),
         problems: problems.map((p) => p.detail),
+        waiting: checks?.waiting(access.projectId) ?? null,
       };
     }
     const who = await people(pool, approval.latest === null ? [] : [approval.latest.by], true);
@@ -176,6 +161,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
       rejectUnknown(body, ["expectedDigest", "password"]);
       const userId = await requireDecider(pool, access, body.password);
       const checks = checksNow();
+      if (checks?.reachable() === false) throw new ChecksUnreachable();
       const configured = checks?.configured(access.projectId);
       if (checks === undefined || configured === undefined) {
         throw new PilotError("CONFLICT", "no check is configured for this project", [
@@ -185,7 +171,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
       if (body.expectedDigest !== configured.digest) {
         throw new PilotError("CONFLICT", "this is not the check you reviewed", ["DIGEST_MISMATCH"]);
       }
-      const { problems } = await problemsOf(checks, access.projectId, configured);
+      const problems = await checks.problems(access.projectId);
       const [first] = problems;
       if (first !== undefined) {
         throw new PilotError("CONFLICT", "the check cannot be approved as it is", [

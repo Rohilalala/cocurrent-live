@@ -138,6 +138,8 @@ export interface OperabilityOptions {
   readonly cacheMs?: number;
   /** Room verification (CollabVerification); absent when COCURRENT_COLLAB_VERIFICATION=off. */
   readonly verification?: { states(): readonly ServiceState[] } | undefined;
+  /** Whether the checks service answers; absent when verification is off. */
+  readonly checksService?: (() => boolean) | undefined;
   /** Disk space and the fullest company (pilot/storage.ts). No company is named. */
   readonly storage?:
     { gauges(): Promise<{ freeBytes: number; fullest: number | null }> } | undefined;
@@ -425,6 +427,12 @@ export function createOperability(
         .sample("cocurrent_http_request_duration_seconds_count", h.labels, h.count);
     }
 
+    // Absent when verification is off: 0 would read as a service that is down.
+    if (o.checksService !== undefined) {
+      out
+        .family("cocurrent_checks_service_up", "gauge", "1 while the checks service answers.")
+        .sample("cocurrent_checks_service_up", {}, o.checksService() ? 1 : 0);
+    }
     out
       .family("cocurrent_db_pool_connections", "gauge", "Database pool connections by state.")
       .sample("cocurrent_db_pool_connections", { state: "total" }, pool.totalCount)

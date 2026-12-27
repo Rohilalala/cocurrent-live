@@ -850,7 +850,7 @@ export async function roomStatus(
   pool: Pool,
   actor: DeviceActor,
   input: OperationInput,
-  checks?: Pick<RoomChecks, "configured">,
+  checks?: Pick<RoomChecks, "configured" | "reachable" | "waiting">,
 ): Promise<OperationOutcome<DataStatus>> {
   return inSnapshot(pool, async (db) => {
     const { participant, room } = await resolveParticipant(db, actor, input);

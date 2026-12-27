@@ -39,7 +39,7 @@ import {
 import { acquireProjectOwnership, type ProjectOwnership } from "../ownership.js";
 import type { DeviceActor } from "../pilot/auth.js";
 import { ServiceScheduler, type ServiceState } from "../service.js";
-import type { RoomChecks } from "./checks.js";
+import { UNREACHABLE, type RoomChecks } from "./checks.js";
 import { appendEvent } from "./events.js";
 import { runLedgered } from "./ledger.js";
 import {
@@ -1335,7 +1335,7 @@ export interface RoomVerificationView {
 export async function roomVerificationView(
   db: Queryable,
   room: RoomRow,
-  checks: Pick<RoomChecks, "configured"> | undefined,
+  checks: Pick<RoomChecks, "configured" | "reachable" | "waiting"> | undefined,
 ): Promise<RoomVerificationView> {
   const fresh = await selectRoom(db, room);
   const presence = new Map(
@@ -1380,16 +1380,23 @@ export async function roomVerificationView(
 
   // Per project: this server checks a room only with the check configured for its project, and
   // only while that is still the check the room was pinned to.
+  // With the checks service silent nothing is confirmed: that is its own reason, never "no check",
+  // and a pass is not shown as current.
+  const unconfirmed = checks !== undefined && !checks.reachable();
   const configured = checks?.configured(room.pilot_project_id);
   const ready =
-    configured !== undefined &&
-    (fresh.pins === null || fresh.pins.checkProfileDigest === configured.digest);
+    unconfirmed ||
+    (configured !== undefined &&
+      (fresh.pins === null || fresh.pins.checkProfileDigest === configured.digest));
   const reasons: BoundaryProblem[] = [...fresh.setup];
+  if (unconfirmed) reasons.push({ code: "CHECKS_UNREACHABLE", detail: UNREACHABLE });
+  const waits = checks?.waiting(room.pilot_project_id) ?? null;
+  if (waits !== null) reasons.push({ code: "CHECKS_WAITING", detail: waits });
   if (!ready) {
     reasons.push(
       setupProblem(
         configured === undefined
-          ? "no check is configured for this project on this server (COCURRENT_COLLAB_RUNNER_CONFIG)"
+          ? "no check is configured for this project on this server (the checks file)"
           : "the configured check is not the one this room was set up with",
       ),
     );
@@ -1402,7 +1409,8 @@ export async function roomVerificationView(
         ? "current"
         : "stale";
     const projection = current.projection;
-    const authoritative = currency === "current" && projection?.["current"] === true;
+    const authoritative =
+      !unconfirmed && currency === "current" && projection?.["current"] === true;
     const covered = authoritative ? strings(projection?.["coveredAcceptanceIds"]) : [];
     const mappedIds = [
       ...new Set(approvedProfile?.commands.flatMap((c) => [...c.acceptanceIds]) ?? []),
@@ -1460,7 +1468,9 @@ export async function roomVerificationView(
               : candidate.coverageLimited
                 ? "incomplete"
                 : candidate.status === "passed"
-                  ? "complete_passed"
+                  ? unconfirmed
+                    ? "pending"
+                    : "complete_passed"
                   : candidate.status === "failed"
                     ? "complete_failed"
                     : "incomplete";

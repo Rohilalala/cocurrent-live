@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
-import { lstat, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rm, statfs } from "node:fs/promises";
 import { isAbsolute, join, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   candidateDigest,
   checkProfileDigest,
@@ -11,12 +12,14 @@ import {
   type RunnerJob,
 } from "@cocurrent/contracts";
 import { holdsCredential } from "../pilot/credential-gate.js";
+import { DISK_RESERVE_BYTES } from "../pilot/storage.js";
 
 /**
- * The operator's checks: `COCURRENT_COLLAB_RUNNER_CONFIG` and everything it points at (the trusted
- * harness files, the baseline repository, the runner and its container). `RoomChecks` is the ONLY
- * way the routes and CollabVerification reach any of it, so that the next step can move it into a
- * separate process without network access. Nothing else reads these paths.
+ * The operator's checks: the checks file and everything it points at (the trusted harness files,
+ * the baseline repository, the runner and its container). `RoomChecks` is the ONLY way the routes
+ * and CollabVerification reach any of it. `createRoomChecks` here runs in the checks service
+ * (checks-service.ts), a process of its own without a network or a database; the web server holds
+ * the other implementation, which asks that service over a Unix socket (checks-client.ts).
  */
 
 /** One project's entry in the checks file. */
@@ -67,8 +70,20 @@ export type RoomRunner = (input: {
   readonly trustedRoot: string;
   readonly trustedInventory: readonly { readonly path: string; readonly sha256: string }[];
   readonly imageRef: string;
+  readonly containerLabel?: string;
   readonly signal?: AbortSignal;
 }) => Promise<unknown>;
+
+/** Why a configured check cannot be approved or run as it stands. */
+export interface CheckProblem {
+  readonly code: "HARNESS_CHANGED" | "IMAGE_MISMATCH" | "CHECK_UNAVAILABLE";
+  readonly detail: string;
+}
+
+/** What a page says while the checks service does not answer (checks-client.ts). */
+export const UNREACHABLE =
+  "the checks service is not reachable, so nothing can be checked or confirmed now; " +
+  "the person who runs the server starts it again";
 
 export interface RunInput {
   readonly job: RunnerJob;
@@ -79,6 +94,14 @@ export interface RunInput {
 }
 
 export interface RoomChecks {
+  /** False while nothing can be confirmed: the checks service is not answering. */
+  reachable(): boolean;
+  /** How many runs the service does at once. */
+  concurrency(): number;
+  /** Why a run of this project is waiting instead of running, or null. */
+  waiting(pilotProjectId: string): string | null;
+  /** Looked at now: the files, the folders and the image. [] when the check can run. */
+  problems(pilotProjectId: string): Promise<CheckProblem[]>;
   configured(pilotProjectId: string): ConfiguredCheck | undefined;
   /** The harness files, each re-hashed against the inventory as it is read. */
   harness(pilotProjectId: string): Promise<HarnessFile[]>;
@@ -182,7 +205,7 @@ interface GitAnswer {
 }
 
 /** Read-only git, argv only, no user or system configuration, bounded output and time. */
-function git(repository: string, args: readonly string[]): Promise<GitAnswer> {
+function git(repository: string, args: readonly string[], maxBuffer = 1 << 20): Promise<GitAnswer> {
   return new Promise((resolve) => {
     execFile(
       "git",
@@ -196,7 +219,7 @@ function git(repository: string, args: readonly string[]): Promise<GitAnswer> {
           GIT_TERMINAL_PROMPT: "0",
         },
         timeout: 10_000,
-        maxBuffer: 1 << 20,
+        maxBuffer,
       },
       (error, stdout) =>
         resolve({
@@ -263,11 +286,93 @@ async function trustedFile(
   }
 }
 
-export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRunner): RoomChecks {
+/** The bytes of a commit's files; 0 when git cannot say. */
+async function sizeOf(repository: string, commit: string): Promise<number> {
+  const out = await git(repository, ["ls-tree", "-r", "-l", "--full-tree", "--end-of-options", commit], 64 << 20);
+  let total = 0;
+  // `<mode> <type> <object> <size>\t<path>`; a submodule's size is "-".
+  for (const line of out.stdout.split("\n")) total += Number(line.split("\t")[0]?.split(/ +/)[3]) || 0;
+  return total;
+}
+
+const gib = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+
+const freeBytesOf = async (folder: string): Promise<number> => {
+  const volume = await statfs(folder);
+  return volume.bavail * volume.bsize;
+};
+
+export interface RoomChecksOptions {
+  /** What only the service can look at: the gate, the folders and the image. */
+  readonly inspect?: (entry: CheckEntry) => Promise<CheckProblem[]>;
+  readonly concurrency?: number;
+  /** `key=value` for every container of a run, so a restarted service finds what a crash left. */
+  readonly containerLabel?: string;
+  /** Test seams: the free bytes of the work folder's volume, and how often a short one is re-read. */
+  readonly freeBytes?: (folder: string) => Promise<number>;
+  readonly retryMs?: number;
+  readonly onWait?: (pilotProjectId: string, reason: string) => void;
+  /** Where the waits are kept, so that they outlive a re-read of the checks file. */
+  readonly waits?: Map<string, string>;
+}
+
+/** Every run's folder starts with this, so that a restarted service knows its own. */
+export const RUN_FOLDER = "cocurrent-run-";
+
+export function createRoomChecks(
+  entries: readonly CheckEntry[],
+  runner: RoomRunner,
+  options: RoomChecksOptions = {},
+): RoomChecks {
   const byProject = new Map(
     entries.map((e) => [e.pilotProjectId, { entry: e, digest: checkProfileDigest(e.profile) }]),
   );
+  const waiting = options.waits ?? new Map<string, string>();
+
+  /** Wait while the work folder has less than two copies of the project and the reserve free. */
+  async function spaceFor(pilotProjectId: string, entry: CheckEntry, input: RunInput): Promise<void> {
+    const saved = (input.snapshots as { manifest?: { files?: { size?: unknown }[] } }[])
+      .flatMap((s) => s.manifest?.files ?? [])
+      .reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+    const project = (await sizeOf(entry.baselineRepository, input.job.baseCommit)) + saved;
+    const needed = 2 * project + DISK_RESERVE_BYTES;
+    await mkdir(entry.privateRoot, { recursive: true });
+    try {
+      for (;;) {
+        const free = await (options.freeBytes ?? freeBytesOf)(entry.privateRoot);
+        if (free >= needed) return;
+        const reason =
+          `the check is waiting for free space on the server: it needs ${gib(needed)} and ${gib(free)} is free; ` +
+          "the person who runs the server frees space";
+        if (!waiting.has(pilotProjectId)) options.onWait?.(pilotProjectId, reason);
+        waiting.set(pilotProjectId, reason);
+        await delay(options.retryMs ?? 5_000, undefined, { signal: input.signal });
+      }
+    } finally {
+      waiting.delete(pilotProjectId);
+    }
+  }
+
   return {
+    reachable: () => true,
+    concurrency: () => options.concurrency ?? 1,
+    waiting: (pilotProjectId) => waiting.get(pilotProjectId) ?? null,
+
+    async problems(pilotProjectId) {
+      const entry = byProject.get(pilotProjectId)?.entry;
+      if (entry === undefined) return [];
+      const changed: CheckProblem[] = (await this.harness(pilotProjectId))
+        .filter((f) => f.note === "mismatch" || f.note === "missing")
+        .map((f) => ({
+          code: "HARNESS_CHANGED",
+          detail:
+            f.note === "mismatch"
+              ? `${visible(f.path)} no longer matches its recorded hash`
+              : `${visible(f.path)} is not a file in the harness folder`,
+        }));
+      return [...changed, ...((await options.inspect?.(entry)) ?? [])];
+    },
+
     configured(pilotProjectId) {
       const found = byProject.get(pilotProjectId);
       if (found === undefined) return undefined;
@@ -370,8 +475,9 @@ export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRun
       // Every run gets its own private directory, removed when the run ends however it ends: a
       // cancelled run leaves an exclusive candidate directory behind, and the attempt's next run
       // must not find it (CC-016).
-      const privateRoot = join(entry.privateRoot, `${input.attemptId}-${randomUUID()}`);
+      const privateRoot = join(entry.privateRoot, `${RUN_FOLDER}${input.attemptId}-${randomUUID()}`);
       try {
+        await spaceFor(pilotProjectId, entry, input);
         return await runner({
           job: input.job,
           attemptId: input.attemptId,
@@ -382,8 +488,13 @@ export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRun
           trustedRoot: entry.trustedRoot,
           trustedInventory: entry.trustedInventory,
           imageRef: entry.imageRef,
+          ...(options.containerLabel === undefined ? {} : { containerLabel: options.containerLabel }),
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
+      } catch (error) {
+        // Cancelled while it waited for space: a cancelled attempt, as one cancelled while running.
+        if (input.signal?.aborted !== true) throw error;
+        return { ...setup(""), status: "cancelled", setupReason: undefined };
       } finally {
         // Best effort: a directory that cannot be removed never collides (unique) and never
         // decides the result.

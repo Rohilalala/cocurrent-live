@@ -23,6 +23,10 @@ const line = (event, payload = {}) =>
   );
 
 const anyProject = (one) => ({
+  reachable: () => true,
+  concurrency: () => 1,
+  waiting: () => null,
+  problems: () => one.problems("any"),
   configured: () => one.configured("any"),
   harness: () => one.harness("any"),
   commits: () => one.commits("any"),
