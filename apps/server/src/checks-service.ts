@@ -15,6 +15,7 @@ import {
   RUN_FOLDER,
   createRoomChecks,
   readChecksFile,
+  visible,
   type CheckEntry,
   type CheckProblem,
   type RoomChecks,
@@ -245,6 +246,9 @@ export async function createChecksService(o: ChecksServiceOptions) {
       inspect: (entry) => inspect(entry, o.runner),
       onWait: (pilotProjectId, detail) =>
         app.log.warn({ pilotProjectId }, `a check is waiting for free space: ${detail}`),
+      // Not through the logger, which withholds what is not a plain phrase.
+      onDetail: (pilotProjectId, detail) =>
+        process.stderr.write(`check of project ${pilotProjectId}: ${visible(detail)}\n`),
       ...(o.freeBytes === undefined ? {} : { freeBytes: o.freeBytes }),
       ...(o.retryMs === undefined ? {} : { retryMs: o.retryMs }),
     });
