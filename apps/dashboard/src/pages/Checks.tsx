@@ -159,11 +159,11 @@ export function Checks({ projectId }: { projectId: string }) {
 }
 
 /** The files an approver cannot read here, said before they are asked for a password. */
-function Unseen({ files }: { files: readonly CheckFile[] }) {
+function Unseen({ files, pad = "" }: { files: readonly CheckFile[]; pad?: string }) {
   const unseen = files.filter((f) => f.note === "binary" || f.note === "too_large");
   if (unseen.length === 0) return null;
   return (
-    <p className="hint break">
+    <p className={`${pad}hint break`}>
       {plural(unseen.length, "file is", "files are")} not shown, so approving approves{" "}
       {unseen.length === 1 ? "it" : "them"} by name and hash:{" "}
       <bdi>{unseen.map((f) => f.path).join(", ")}</bdi>
@@ -214,11 +214,7 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
               </div>
             </div>
           </div>
-          {check !== null && (
-            <div className="pad">
-              <Unseen files={check.files} />
-            </div>
-          )}
+          {check !== null && <Unseen files={check.files} pad="pad-all " />}
           {view.canApprove && (
             <div className="card-foot end">
               <button className="btn-dark caps" type="button" onClick={onApprove}>
