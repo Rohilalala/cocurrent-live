@@ -15,6 +15,8 @@ function safeEnv(indexFile) {
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: devNull,
     GIT_TERMINAL_PROMPT: '0',
+    // A partial clone would fetch a missing object by itself, running what its settings name.
+    GIT_NO_LAZY_FETCH: '1',
     GIT_ASKPASS: '',
     SSH_ASKPASS: '',
     GIT_AUTHOR_NAME: 'Cocurrent Runner',

@@ -3,11 +3,12 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPrivateStore, importBaselineInterruptible } from '../proof/assembly.mjs';
+import { git as gitRun } from '../proof/git.mjs';
 import { treeRecord, writeBlob, writeTree } from './tree-crafting.mjs';
 import { createParticipantRepo, commitOnBranch } from '../proof/fixtures.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
@@ -259,6 +260,30 @@ describe('what an accepted check gets', () => {
     assert.equal(result.status, 'setup_required');
     assert.match(result.setupReason, /starting commit could not be read.*operator/);
     assert.ok(!result.setupReason.includes(SCRATCH));
+  });
+
+  // A partial clone fetches what it lacks by running what its settings name, when its objects are read.
+  test('a starting repository that is a partial clone and lacks a file runs none of its settings', async () => {
+    const dir = path.join(SCRATCH, 'partial');
+    const source = createParticipantRepo(dir, BASE);
+    const git = (...args) => execFileSync('git', ['-C', dir, ...args]).toString().trim();
+    const program = path.join(SCRATCH, 'program');
+    const ran = path.join(SCRATCH, 'program-ran');
+    writeFileSync(program, `#!/bin/sh\ntouch '${ran}'\nexit 1\n`, { mode: 0o755 });
+    for (const [key, value] of [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'origin'],
+      ['remote.origin.promisor', 'true'], ['remote.origin.url', dir], ['remote.origin.uploadpack', program]]) {
+      git('config', key, value);
+    }
+    const blob = git('rev-parse', 'HEAD:src/a.ts');
+    rmSync(path.join(dir, '.git/objects', blob.slice(0, 2), blob.slice(2)));
+    // The runner's own reads; fetch's other end refuses by itself in this Git.
+    assert.throws(() => gitRun(path.join(dir, '.git'), ['cat-file', 'blob', blob]));
+    assert.equal(existsSync(ran), false, 'the program its settings name ran');
+    const { result, plan } = await prepare(null, undefined, { source });
+    assert.equal(existsSync(ran), false, 'the program its settings name ran');
+    assert.equal(result.status, 'setup_required');
+    assert.match(result.setupReason, /starting commit could not be read.*operator/);
+    assert.equal(plan, null);
   });
 
   test("Docker's own words stay in the logs, out of the reason", async () => {
