@@ -2,29 +2,32 @@ import { describe, expect, test, vi } from "vitest";
 import { Turns } from "../src/collab/turns.js";
 import { resolveConcurrentChecks } from "../src/pilot-serve-cli.js";
 
+async function line(places: number, asks: readonly (readonly [string, string])[]) {
+  const turns = new Turns(places);
+  const order: string[] = [];
+  const releases: (() => void)[] = [];
+  for (const [company, room] of asks) {
+    void turns.take(company, room).then((release) => {
+      if (release === null) return;
+      order.push(room);
+      releases.push(release);
+    });
+  }
+  const drain = async () => {
+    for (let i = 0; i < asks.length; i += 1) {
+      await Promise.resolve();
+      releases[i]?.();
+    }
+    await Promise.resolve();
+  };
+  return { turns, order, releases, drain };
+}
+
+const of = (v?: string) =>
+  resolveConcurrentChecks(v === undefined ? {} : { COCURRENT_COLLAB_CONCURRENT_CHECKS: v });
+
 /** The line for the host's runner places (PLAN §7.10). */
 describe("turns", () => {
-  async function line(places: number, asks: readonly (readonly [string, string])[]) {
-    const turns = new Turns(places);
-    const order: string[] = [];
-    const releases: (() => void)[] = [];
-    for (const [company, room] of asks) {
-      void turns.take(company, room).then((release) => {
-        if (release === null) return;
-        order.push(room);
-        releases.push(release);
-      });
-    }
-    const drain = async () => {
-      for (let i = 0; i < asks.length; i += 1) {
-        await Promise.resolve();
-        releases[i]?.();
-      }
-      await Promise.resolve();
-    };
-    return { turns, order, releases, drain };
-  }
-
   test("companies take turns, then rooms within a company, longest waiting first", async () => {
     const { order, drain } = await line(1, [
       ["a", "a1"],
@@ -74,8 +77,6 @@ describe("turns", () => {
   });
 
   test("how many run at once is one setting, default 1; nonsense is refused", () => {
-    const of = (v?: string) =>
-      resolveConcurrentChecks(v === undefined ? {} : { COCURRENT_COLLAB_CONCURRENT_CHECKS: v });
     expect([of(), of(""), of("1"), of("32")]).toEqual([1, 1, 1, 32]);
     for (const bad of ["0", "33", "-1", "1.5", "2x", " 2", "1e1", "many"]) {
       expect(of(bad), bad).toBeNull();
