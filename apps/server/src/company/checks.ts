@@ -137,9 +137,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
           command: visible([c.executable, ...c.argv].join(" ")),
           covers: c.acceptanceIds.map(covers),
         })),
-        limits: Object.fromEntries(
-          Object.entries(configured.profile.limits).map(([k, v]) => [k, v]),
-        ),
+        limits: configured.profile.limits,
         files: files.map((f) => ({ ...f, path: visible(f.path) })),
         problems: problems.map((p) => p.detail),
       };
