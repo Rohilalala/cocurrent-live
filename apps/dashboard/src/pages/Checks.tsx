@@ -57,6 +57,73 @@ function sayApproval(error: ApiError): string {
   return problem(error);
 }
 
+const SIZES = ["bytes", "KB", "MB", "GB"];
+
+/** A byte count in the largest unit that says it exactly, else in bytes. */
+function size(n: number): string {
+  let unit = 0;
+  let value = n;
+  while (unit < SIZES.length - 1 && value >= 1024 && Number.isInteger(value / 1024)) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${String(value)} ${SIZES[unit] ?? ""}`;
+}
+
+/**
+ * The limits as sentences an approver can judge. A limit this does not know is given as it is
+ * written, never left out; a restriction is only claimed when the profile states it.
+ */
+export function limitsInWords(limits: Readonly<Record<string, number | string>>): string {
+  const rest = new Map(Object.entries(limits));
+  const take = (key: string) => {
+    const value = rest.get(key);
+    rest.delete(key);
+    return value;
+  };
+  const said: string[] = [];
+  const amount = (key: string, words: (n: number) => string) => {
+    const value = take(key);
+    if (value !== undefined) said.push(words(Number(value)));
+  };
+  amount("timeoutMs", (ms) =>
+    ms % 1000 === 0 ? plural(ms / 1000, "second") : `${String(ms)} milliseconds`,
+  );
+  amount("memoryBytes", (n) => `${size(n)} memory`);
+  amount("cpus", (n) => plural(n, "processor"));
+  amount("pids", (n) => plural(n, "process", "processes"));
+  amount("tmpfsBytes", (n) => `${size(n)} scratch space`);
+  amount("maxOutputBytes", (n) => `${size(n)} of output`);
+  if (limits["network"] === "none") {
+    take("network");
+    said.push("no network");
+  }
+  const sealed = {
+    readOnlyRootfs: "true",
+    candidateMount: "read-only",
+    trustedMount: "read-only",
+    capDrop: "ALL",
+    noNewPrivileges: "true",
+    user: "1000:1000",
+  };
+  if (Object.entries(sealed).every(([key, value]) => limits[key] === value)) {
+    for (const key of Object.keys(sealed)) take(key);
+    said.push("everything else read-only, as an unprivileged user");
+  }
+  const platform = take("platform");
+  if (platform !== undefined) {
+    said.push(
+      platform === "linux/arm64"
+        ? "Linux on ARM"
+        : platform === "linux/amd64"
+          ? "Linux on x86-64"
+          : String(platform),
+    );
+  }
+  for (const [key, value] of rest) said.push(`${key} ${String(value)}`);
+  return said.join("; ");
+}
+
 const bytes = (n: number | null) => (n === null ? "" : `${plural(n, "byte")}, `);
 
 export function Checks({ projectId }: { projectId: string }) {
@@ -112,6 +179,14 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
               <div className="item-sub">
                 {state === "approved" ? (
                   <>Approved by {by}. Rooms opened from now on are checked with it.</>
+                ) : view.youApprove && check !== null ? (
+                  <>
+                    {state === "changed" && "The check changed since it was approved. "}
+                    {check.problems.length > 0
+                      ? "It can't be approved until what is listed below is put right."
+                      : `Read the check below, then approve it${state === "changed" ? " again" : ""}.`}
+                    {state === "changed" && by !== null && <> The last approval was by {by}.</>}
+                  </>
                 ) : (
                   <>
                     {whyUnchecked(state, view.approver)}
@@ -190,12 +265,8 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
               ))}
               <Fact term="Image" value={check.image} />
               <Fact term="Starting branch" value={check.baselineRef} />
-              <Fact
-                term="Limits"
-                value={Object.entries(check.limits)
-                  .map(([k, v]) => `${k} ${String(v)}`)
-                  .join(", ")}
-              />
+              <dt>Limits</dt>
+              <dd>{limitsInWords(check.limits)}</dd>
               <Fact term="Name" value={check.profileId} />
               <Fact term="Digest" value={check.digest} />
             </dl>
@@ -209,7 +280,7 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
               <h3 className="card-head mono">
                 <bdi className="break">{f.path}</bdi>
               </h3>
-              <p className="pad hint break">
+              <p className="pad-all hint break">
                 {bytes(f.size)}sha256 <span className="mono">{f.sha256}</span>
               </p>
               {f.text === null ? (

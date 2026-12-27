@@ -4,14 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
-import { signManifest } from "@cocurrent/contracts";
+import { signManifest, type CheckProfile } from "@cocurrent/contracts";
 import { migrate } from "../../src/migrate.js";
 import { credentialDigest, hashPassword } from "../../src/pilot/crypto.js";
 import { registerPilot } from "../../src/pilot/routes.js";
 import {
-  approveCheckProfile,
+  approveConfiguredCheck,
   approveSpecProposal,
-  proposeCheckProfile,
   proposeSpec,
   readApprovedSpec,
   specProjectId,
@@ -362,19 +361,10 @@ export async function seedM4(pool: Pool): Promise<M4Fixture> {
         expectedRevision: 0,
       },
     );
-    const proposed = await proposeCheckProfile(
+    const approved = await approveConfiguredCheck(
       pool,
       { kind: "user", userId: lead },
-      { pilotProjectId: projectId, profile: DEMO_PROFILE },
-    );
-    const approved = await approveCheckProfile(
-      pool,
-      { kind: "user", userId: lead },
-      {
-        pilotProjectId: projectId,
-        profileId: proposed.profileId,
-        expectedDigest: proposed.profileDigest,
-      },
+      { pilotProjectId: projectId, profile: DEMO_PROFILE as unknown as CheckProfile },
     );
     approvedProfiles.push(approved.profileId);
     digest = approved.profileDigest;
