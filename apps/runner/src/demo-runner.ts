@@ -1,11 +1,11 @@
 /**
- * Trusted demo runner: submitted manifests -> private assembly -> exact
+ * Trusted runner: submitted manifests -> private assembly -> exact
  * materialization -> trusted verification -> REAL container execution.
  *
- * This is the hackathon demo path. It is explicitly demo-local: the profile it
- * consumes is a closed demo profile. Since M4 the public profile schema carries
- * this shape as its closed trusted-harness variant, so a lead can approve it;
- * the gate below still enforces the fixed command, image and isolation itself.
+ * The operator writes the check profile and the approver approves it by digest. The gate below
+ * (`checkProfileViolation`) accepts any profile of a shape that can be run safely: one trusted
+ * harness file, a digest-pinned image, fixed isolation and bounded limits. The public profile
+ * schema carries the same shape as its trusted-harness variant.
  *
  * What it returns are PROCESS FACTS from a trusted harness executed inside a
  * container. A candidate package script, a candidate-written result file or a
@@ -16,9 +16,9 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { createPrivateStore, importBaseline, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint } from '../proof/assembly.mjs';
+import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint } from '../proof/assembly.mjs';
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
-import { verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
+import { isSafeInventoryPath, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
 
 export type DemoStatus =
@@ -94,9 +94,17 @@ export const DEMO_NODE_IMAGES: Readonly<Record<string, string>> = Object.freeze(
 /** Compare observed Docker metadata; this helper does not itself inspect a host. */
 export function demoRuntimeViolation(platform: string, daemon: string, image: string): string | null {
   const normalizedDaemon = daemon.trim().replace(/\/aarch64$/, '/arm64').replace(/\/x86_64$/, '/amd64');
-  if (!Object.hasOwn(DEMO_NODE_IMAGES, platform)) return 'unsupported runner platform';
-  if (normalizedDaemon !== platform) return `Docker daemon platform ${normalizedDaemon} does not match ${platform}`;
-  if (image.trim() !== platform) return `Docker image platform ${image.trim()} does not match ${platform}`;
+  if (!Object.hasOwn(DEMO_NODE_IMAGES, platform)) {
+    return `unsupported platform ${platform}; the operator needs to use ${Object.keys(DEMO_NODE_IMAGES).join(' or ')}`;
+  }
+  if (normalizedDaemon !== platform) {
+    return `the server's Docker daemon runs ${normalizedDaemon || 'an unknown platform'} and the check asks for `
+      + `${platform}; the operator needs to write the check for the server's platform`;
+  }
+  if (image.trim() !== platform) {
+    return `the check image is built for ${image.trim()} and the check asks for ${platform}; `
+      + 'the operator needs to build the image for that platform';
+  }
   return null;
 }
 
@@ -203,70 +211,98 @@ export function demoCheckProfileDigest(profile: Record<string, unknown>): string
 }
 
 /**
- * The CLOSED demo profile's fixed shape.
- *
- * Recomputing the digest of an attacker-supplied profile only proves the pair is
- * self-consistent, so the demo's fixed command, image, platform and isolation
- * bounds are additionally required. C1's immutable bootstrap remains the
- * approval authority; this is a refusal gate, not an approval.
+ * The smallest and largest value of every limit a check may ask for. The same numbers are in
+ * specs/check-profile.schema.json (`containerLimits`), and a test compares the two.
  */
-const DEMO_PROFILE_REQUIREMENTS = Object.freeze({
-  commandCount: 1,
-  checkId: 'check.email',
-  executable: '/usr/local/bin/node',
-  argv: ['/checks/trusted-check/harness/run-check.mjs', '--candidate', '/candidate'],
-  cwd: '.',
-  acceptanceIds: ['ac.email'],
-  limits: Object.freeze({
-    network: 'none', user: '1000:1000',
-    readOnlyRootfs: 'true', capDrop: 'ALL', noNewPrivileges: 'true',
-    candidateMount: 'read-only', trustedMount: 'read-only',
-  }),
+export const CHECK_LIMIT_RANGES = Object.freeze({
+  timeoutMs: [1, 600_000],
+  maxOutputBytes: [1, 1 << 20],
+  memoryBytes: [6 * 2 ** 20, 4 * 2 ** 30],
+  cpus: [1, 4],
+  pids: [1, 1024],
+  tmpfsBytes: [4096, 2 * 2 ** 30],
+} as const);
+
+/** What isolates the container. A check states these and cannot change them. */
+const ISOLATION = Object.freeze({
+  network: 'none', user: '1000:1000',
+  readOnlyRootfs: 'true', capDrop: 'ALL', noNewPrivileges: 'true',
+  candidateMount: 'read-only', trustedMount: 'read-only',
 });
 
-/** @returns a refusal reason, or null when the closed demo shape holds. */
-function demoProfileViolation(profile: Record<string, unknown>): string | null {
-  const commands = profile.commands as Record<string, unknown>[] | undefined;
-  if (!Array.isArray(commands) || commands.length !== DEMO_PROFILE_REQUIREMENTS.commandCount) {
-    return `demo profile must declare exactly ${DEMO_PROFILE_REQUIREMENTS.commandCount} command`;
+const NAME = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
+const HARNESS = /^\/checks\/(?!.*\.\.)[A-Za-z0-9._/-]+\.mjs$/;
+
+const operator = (what: string): string => `the check ${what}; the operator needs to change the check file`
+  + ' and the approver needs to approve it again';
+
+/**
+ * Whether this runner can run a check safely. Exported so a server can refuse at startup what the
+ * runner would refuse at the first run; it looks at nothing but its arguments, so it cannot see
+ * the files on disk, the Docker daemon or the image.
+ *
+ * This is a refusal gate, not an approval: the approver approves the profile's digest.
+ *
+ * @returns null, or what to change and who can.
+ */
+export function checkProfileViolation(
+  profile: unknown, imageRef: string, inventory: readonly { path: string; sha256: string }[],
+): string | null {
+  const check = (profile ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(inventory) || inventory.length === 0) {
+    return 'the check has no list of trusted files; the operator needs to add one to the server settings';
   }
-  const command = commands[0] as Record<string, unknown>;
-  if (command.checkId !== DEMO_PROFILE_REQUIREMENTS.checkId) {
-    return `demo profile checkId must be ${DEMO_PROFILE_REQUIREMENTS.checkId}`;
+  const paths = new Set<string>();
+  for (const file of inventory) {
+    if (!isSafeInventoryPath(file?.path) || !SHA256_HEX.test(String(file.sha256)) || paths.has(file.path)) {
+      return `the check's list of trusted files has a bad or repeated entry (${JSON.stringify(file?.path ?? null)}); `
+        + 'the operator needs to rebuild the list';
+    }
+    paths.add(file.path);
   }
-  if (command.executable !== DEMO_PROFILE_REQUIREMENTS.executable) {
-    return `demo profile executable must be ${DEMO_PROFILE_REQUIREMENTS.executable}, saw ${String(command.executable)}`;
+
+  const commands = check.commands as Record<string, unknown>[] | undefined;
+  if (!Array.isArray(commands) || commands.length !== 1) return operator('must have exactly one command');
+  const command = (commands[0] ?? {}) as Record<string, unknown>;
+  if (typeof command.checkId !== 'string' || !NAME.test(command.checkId)) return operator('needs a valid checkId');
+  if (command.executable !== '/usr/local/bin/node') return operator('must run /usr/local/bin/node');
+  const argv = command.argv as unknown[] | undefined;
+  if (!Array.isArray(argv) || argv.length !== 3 || argv[1] !== '--candidate' || argv[2] !== '/candidate'
+      || typeof argv[0] !== 'string' || !HARNESS.test(argv[0])) {
+    return operator('arguments must be a .mjs harness under /checks, then --candidate /candidate');
   }
-  const argv = command.argv as string[] | undefined;
-  if (!Array.isArray(argv) || argv.length !== DEMO_PROFILE_REQUIREMENTS.argv.length
-      || argv.some((a, i) => a !== DEMO_PROFILE_REQUIREMENTS.argv[i])) {
-    return `demo profile argv must be the fixed trusted harness invocation, saw ${JSON.stringify(argv)}`;
+  if (!paths.has(argv[0].slice('/checks/'.length))) return operator(`harness ${argv[0]} is not one of the trusted files`);
+  if (command.cwd !== '.') return operator('cwd must be "."');
+  const acceptance = command.acceptanceIds as unknown[] | undefined;
+  if (!Array.isArray(acceptance) || acceptance.length === 0
+      || acceptance.some((id) => typeof id !== 'string' || !NAME.test(id))
+      || new Set(acceptance).size !== acceptance.length) {
+    return operator('needs at least one valid acceptance id and no id twice');
   }
-  if (command.cwd !== DEMO_PROFILE_REQUIREMENTS.cwd) return 'demo profile cwd must be "."';
-  const acceptance = command.acceptanceIds as string[] | undefined;
-  if (!Array.isArray(acceptance) || acceptance.length !== 1
-      || acceptance[0] !== DEMO_PROFILE_REQUIREMENTS.acceptanceIds[0]) {
-    return `demo profile must map ${DEMO_PROFILE_REQUIREMENTS.checkId} to ac.email`;
+
+  const limits = (check.limits ?? {}) as Record<string, unknown>;
+  if (!Object.hasOwn(DEMO_NODE_IMAGES, String(limits.platform))) {
+    return operator(`platform must be ${Object.keys(DEMO_NODE_IMAGES).join(' or ')}`);
   }
-  const limits = (profile.limits ?? {}) as Record<string, unknown>;
-  const expectedImage = DEMO_NODE_IMAGES[String(limits.platform)];
-  if (!expectedImage || profile.runnerImageDigest !== expectedImage) {
-    return 'demo profile must pin a supported platform and its exact Node image digest';
+  for (const [key, expected] of Object.entries(ISOLATION)) {
+    if (limits[key] !== expected) return operator(`must set ${key} to ${expected}`);
   }
-  for (const [key, expected] of Object.entries(DEMO_PROFILE_REQUIREMENTS.limits)) {
-    if (String(limits[key]) !== expected) {
-      return `demo profile ${key} must be ${expected}, saw ${String(limits[key])}`;
+  for (const [key, [min, max]] of Object.entries(CHECK_LIMIT_RANGES)) {
+    const value = limits[key];
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+      return operator(`limit ${key} must be a whole number from ${min} to ${max}`);
     }
   }
-  for (const [key, max] of [['timeoutMs', 10_000], ['maxOutputBytes', 65_536],
-    ['memoryBytes', 268_435_456], ['cpus', 1], ['pids', 64], ['tmpfsBytes', 16_777_216]] as const) {
-    const value = Number(limits[key]);
-    if (!Number.isSafeInteger(value) || value < 1 || value > max) {
-      return `demo profile ${key} must be a positive integer no greater than ${max}, saw ${String(limits[key])}`;
-    }
+
+  const image = String(check.runnerImageDigest);
+  if (!/^sha256:[a-f0-9]{64}$/.test(image)) return operator('must pin its image by sha256 digest');
+  // A leading dash would reach `docker create` as an option.
+  if (!/^[^-@\s][^@\s]*@sha256:[a-f0-9]{64}$/.test(imageRef) || !imageRef.endsWith(`@${image}`)) {
+    return `the server's check image (imageRef) is not the image the check pins (${image}); `
+      + 'the operator needs to make the two agree';
   }
-  if (Number(limits.memoryBytes) < 6 * 1024 * 1024 || Number(limits.tmpfsBytes) < 4096) {
-    return 'demo profile requires at least 6 MiB memory and 4096 bytes scratch';
+  if (demoFixtureDigest(inventory) !== check.fixtureDigest) {
+    return operator('fixtureDigest does not match the trusted files');
   }
   return null;
 }
@@ -280,6 +316,9 @@ export function demoFixtureDigest(files: readonly { path: string; sha256: string
     files: ordered.map((f) => ({ path: f.path, sha256: f.sha256 })),
   }), 'utf8'));
 }
+
+/** The largest project a check accepts. */
+const TREE_LIMITS = Object.freeze({ maxFiles: 50_000, maxFileBytes: 25 << 20, maxTotalBytes: 1 << 30 });
 
 /** Verify every declared blob's digest AND length before it is ever admitted. */
 /** Blobs read and verified between yields. */
@@ -339,6 +378,9 @@ function dockerCreateArgv(options: {
   const command = (options.profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
   return [
     'docker', 'create', '--pull', 'never',
+    // Nothing the image declares runs beside the harness, and output is not also written to the
+    // daemon's log, which a check that floods for minutes would fill.
+    '--no-healthcheck', '--log-driver', 'none',
     '--name', options.name,
     '--platform', options.platform,
     '--network', String(limits.network ?? 'none'),
@@ -430,10 +472,15 @@ const cancelledBeforeStart = (): ContainerOutcome => ({
  */
 async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<ContainerOutcome> {
   const daemon = await docker(['info', '--format', '{{.OSType}}/{{.Architecture}}']);
-  const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', plan.imageRef]);
+  const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config.Volumes}}',
+    plan.imageRef]);
+  const [imagePlatform = '', volumes = ''] = image.stdout.toString('utf8').trim().split(/ (.*)/s);
   const runtimeViolation = daemon.status !== 0 || image.status !== 0
-    ? 'Docker daemon or pinned image metadata unavailable'
-    : demoRuntimeViolation(plan.platform, daemon.stdout.toString('utf8'), image.stdout.toString('utf8'));
+    ? 'Docker or the check image is not available on the server; the operator needs to start Docker and load the image'
+    : demoRuntimeViolation(plan.platform, daemon.stdout.toString('utf8'), imagePlatform)
+      // A declared volume is a writable disk inside an otherwise read-only container.
+      ?? (volumes === 'null' || volumes === '{}' ? null
+        : 'the check image declares a volume, which would be writable; the operator needs to build it without VOLUME');
   if (runtimeViolation) return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: runtimeViolation };
   // Cancellation is observed from the very first instant, not only once the
   // container exists. An abort can land while the candidate is still being
@@ -566,42 +613,32 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   const refuse = (status: DemoStatus, setupReason: string): DemoRunResult =>
     ({ candidateDigest, attemptId, status, checks: [], logs: '', setupReason });
 
-  for (const [label, value] of [['privateRoot', privateRoot], ['trustedRoot', trustedRoot],
-    ['baselineRepository', baselineRepository]] as const) {
+  for (const [label, value] of [['work folder (privateRoot)', privateRoot], ['trusted files folder (trustedRoot)', trustedRoot],
+    ['starting repository (baselineRepository)', baselineRepository]] as const) {
     if (typeof value !== 'string' || !isAbsolute(value)) {
-      return refuse('setup_required', `${label} must be an absolute path`);
+      return refuse('setup_required', `the server's ${label} must be an absolute path; the operator needs to change it`);
     }
   }
   if (isAborted(signal)) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
   if (typeof job.baseCommit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(job.baseCommit)) {
-    return refuse('setup_required', 'job baseCommit must be a full lowercase Git object id');
+    return refuse('setup_required',
+      "the room's starting commit is not a full Git commit id; the operator needs to set it again");
   }
 
-  // The profile must be the one the job pins, and its fixture digest must match
-  // the trusted inventory actually presented.
+  // The profile must be the one the job pins, for the image the job pins.
   if (String(profile.runnerImageDigest) !== String(job.runnerImageDigest)) {
-    return refuse('setup_required', 'profile runnerImageDigest does not match the job');
-  }
-  if (imageRef.split('@').length !== 2 || imageRef.split('@')[1] !== String(job.runnerImageDigest)) {
-    return refuse('setup_required', `imageRef ${imageRef} does not carry the job's pinned image digest`);
+    return refuse('setup_required', "the server's check names another image than the room's approved check; "
+      + 'the operator needs to configure the approved one, or the approver needs to approve the new one');
   }
 
   // The SUPPLIED profile must be the one the job pins. Recomputing a digest over
   // whatever profile arrived only proves the pair is self-consistent, so the
   // job's own pinned digest is what the recomputation must equal.
-  const suppliedDigest = demoCheckProfileDigest(profile);
-  if (!SHA256_HEX.test(String(job.checkProfileDigest))) {
-    return refuse('setup_required', 'job checkProfileDigest is not a lowercase hex sha256');
+  if (!SHA256_HEX.test(String(job.checkProfileDigest))
+      || demoCheckProfileDigest(profile) !== String(job.checkProfileDigest)) {
+    return refuse('setup_required', "the server's check is not the one approved for this room; "
+      + 'the operator needs to configure the approved one, or the approver needs to approve the new one');
   }
-  if (suppliedDigest !== String(job.checkProfileDigest)) {
-    return refuse('setup_required',
-      `checkProfileDigest mismatch: job pins ${String(job.checkProfileDigest)}, supplied profile hashes to ${suppliedDigest}`);
-  }
-  // And it must still be the CLOSED demo profile: a substituted command,
-  // weakened isolation or a different image is refused even when the pair is
-  // internally consistent. C1's immutable bootstrap remains the approval.
-  const profileViolation = demoProfileViolation(profile);
-  if (profileViolation !== null) return refuse('setup_required', profileViolation);
 
   // The trusted inventory is an EXPLICIT caller input, from the coordinator's
   // recorded preparation. It is never guessed from a sidecar file next to the
@@ -609,19 +646,16 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   const trustedFiles = (options.trustedInventory
     ?? (profile.trustedInventory as { path: string; sha256: string }[] | undefined)
     ?? []) as { path: string; sha256: string }[];
-  if (trustedFiles.length === 0) {
-    return refuse('setup_required', 'no trusted inventory supplied; provenance must be an explicit input');
-  }
+  // And it must still be a shape that can be run safely, however consistent the pair is.
+  const violation = checkProfileViolation(profile, imageRef, trustedFiles);
+  if (violation !== null) return refuse('setup_required', violation);
 
   const verification = await verifyTrustedInventoryInterruptible(trustedRoot, trustedFiles, { signal });
   if (!verification.verified) {
     return refuse('setup_required',
-      `trusted inventory did not verify: ${verification.observations.map((o) => `${o.path} (${o.problem})`).join(', ')}`);
-  }
-  const computedFixture = demoFixtureDigest(trustedFiles);
-  if (computedFixture !== String(profile.fixtureDigest)) {
-    return refuse('setup_required',
-      `fixtureDigest mismatch: profile pins ${String(profile.fixtureDigest)}, trusted tree yields ${computedFixture}`);
+      'the trusted check files on the server are not the approved ones: '
+      + `${verification.observations.slice(0, 5).map((o) => `${o.path} (${o.problem})`).join(', ')}; `
+      + 'the operator needs to restore them');
   }
 
   // ---- private assembly, from the job's pinned baseline -----------------
@@ -632,10 +666,12 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   mkdirSync(privateRoot, { recursive: true });
   const store = createPrivateStore(join(privateRoot, 'private.git'));
   try {
-    importBaseline(store, baselineRepository, job.baseCommit, job.baseCommit,
-      { projectId: String(job.projectId), epochId: String(job.epochId) });
-  } catch (error) {
-    return refuse('setup_required', `baseline import refused: ${(error as Error).message}`);
+    await importBaselineInterruptible(store, baselineRepository, job.baseCommit, job.baseCommit,
+      { projectId: String(job.projectId), epochId: String(job.epochId) }, signal);
+  } catch {
+    if (isAborted(signal)) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
+    return refuse('setup_required', "the room's starting commit could not be read from the server's starting "
+      + 'repository; the operator needs to check that it holds that commit');
   }
 
   // EXACT BIJECTION between the job's selected participant tuples and the
@@ -644,12 +680,12 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   // session or sequence contradicts the selection. Invalid input is refused; it
   // is never repaired by inventing or dropping a participant.
   const jobParticipants = (job.participants as Record<string, unknown>[] ?? []);
-  if (jobParticipants.length === 0) return refuse('setup_required', 'the job selects no participants');
+  if (jobParticipants.length === 0) return refuse('setup_required', 'no participant is selected; someone needs to join and save');
   const outstanding = new Map<string, number>();
   for (const p of jobParticipants) {
     const key = tupleKey(p.sessionId, p.manifestHash, p.sequence);
     if (outstanding.has(key)) {
-      return refuse('setup_required', `the job selects ${String(p.sessionId)} more than once`);
+      return refuse('setup_required', `${String(p.sessionId)} is selected more than once; the operator needs to look at the room`);
     }
     outstanding.set(key, 1);
   }
@@ -665,15 +701,16 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     ] as const) {
       if (String(manifest[field]) !== String(jobValue)) {
         return refuse('setup_required',
-          `submitted manifest ${field} ${String(manifest[field])} contradicts the job's ${String(jobValue)}`);
+          `a saved change has ${field} ${String(manifest[field])} and the room is at ${String(jobValue)}; `
+          + 'its participant needs to save again');
       }
     }
 
     const key = tupleKey(manifest.sessionId, manifest.manifestHash, manifest.sequence);
     if (!outstanding.has(key)) {
       return refuse('setup_required',
-        `submitted snapshot (session ${String(manifest.sessionId)}, manifest ${String(manifest.manifestHash)}, `
-        + `sequence ${String(manifest.sequence)}) is not one the job selected`);
+        `the saved change ${String(manifest.sequence)} of session ${String(manifest.sessionId)} is not one selected `
+        + 'for this check; its participant needs to save again');
     }
     outstanding.delete(key); // consumed: a second identical submission is extra
 
@@ -682,7 +719,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       blobs = await loadBlobsInterruptible(manifest, snapshot.blobsDir, signal);
     } catch (error) {
       if (error instanceof PreparationCancelledError) throw error;
-      return refuse('setup_required', (error as Error).message);
+      return refuse('setup_required', `the saved files of session ${String(manifest.sessionId)} are incomplete `
+        + `(${(error as Error).message}); its participant needs to save again`);
     }
     try {
       // Yields INSIDE the participant, so a large snapshot no longer admits
@@ -693,15 +731,16 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       ));
     } catch (error) {
       if (error instanceof PreparationCancelledError) throw error;
-      return refuse('setup_required', `snapshot admission refused: ${(error as Error).message}`);
+      return refuse('setup_required', `the saved change of session ${String(manifest.sessionId)} was not accepted `
+        + `(${(error as Error).message}); its participant needs to fix it and save again`);
     }
     await stageBoundary(signal, 'admission');
   }
   if (outstanding.size > 0) {
     const missing = [...outstanding.keys()].map((k) => k.split('\u0000')[0]).join(', ');
-    return refuse('setup_required', `the job selects participants with no submitted snapshot: ${missing}`);
+    return refuse('setup_required', `nothing was received from ${missing}; the participant needs to save again`);
   }
-  if (commits.length === 0) return refuse('setup_required', 'no snapshots supplied');
+  if (commits.length === 0) return refuse('setup_required', 'nothing was saved yet; a participant needs to save');
 
   await stageBoundary(signal, 'assembly');
   const assembled = assemble(store, commits);
@@ -719,7 +758,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   try {
     materialized = await materializeTreeInterruptible({
       store, tree: assembled.tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
-      limits: { maxFiles: 2000, maxFileBytes: 4 << 20, maxTotalBytes: 64 << 20 },
+      limits: TREE_LIMITS,
+      baseline: job.baseCommit,
       signal,
     });
   } catch (error) {
@@ -728,8 +768,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     if (error instanceof PreparationCancelledError) {
       return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
     }
-    const detail = error instanceof MaterializationError ? `${error.code}: ${error.message}` : String(error);
-    return refuse('setup_required', `materialization refused: ${detail}`);
+    return refuse('setup_required', error instanceof MaterializationError ? error.message
+      : "the project's files could not be read on the server; the operator needs to look at the server");
   }
 
   if (isAborted(signal)) {
@@ -758,8 +798,12 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     if (outcome.termination === 'cancelled') {
       return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs, assembledTree: assembled.tree };
     }
+    // Docker's own words can hold server paths; they are in the logs. The expiry command finds these
+    // reasons by their first words.
+    const why = outcome.termination === 'setup_required' ? outcome.stderr
+      : "Docker refused it; the operator needs to check the check's limits and image against this server";
     return { candidateDigest, attemptId, status: 'setup_required', checks: [], logs,
-      assembledTree: assembled.tree, setupReason: `container could not be created: ${outcome.stderr.slice(0, 300)}` };
+      assembledTree: assembled.tree, setupReason: `container could not be created: ${why}` };
   }
   if (isAborted(signal) || outcome.termination === 'cancelled') {
     return { candidateDigest, attemptId, status: 'cancelled', assembledTree: assembled.tree, logs,

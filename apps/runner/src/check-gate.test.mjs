@@ -1,0 +1,256 @@
+// Which checks the runner accepts, and what it prepares for them. No container is started: the
+// runner's injected `containerRunner` stands where Docker would.
+import { after, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createParticipantRepo, commitOnBranch } from '../proof/fixtures.mjs';
+import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
+import {
+  CHECK_LIMIT_RANGES, DEMO_NODE_IMAGES, checkProfileViolation, demoCheckProfileDigest, demoFixtureDigest,
+  runDemoCandidate,
+} from './demo-runner.ts';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const SCHEMA = JSON.parse(readFileSync(path.join(REPO, 'specs/check-profile.schema.json'), 'utf8'));
+const SCRATCH = realpathSync(mkdtempSync(path.join(tmpdir(), 'check-gate-')));
+after(() => rmSync(SCRATCH, { recursive: true, force: true }));
+
+const IMAGE = `sha256:${'a'.repeat(64)}`;
+const REF = `registry.example/check@${IMAGE}`;
+const HARNESS = 'export default 0;\n';
+const TRUSTED = path.join(SCRATCH, 'trusted');
+mkdirSync(path.join(TRUSTED, 'my'), { recursive: true });
+writeFileSync(path.join(TRUSTED, 'my/harness.mjs'), HARNESS);
+const INVENTORY = [{ path: 'my/harness.mjs', sha256: sha256Hex(Buffer.from(HARNESS)) }];
+
+/** A customer's own check: its own ids, harness path and image. */
+const PROFILE = {
+  schemaVersion: '0.2.0', profileId: 'profile.shop', runnerImageDigest: IMAGE,
+  fixtureDigest: demoFixtureDigest(INVENTORY),
+  commands: [{
+    checkId: 'check.shop', executable: '/usr/local/bin/node',
+    argv: ['/checks/my/harness.mjs', '--candidate', '/candidate'], cwd: '.',
+    acceptanceIds: ['ac.cart', 'ac.total'],
+  }],
+  limits: {
+    platform: 'linux/arm64', timeoutMs: 600_000, maxOutputBytes: 1_048_576, memoryBytes: 4_294_967_296,
+    cpus: 4, pids: 1024, tmpfsBytes: 2_147_483_648, network: 'none', user: '1000:1000',
+    readOnlyRootfs: 'true', candidateMount: 'read-only', trustedMount: 'read-only', capDrop: 'ALL',
+    noNewPrivileges: 'true',
+  },
+};
+
+const changed = (change) => { const copy = structuredClone(PROFILE); change(copy, copy.commands[0]); return copy; };
+
+describe('the gate: a shape that can be run safely', () => {
+  test('a customer check at every ceiling is accepted, and so is each smallest value', () => {
+    assert.equal(checkProfileViolation(PROFILE, REF, INVENTORY), null);
+    const smallest = changed((p) => {
+      for (const [key, [min]] of Object.entries(CHECK_LIMIT_RANGES)) p.limits[key] = min;
+    });
+    assert.equal(checkProfileViolation(smallest, REF, INVENTORY), null);
+  });
+
+  const refusals = {
+    'no command': [(p) => { p.commands = []; }, /exactly one command/],
+    'two commands': [(p, c) => { p.commands = [c, c]; }, /exactly one command/],
+    'no checkId': [(p, c) => { c.checkId = ''; }, /checkId/],
+    'another executable': [(p, c) => { c.executable = '/bin/sh'; }, /usr\/local\/bin\/node/],
+    'a flag before the harness': [(p, c) => { c.argv = ['-e', '--candidate', '/candidate']; }, /harness under \/checks/],
+    'a harness in the candidate': [(p, c) => { c.argv[0] = '/candidate/my/harness.mjs'; }, /harness under \/checks/],
+    'a harness path with ..': [(p, c) => { c.argv[0] = '/checks/../my/harness.mjs'; }, /harness under \/checks/],
+    'another second argument': [(p, c) => { c.argv[1] = '--require'; }, /harness under \/checks/],
+    'another candidate path': [(p, c) => { c.argv[2] = '/tmp'; }, /harness under \/checks/],
+    'a fourth argument': [(p, c) => { c.argv.push('--x'); }, /harness under \/checks/],
+    'a harness outside the trusted files': [(p, c) => { c.argv[0] = '/checks/other.mjs'; }, /not one of the trusted files/],
+    'another cwd': [(p, c) => { c.cwd = '..'; }, /cwd/],
+    'no acceptance id': [(p, c) => { c.acceptanceIds = []; }, /acceptance id/],
+    'an acceptance id twice': [(p, c) => { c.acceptanceIds = ['ac.cart', 'ac.cart']; }, /acceptance id/],
+    'a bad acceptance id': [(p, c) => { c.acceptanceIds = ['no spaces']; }, /acceptance id/],
+    'another platform': [(p) => { p.limits.platform = 'linux/ppc64le'; }, /platform must be/],
+    'a network': [(p) => { p.limits.network = 'host'; }, /must set network to none/],
+    'root': [(p) => { p.limits.user = '0:0'; }, /must set user/],
+    'a writable root filesystem': [(p) => { p.limits.readOnlyRootfs = 'false'; }, /readOnlyRootfs/],
+    'kept capabilities': [(p) => { p.limits.capDrop = 'NONE'; }, /capDrop/],
+    'new privileges': [(p) => { delete p.limits.noNewPrivileges; }, /noNewPrivileges/],
+    'a writable candidate': [(p) => { p.limits.candidateMount = 'read-write'; }, /candidateMount/],
+    'a writable trusted folder': [(p) => { p.limits.trustedMount = 'read-write'; }, /trustedMount/],
+    'an image tag': [(p) => { p.runnerImageDigest = 'node:24'; }, /sha256 digest/],
+    'another fixtureDigest': [(p) => { p.fixtureDigest = 'b'.repeat(64); }, /fixtureDigest/],
+    'a limit written as text': [(p) => { p.limits.cpus = '1'; }, /limit cpus/],
+  };
+  for (const [key, [min, max]] of Object.entries(CHECK_LIMIT_RANGES)) {
+    refusals[`${key} above the ceiling`] = [(p) => { p.limits[key] = max + 1; }, new RegExp(`limit ${key}`)];
+    refusals[`${key} below the floor`] = [(p) => { p.limits[key] = min - 1; }, new RegExp(`limit ${key}`)];
+  }
+  for (const [name, [change, reason]] of Object.entries(refusals)) {
+    test(`refused: ${name}`, () => {
+      assert.match(String(checkProfileViolation(changed(change), REF, INVENTORY)), reason);
+    });
+  }
+
+  test('refused: an image reference that is not the pinned image', () => {
+    for (const ref of [`registry.example/check@sha256:${'b'.repeat(64)}`, 'registry.example/check:latest',
+      `--privileged@${IMAGE}`, `${REF} extra`, `a@b@${IMAGE}`]) {
+      assert.match(String(checkProfileViolation(PROFILE, ref, INVENTORY)), /imageRef/, ref);
+    }
+  });
+
+  test('refused: a missing or malformed list of trusted files, and no profile at all', () => {
+    assert.match(String(checkProfileViolation(PROFILE, REF, [])), /no list of trusted files/);
+    for (const bad of [[...INVENTORY, ...INVENTORY], [{ path: '../x', sha256: INVENTORY[0].sha256 }],
+      [{ path: 'my/harness.mjs', sha256: 'abc' }]]) {
+      assert.match(String(checkProfileViolation(PROFILE, REF, bad)), /bad or repeated entry/);
+    }
+    assert.match(String(checkProfileViolation(null, REF, INVENTORY)), /exactly one command/);
+  });
+
+  test('every reason says who can act and names nothing internal', () => {
+    for (const [name, [change]] of Object.entries(refusals)) {
+      const reason = checkProfileViolation(changed(change), REF, INVENTORY);
+      assert.match(reason, /operator/, name);
+      assert.doesNotMatch(reason, /demo|manifest|job\b|materializ|blob/i, name);
+    }
+  });
+
+  test('the published schema allows exactly the ceilings the runner allows', () => {
+    const limits = SCHEMA.$defs.containerLimits.properties;
+    assert.deepEqual(
+      Object.fromEntries(Object.keys(CHECK_LIMIT_RANGES).map((k) => [k, [limits[k].minimum, limits[k].maximum]])),
+      structuredClone({ ...CHECK_LIMIT_RANGES }));
+    const numeric = Object.keys(limits).filter((k) => limits[k].type === 'integer');
+    assert.deepEqual(numeric.toSorted(), Object.keys(CHECK_LIMIT_RANGES).toSorted());
+    assert.deepEqual(limits.platform.enum.toSorted(), Object.keys(DEMO_NODE_IMAGES).toSorted());
+  });
+});
+
+let counter = 0;
+
+/** Run one saved change over `baseline` with the customer profile, stopping where Docker would start. */
+async function prepare(baseline, changes = { 'src/a.ts': 'export const a = 2;\n' }, over = {}) {
+  const dir = path.join(SCRATCH, `run-${counter += 1}`);
+  const blobsDir = path.join(dir, 'blobs');
+  mkdirSync(blobsDir, { recursive: true });
+  const source = over.source ?? createParticipantRepo(path.join(dir, 'baseline'), baseline);
+  const files = Object.entries(changes).map(([rel, content]) => {
+    const bytes = Buffer.from(content);
+    writeFileSync(path.join(blobsDir, sha256Hex(bytes)), bytes);
+    return { path: rel, operation: 'upsert', sha256: sha256Hex(bytes), size: bytes.byteLength, mode: '100644' };
+  });
+  const ids = { projectId: 'proj.shop', epochId: 'epoch.1' };
+  const manifest = {
+    protocolVersion: '0.2.0', ...ids, sessionId: 'session.a', baseCommit: source.baseCommit,
+    sequence: 1, specRevision: 1, intentRevision: 1, manifestHash: '', files,
+  };
+  manifest.manifestHash = manifestHash(manifest);
+  let plan = null;
+  const result = await runDemoCandidate({
+    job: {
+      policyVersion: '0.2.0', ...ids, baseCommit: source.baseCommit, specRevision: 1,
+      checkProfileDigest: demoCheckProfileDigest(PROFILE), runnerImageDigest: IMAGE, imageIdentityKind: 'registry-manifest',
+      participants: [{ sessionId: 'session.a', manifestHash: manifest.manifestHash, sequence: 1 }],
+    },
+    attemptId: `gate-${counter}`, snapshots: [{ manifest, blobsDir }],
+    baselineRepository: source.repoPath, privateRoot: path.join(dir, 'private'),
+    trustedRoot: TRUSTED, trustedInventory: INVENTORY, profile: PROFILE, imageRef: REF,
+    containerRunner: (planned) => {
+      plan = planned;
+      return { started: true, exitCode: 0, stdout: '', stderr: '', termination: null, truncated: false,
+        containerId: 'fake', cleanupFailed: false };
+    },
+    ...over.options,
+  });
+  return { result, plan, source, candidate: path.join(dir, 'private', `candidate-gate-${counter}`),
+    store: path.join(dir, 'private', 'private.git') };
+}
+
+const BASE = { 'src/a.ts': 'export const a = 1;\n' };
+
+describe('what an accepted check gets', () => {
+  test('its own ids and limits reach the container, with isolation fixed', async () => {
+    const { result, plan } = await prepare(BASE);
+    assert.equal(result.status, 'passed', result.setupReason);
+    assert.equal(result.checks[0].checkId, 'check.shop');
+    assert.equal(plan.timeoutMs, 600_000);
+    assert.equal(plan.maxOutputBytes, 1_048_576);
+    const argv = plan.createArgv.join(' ');
+    for (const flag of ['--pull never', '--no-healthcheck', '--log-driver none', '--network none',
+      '--user 1000:1000', '--read-only', '--cap-drop ALL', '--security-opt no-new-privileges',
+      '--memory 4294967296', '--cpus 4', '--pids-limit 1024', 'size=2147483648']) {
+      assert.ok(argv.includes(flag), flag);
+    }
+  });
+
+  test('a project larger than the old limits is prepared: 2,001 files and one of 5 MiB', async () => {
+    const many = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [`gen/f${i}.txt`, `${i}\n`]));
+    const { result } = await prepare({ ...BASE, ...many, 'assets/big.bin': 'x'.repeat(5 << 20) });
+    assert.equal(result.status, 'passed', result.setupReason);
+  });
+
+  test('a file over 25 MiB is refused with what to do', async () => {
+    const { result, plan } = await prepare({ ...BASE, 'big.bin': 'x'.repeat((25 << 20) + 1) });
+    assert.equal(result.status, 'setup_required');
+    assert.match(result.setupReason, /big\.bin is .* per file.*remove or shrink/);
+    assert.equal(plan, null);
+  });
+
+  test('a link in the starting commit is in the candidate', async () => {
+    const dir = path.join(SCRATCH, 'linked');
+    const source = createParticipantRepo(dir, BASE);
+    symlinkSync('a.ts', path.join(dir, 'src/link.ts'));
+    source.baseCommit = commitOnBranch(dir, 'main', {}, 'link');
+    const { result, candidate } = await prepare(null, undefined, { source });
+    assert.equal(result.status, 'passed', result.setupReason);
+    assert.equal(readlinkSync(path.join(candidate, 'src/link.ts')), 'a.ts');
+  });
+
+  test('only the starting commit itself is fetched, none of its history', async () => {
+    const dir = path.join(SCRATCH, 'history');
+    const source = createParticipantRepo(dir, BASE);
+    source.baseCommit = commitOnBranch(dir, 'main', { 'src/b.ts': 'b\n' }, 'second');
+    const { result, store } = await prepare(null, undefined, { source });
+    assert.equal(result.status, 'passed', result.setupReason);
+    const held = execFileSync('git', ['--git-dir', store, 'rev-list', '--count', 'refs/private/baseline']);
+    assert.equal(held.toString().trim(), '1');
+  });
+
+  test('a starting commit the repository does not hold is refused without server paths', async () => {
+    const source = createParticipantRepo(path.join(SCRATCH, 'other'), BASE);
+    const { result } = await prepare(null, undefined, { source: { ...source, baseCommit: 'c'.repeat(40) } });
+    assert.equal(result.status, 'setup_required');
+    assert.match(result.setupReason, /starting commit could not be read.*operator/);
+    assert.ok(!result.setupReason.includes(SCRATCH));
+  });
+
+  test("Docker's own words stay in the logs, out of the reason", async () => {
+    const { result } = await prepare(BASE, undefined, { options: {
+      containerRunner: () => ({ started: false, exitCode: null, stdout: '', stderr: 'invalid mount /srv/private/x',
+        termination: 'create_failed', truncated: false, containerId: null, cleanupFailed: false }),
+    } });
+    assert.match(result.setupReason, /^container could not be created: .*operator/);
+    assert.ok(!result.setupReason.includes('/srv/private'));
+    assert.match(result.logs, /invalid mount/);
+  });
+
+  test('preparing a large project keeps the event loop running', async () => {
+    // Twenty thousand files take seconds; a timer must keep firing throughout.
+    const dir = path.join(SCRATCH, 'wide');
+    execFileSync('git', ['init', '-q', '--bare', dir]);
+    const stream = ['commit refs/heads/main\ncommitter a <a@b> 1700000000 +0000\ndata 0\n'];
+    for (let i = 0; i < 20_000; i += 1) stream.push(`M 100644 inline d${i % 100}/f${i}\ndata 6\n${String(i).padStart(5, '0')}\n\n`);
+    execFileSync('git', ['--git-dir', dir, 'fast-import', '--quiet'], { input: stream.join('') });
+    const baseCommit = execFileSync('git', ['--git-dir', dir, 'rev-parse', 'main']).toString().trim();
+    let last = Date.now();
+    let worst = 0;
+    const timer = setInterval(() => { worst = Math.max(worst, Date.now() - last); last = Date.now(); }, 5);
+    try {
+      const { result } = await prepare(null, undefined, { source: { repoPath: dir, baseCommit } });
+      assert.equal(result.status, 'passed', result.setupReason);
+    } finally { clearInterval(timer); }
+    assert.ok(worst < 2000, `the loop stalled for ${worst} ms`);
+  });
+});

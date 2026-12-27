@@ -177,7 +177,7 @@
     },
     "harnessCommand": {
       "type": "object",
-      "description": "The closed trusted-harness command: the pinned Node binary runs one trusted harness file under /checks against the read-only candidate mount. Nothing here is chosen by a participant.",
+      "description": "The trusted-harness command: the image's /usr/local/bin/node runs one trusted harness file under /checks against the read-only candidate mount. The operator writes it and the approver approves it by digest; nothing here is chosen by a participant.",
       "properties": {
         "checkId": {
           "type": "string",
@@ -210,6 +210,8 @@
         },
         "acceptanceIds": {
           "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
           "items": {
             "type": "string",
             "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
@@ -227,7 +229,7 @@
     },
     "containerLimits": {
       "type": "object",
-      "description": "Container limits for the trusted-harness variant, mirroring the runner's closed demo gate (apps/runner/src/demo-runner.ts).",
+      "description": "Container limits for the trusted-harness variant. The minimums and maximums are the runner's (CHECK_LIMIT_RANGES in apps/runner/src/demo-runner.ts; a test compares them). The maximums are ceilings: the operator picks the values.",
       "properties": {
         "platform": {
           "enum": [
@@ -238,30 +240,32 @@
         "timeoutMs": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 10000
+          "maximum": 600000
         },
         "maxOutputBytes": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 65536
+          "maximum": 1048576
         },
         "memoryBytes": {
           "type": "integer",
           "minimum": 6291456,
-          "maximum": 268435456
+          "maximum": 4294967296
         },
         "cpus": {
-          "const": 1
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
         },
         "pids": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 64
+          "maximum": 1024
         },
         "tmpfsBytes": {
           "type": "integer",
           "minimum": 4096,
-          "maximum": 16777216
+          "maximum": 2147483648
         },
         "network": {
           "const": "none"

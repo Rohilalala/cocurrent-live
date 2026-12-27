@@ -10,7 +10,7 @@
 //  - a conflicting assembly returns a conflict result and NO usable tree.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { git, gitText } from './git.mjs';
+import { git, gitAsync, gitText } from './git.mjs';
 import { manifestHash, sha256Hex } from './candidate.mjs';
 import { validateDefinition } from './schema.mjs';
 
@@ -186,8 +186,24 @@ export function readRunnerContext(store) {
  * would look equally acceptable later.
  */
 export function importBaseline(store, sourceRepoPath, ref, expectedCommit, binding = {}) {
-  git(store, ['fetch', '--no-tags', '--quiet', '--no-write-fetch-head',
-    '--', path.resolve(sourceRepoPath), `+${ref}:refs/private/baseline`]);
+  git(store, ['fetch', ...fetchBaseline(sourceRepoPath, ref)]);
+  return pinBaseline(store, expectedCommit, binding);
+}
+
+/**
+ * `importBaseline` for the runner: it does not hold the event loop (a 1 GiB baseline takes seconds
+ * to fetch), and it fetches depth 1, because assembly needs the baseline's own trees and nothing
+ * before it.
+ */
+export async function importBaselineInterruptible(store, sourceRepoPath, ref, expectedCommit, binding = {}, signal) {
+  await gitAsync(store, ['fetch', '--depth=1', ...fetchBaseline(sourceRepoPath, ref)], { timeoutMs: 300_000, signal });
+  return pinBaseline(store, expectedCommit, binding);
+}
+
+const fetchBaseline = (sourceRepoPath, ref) => ['--no-tags', '--quiet', '--no-write-fetch-head',
+  '--', path.resolve(sourceRepoPath), `+${ref}:refs/private/baseline`];
+
+function pinBaseline(store, expectedCommit, binding) {
   const commit = gitText(store, ['rev-parse', 'refs/private/baseline^{commit}']);
   if (expectedCommit && commit !== expectedCommit) {
     throw new AdmissionError('baseline_mismatch',
@@ -398,7 +414,8 @@ export function assemble(store, snapshotCommits) {
 const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export function treeEntries(store, treeish) {
-  const raw = git(store, ['ls-tree', '-r', '-z', '--full-tree', treeish]).stdout;
+  // About 100 bytes an entry: room for several times the 50,000 files a check accepts.
+  const raw = git(store, ['ls-tree', '-r', '-z', '--full-tree', treeish], { maxBytes: 64 << 20 }).stdout;
   const entries = [];
   let start = 0;
   while (start < raw.length) {

@@ -1,7 +1,7 @@
 // Bounded, hook-free Git subprocess boundary for the private assembly runner.
 // Every call is an argv array (never a shell string), runs against an explicit
 // --git-dir, uses a sanitized environment, and is limited in time and output.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { devNull } from 'node:os';
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -75,6 +75,29 @@ export function git(gitDir, args, opts = {}) {
     throw new GitError(`git ${args[0]} exited ${res.status}`, { argv, stderr });
   }
   return { status: res.status, stdout: res.stdout, stderr, argv };
+}
+
+/**
+ * `git` for a call long enough to matter to an embedding server: the event loop keeps running and
+ * an abort kills the child. No output is returned.
+ */
+export function gitAsync(gitDir, args, { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
+  const argv = ['--git-dir', gitDir, '-c', `core.hooksPath=${devNull}`, ...args];
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', argv, {
+      cwd: gitDir, env: safeEnv(), stdio: ['ignore', 'ignore', 'pipe'], timeout: timeoutMs,
+      killSignal: 'SIGKILL', signal, windowsHide: true,
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { if (stderr.length < 2000) stderr += chunk.toString('utf8'); });
+    let failure = null;
+    child.once('error', (error) => { failure = error; });
+    child.once('close', (status, killed) => {
+      if (status === 0 && failure === null) return resolve();
+      reject(new GitError(`git ${args[0]} ${killed ? `killed by ${killed} (timeout ${timeoutMs}ms)` : `exited ${status}`}`,
+        { argv, stderr }));
+    });
+  });
 }
 
 /** Convenience: run git and return trimmed stdout text. */
