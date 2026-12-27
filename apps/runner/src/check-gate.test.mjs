@@ -421,6 +421,22 @@ describe('the gate: a check.json that can be run', () => {
     }
   });
 
+  // The harness reads what is beside it; the runner lays out by what is at the top.
+  test('a check.json below the top beside the harness, or protected/ without a check.json, is refused', () => {
+    const at = (harness, names) => {
+      const inventory = [harness, ...names].map((name) => ({ path: name, sha256: digest('{}') }));
+      const profile = { ...PROFILE, fixtureDigest: demoFixtureDigest(inventory) };
+      profile.commands = [{ ...PROFILE.commands[0], argv: [`/checks/${harness}`, '--candidate', '/candidate'] }];
+      return String(checkProfileViolation(profile, REF, inventory, '{}'));
+    };
+    for (const names of [['h/check.json', 'h/protected/test/a.mjs'], ['h/Check.json'], ['check.json', 'h/check.json']]) {
+      assert.match(at('h/run-check.mjs', names), /beside a harness that is not at the top/, names.join());
+    }
+    assert.match(at('run-check.mjs', ['protected/test/a.mjs']), /protected\/ folder and no check\.json/);
+    // A harness of one's own, lower down and with no check.json, is as it was.
+    assert.equal(at('h/run-check.mjs', ['h/protected/a.mjs']), 'null');
+  });
+
   test('check.json and protected/ spelled otherwise are refused', () => {
     for (const name of ['Check.json', 'CHECK.JSON', 'Protected/a', 'PROTECTED/a', 'check.j\u017fon']) {
       assert.match(String(verdict({ candidate: ['src'], commands: [ok] }, { [name]: 'x' })), /other letters/, name);

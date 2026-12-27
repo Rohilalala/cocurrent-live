@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, posix } from 'node:path';
 import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint, AdmissionError } from '../proof/assembly.mjs';
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
@@ -313,7 +313,18 @@ function shapeViolation(
       || typeof argv[0] !== 'string' || !HARNESS.test(argv[0])) {
     return operator('arguments must be a .mjs harness under /checks, then --candidate /candidate');
   }
-  if (!paths.has(argv[0].slice('/checks/'.length))) return operator(`harness ${argv[0]} is not one of the trusted files`);
+  const harness = argv[0].slice('/checks/'.length);
+  if (!paths.has(harness)) return operator(`harness ${argv[0]} is not one of the trusted files`);
+  // The runner lays the project out by the check.json at the top; a harness reads the one beside itself.
+  const beside = `${posix.dirname(harness)}/check.json`;
+  if (posix.dirname(harness) !== '.' && [...paths].some((path) => path.toUpperCase().toLowerCase() === beside.toUpperCase().toLowerCase())) {
+    return operator('has a check.json beside a harness that is not at the top of the trusted folder; '
+      + 'the harness, check.json and protected/ belong at the top');
+  }
+  if (!paths.has(CHECK_FILE) && [...paths].some((path) => path.startsWith('protected/'))) {
+    return operator('has a protected/ folder and no check.json at the top of the trusted folder, so those files '
+      + 'would not be used');
+  }
   if (command.cwd !== '.') return operator('cwd must be "."');
   const acceptance = command.acceptanceIds as unknown[] | undefined;
   if (!Array.isArray(acceptance) || acceptance.length === 0
