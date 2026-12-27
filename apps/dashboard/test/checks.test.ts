@@ -55,6 +55,8 @@ const view = (over: Partial<CheckView> = {}): CheckView => ({
 const detail = (over: Partial<CheckView> = {}) =>
   html(createElement(CheckDetail, { view: view(over), onApprove: () => undefined }));
 
+const say = (reason: string) => problem(new ApiError("CONFLICT", "m", 409, [reason]));
+
 describe("the Checks page", () => {
   test("says where the check stands, in words, and who can move it on", () => {
     expect(detail({ state: "not_configured", check: null })).toContain(
@@ -113,7 +115,6 @@ describe("the Checks page", () => {
   });
 
   test("its refusals are not told as a proposal's", () => {
-    const say = (reason: string) => problem(new ApiError("CONFLICT", "m", 409, [reason]));
     for (const reason of [
       "CHECKS_NOT_CONFIGURED",
       "CHECK_NOT_APPROVED",
