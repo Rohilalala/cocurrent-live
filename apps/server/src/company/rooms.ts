@@ -115,7 +115,7 @@ async function roomChecksView(deps: PilotDeps, access: Access, room: RoomRow) {
       )
     ).rows[0];
     // A silent service leaves the subject out; the commit itself is the room's own.
-    const commit = await checks?.find(access.projectId, room.base_commit).catch(() => null);
+    const commit = await checks?.commit(access.projectId, room.base_commit).catch(() => null);
     const by = await people(deps.pool, row === undefined ? [] : [row.approved_by_user], true);
     pinned = {
       baseCommit: room.base_commit,

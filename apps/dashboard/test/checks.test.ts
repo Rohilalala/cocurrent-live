@@ -2,7 +2,13 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "../src/api.js";
-import { CheckDetail, Checks, StartingCommit, whyUnchecked } from "../src/pages/Checks.js";
+import {
+  CheckDetail,
+  Checks,
+  limitsInWords,
+  StartingCommit,
+  whyUnchecked,
+} from "../src/pages/Checks.js";
 import { Room } from "../src/pages/Room.js";
 import { matchRoute, pathOf } from "../src/router.js";
 import type { CheckState, CheckView, RoomChecksView } from "../src/types.js";
@@ -26,6 +32,7 @@ const ready = (data: unknown) =>
 const view = (over: Partial<CheckView> = {}): CheckView => ({
   state: "not_approved",
   approver: "Priya",
+  youApprove: false,
   canApprove: false,
   approval: null,
   check: {
@@ -71,6 +78,50 @@ describe("the Checks page", () => {
     const changed = detail({ state: "changed", approval: by });
     expect(changed).toContain("Changed since it was approved");
     expect(changed).toContain("The last approval was by");
+  });
+
+  test("tells the approver to read it and approve it, not who approves it elsewhere", () => {
+    const mine = detail({ youApprove: true, canApprove: true });
+    expect(mine).toContain("Read the check below, then approve it.");
+    expect(mine).not.toContain("approves it on the Checks page");
+    const by = { by: "Priya", at: "2026-12-01T00:00:00Z" };
+    expect(detail({ youApprove: true, state: "changed", approval: by })).toContain(
+      "Read the check below, then approve it again.",
+    );
+    const check = { ...view().check!, problems: ["x"] };
+    expect(detail({ youApprove: true, check })).toContain("until what is listed below");
+  });
+
+  test("says the limits in words, and leaves none out", () => {
+    const demo = {
+      platform: "linux/arm64",
+      timeoutMs: 10000,
+      maxOutputBytes: 65536,
+      memoryBytes: 268435456,
+      cpus: 1,
+      pids: 64,
+      tmpfsBytes: 16777216,
+      network: "none",
+      user: "1000:1000",
+      readOnlyRootfs: "true",
+      candidateMount: "read-only",
+      trustedMount: "read-only",
+      capDrop: "ALL",
+      noNewPrivileges: "true",
+    };
+    expect(limitsInWords(demo)).toBe(
+      "10 seconds; 256 MB memory; 1 processor; 64 processes; 16 MB scratch space; 64 KB of output; no network; everything else read-only, as an unprivileged user; Linux on ARM",
+    );
+    expect(limitsInWords({ ...demo, timeoutMs: 1500, memoryBytes: 10_000_000 })).toMatch(
+      /^1500 milliseconds; 10000000 bytes memory;/,
+    );
+    // A restriction the profile does not state is not claimed; what is written is shown.
+    const open = limitsInWords({ ...demo, readOnlyRootfs: "false", network: "host", more: 3 });
+    expect(open).not.toContain("everything else read-only");
+    expect(open).not.toContain("no network");
+    for (const part of ["readOnlyRootfs false", "network host", "more 3"]) {
+      expect(open).toContain(part);
+    }
   });
 
   test("only an approved check is green, and only someone who may approve gets the button", () => {

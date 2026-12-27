@@ -172,6 +172,10 @@ export function remoteChecks(
     harness: (project) => get(`${of(project)}/harness`),
     problems: (project) => get(`${of(project)}/problems`),
     commits: (project) => get(`${of(project)}/commits`),
+    commit: async (project, commit) =>
+      (await get<{ found: Awaited<ReturnType<RoomChecks["commit"]>> }>(
+        `${of(project)}/commit/${encodeURIComponent(commit)}`,
+      )).found,
     find: async (project, commit) =>
       (await get<{ found: Awaited<ReturnType<RoomChecks["find"]>> }>(
         `${of(project)}/commits/${encodeURIComponent(commit)}`,

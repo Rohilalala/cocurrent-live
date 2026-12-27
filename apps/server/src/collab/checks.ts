@@ -107,7 +107,9 @@ export interface RoomChecks {
   harness(pilotProjectId: string): Promise<HarnessFile[]>;
   /** The newest commits of the project's baseline branch, newest first; [] when unreadable. */
   commits(pilotProjectId: string): Promise<BranchCommit[]>;
-  /** A commit of the repository by full hash, and whether it is on the baseline branch. */
+  /** A commit by full hash, from memory once seen: its hash, subject and time never change. */
+  commit(pilotProjectId: string, commit: string): Promise<BranchCommit | null>;
+  /** The same, and whether it is on the baseline branch now; asked when a room is pinned. */
   find(
     pilotProjectId: string,
     commit: string,
@@ -122,15 +124,23 @@ const BRANCH = /^refs\/heads\/(?!.*(\.\.|\/\/|\/\.|\.lock(\/|$)))[A-Za-z0-9._/-]
 export const COMMITS_LISTED = 20;
 const SHOWN_FILE_BYTES = 64 * 1024;
 const SHOWN_TOTAL_BYTES = 512 * 1024;
+export const COMMITS_REMEMBERED = 1_000;
 
 /**
  * Other people's text (commit subjects, harness files, titles) with every control and direction
  * character written out, so none of it acts on a page or a terminal. Newline and tab stay.
  */
 export const visible = (text: string): string =>
-  text.replace(/\r\n/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => {
-    return `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
-  });
+  text.replace(/\r\n/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu, writtenOut);
+
+/**
+ * The same for prose (commit subjects, requirement titles), which keeps the two joiners
+ * (U+200C, U+200D): Persian and Indic words and joined emoji are written with them.
+ */
+export const readable = (text: string): string =>
+  text.replace(/(?![\n\t\u200C\u200D])[\p{Cc}\p{Cf}\u2028\u2029]/gu, writtenOut);
+
+const writtenOut = (c: string) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
 
 /** Parse the checks file. Throws TypeError with a plain reason. */
 export function readChecksFile(path: string): CheckEntry[] {
@@ -251,7 +261,7 @@ async function log(repository: string, rev: string, count: number): Promise<Bran
       const [commit = "", seconds = "", subject = ""] = line.split("\0");
       return {
         commit,
-        subject: visible(subject.trimEnd()),
+        subject: readable(subject.trimEnd()),
         at: new Date(Number(seconds) * 1000).toISOString(),
       };
     });
@@ -353,6 +363,22 @@ export function createRoomChecks(
     }
   }
 
+  // Commits already read, oldest first out. A commit's hash, subject and time never change, and a
+  // room page asks for its own every few seconds. One that was not found is asked again.
+  const readCommits = new Map<string, BranchCommit>();
+  const commitIn = async (repository: string, commit: string): Promise<BranchCommit | null> => {
+    const key = `${repository}\0${commit}`;
+    const known = readCommits.get(key);
+    if (known !== undefined) return known;
+    if (!(await isCommit(repository, commit))) return null;
+    const [found] = await log(repository, commit, 1);
+    if (found === undefined) return null;
+    if (readCommits.size >= COMMITS_REMEMBERED) {
+      readCommits.delete(readCommits.keys().next().value as string);
+    }
+    readCommits.set(key, found);
+    return found;
+  };
   return {
     reachable: () => true,
     concurrency: () => options.concurrency ?? 1,
@@ -438,11 +464,18 @@ export function createRoomChecks(
       return log(entry.baselineRepository, entry.baselineRef, COMMITS_LISTED);
     },
 
+    async commit(pilotProjectId, commit) {
+      const entry = byProject.get(pilotProjectId)?.entry;
+      return entry === undefined ? null : commitIn(entry.baselineRepository, commit);
+    },
+
     async find(pilotProjectId, commit) {
       const entry = byProject.get(pilotProjectId)?.entry;
-      if (entry === undefined || !(await isCommit(entry.baselineRepository, commit))) return null;
-      const [found] = await log(entry.baselineRepository, commit, 1);
-      if (found === undefined) return null;
+      if (entry === undefined) return null;
+      // Asked of the repository each time: a commit seen before may have been pruned since.
+      if (!(await isCommit(entry.baselineRepository, commit))) return null;
+      const found = await commitIn(entry.baselineRepository, commit);
+      if (found === null) return null;
       const ancestry = await git(entry.baselineRepository, [
         "merge-base",
         "--is-ancestor",

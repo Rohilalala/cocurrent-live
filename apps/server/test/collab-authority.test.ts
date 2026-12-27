@@ -14,6 +14,10 @@ const files = (readdirSync(SRC, { recursive: true }) as string[])
   .filter((f) => f.endsWith(".ts"))
   .map((f) => ({ path: relative(SRC, join(SRC, f)), text: readFileSync(join(SRC, f), "utf8") }));
 
+/** The one route module each deciding function may be imported by. */
+const deciderModule = (name: string) =>
+  name === "approveConfiguredCheck" ? "company/checks.ts" : "company/review.ts";
+
 describe("designated-lead authority has no production writer or surface (HD-A, HD-D)", () => {
   it("only the company approver module inserts, updates or deletes a lead row", () => {
     // HD-A is closed by docs/company-dashboard D3: a company admin appoints the approver in the
@@ -39,9 +43,10 @@ describe("designated-lead authority has no production writer or surface (HD-A, H
       );
     expect(imports.filter((i) => !i.path.startsWith("company/"))).toEqual([]);
     const deciding = imports.filter((i) =>
-      ["approveSpecProposal", "rejectSpecProposal", "approveCheckProfile"].includes(i.name),
+      ["approveSpecProposal", "rejectSpecProposal", "approveConfiguredCheck"].includes(i.name),
     );
-    expect(deciding.filter((i) => i.path !== "company/review.ts")).toEqual([]);
+    // Each decision has one route module, and each asks for the approver's password.
+    expect(deciding.filter((i) => i.path !== deciderModule(i.name))).toEqual([]);
     const otherImports = files.filter(
       (f) =>
         !f.path.startsWith("collab/") &&

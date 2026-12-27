@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { approveCheckProfile, proposeCheckProfile } from "../src/collab/spec.js";
+import { approveConfiguredCheck } from "../src/collab/spec.js";
 import { createPool } from "../src/pool.js";
 import { companyFixture, type CompanyFixture, type Res } from "./support/company-fixture.js";
 import { DEMO_PROFILE, intentFor, saveSnapshot } from "./support/m4-fixture.js";
@@ -174,15 +174,10 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
     origin = `http://127.0.0.1:${String(address.port)}`;
     // The approved check profile the rooms are pinned to, through the real M2 approval.
     const lead = { kind: "user", userId: fx.ids.approver } as const;
-    const proposed = await proposeCheckProfile(pool, lead, {
-      pilotProjectId: fx.billing,
-      profile: DEMO_PROFILE,
-    });
     profileId = (
-      await approveCheckProfile(pool, lead, {
+      await approveConfiguredCheck(pool, lead, {
         pilotProjectId: fx.billing,
-        profileId: proposed.profileId,
-        expectedDigest: proposed.profileDigest,
+        profile: DEMO_PROFILE as unknown as CheckProfile,
       })
     ).profileId;
   }, 60_000);

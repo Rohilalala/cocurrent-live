@@ -287,6 +287,9 @@ export async function createChecksService(o: ChecksServiceOptions) {
   };
   app.get<Of>("/projects/:project/problems", (req) => problemsOf(req.params.project));
   app.get<Of>("/projects/:project/commits", (req) => current().commits(req.params.project));
+  app.get<Of>("/projects/:project/commit/:commit", async (req, reply) =>
+    reply.send({ found: await current().commit(req.params.project, req.params.commit) }),
+  );
   app.get<Of>("/projects/:project/commits/:commit", async (req, reply) =>
     reply.send({ found: await current().find(req.params.project, req.params.commit) }),
   );

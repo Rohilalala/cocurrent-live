@@ -30,6 +30,7 @@ const anyProject = (one) => ({
   configured: () => one.configured("any"),
   harness: () => one.harness("any"),
   commits: () => one.commits("any"),
+  commit: (_, commit) => one.commit("any", commit),
   find: (_, commit) => one.find("any", commit),
   run: (_, input) => one.run("any", input),
 });

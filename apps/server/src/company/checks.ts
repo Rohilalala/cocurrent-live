@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { visible, type ConfiguredCheck, type RoomChecks } from "../collab/checks.js";
+import { readable, visible, type ConfiguredCheck, type RoomChecks } from "../collab/checks.js";
 import { ChecksUnreachable } from "../collab/checks-client.js";
 import { approveConfiguredCheck, readApprovedSpec } from "../collab/spec.js";
 import { PilotError } from "../pilot/errors.js";
@@ -103,12 +103,12 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
         if (node?.kind !== "acceptance") return { id: visible(id), title: null, requirements: [] };
         return {
           id: visible(id),
-          title: visible(node.title),
+          title: readable(node.title),
           requirements:
             spec?.graph.edges
               .filter((e) => e.type === "accepted_by" && e.to === id)
               .flatMap((e) => nodes.get(e.from) ?? [])
-              .map((n) => visible(n.title)) ?? [],
+              .map((n) => readable(n.title)) ?? [],
         };
       };
       check = {
@@ -131,6 +131,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
     return ok(reply, {
       state: approval.state,
       approver: approver?.name ?? null,
+      youApprove: can(access, "approval.decide"),
       canApprove:
         can(access, "approval.decide") &&
         check !== null &&
@@ -200,7 +201,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
           },
         });
       }
-      return ok(reply, result);
+      return ok(reply, { profileDigest: result.profileDigest, replayed: result.replayed });
     },
   );
 }

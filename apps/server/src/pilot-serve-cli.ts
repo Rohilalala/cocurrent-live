@@ -64,7 +64,8 @@ export function resolveChecks(
   env: NodeJS.ProcessEnv = process.env,
 ): { socket: string } | { problem: string } | null {
   const socket = env.COCURRENT_CHECKS_SOCKET ?? "";
-  const opt = env.COCURRENT_COLLAB_VERIFICATION;
+  // Empty is unset, so that a Compose override can take the opt-out back.
+  const opt = env.COCURRENT_COLLAB_VERIFICATION || undefined;
   if (socket !== "" && opt !== undefined) {
     return {
       problem: "set COCURRENT_CHECKS_SOCKET or COCURRENT_COLLAB_VERIFICATION=off, not both",

@@ -1,3 +1,4 @@
+import { checkProfileDigest } from "@cocurrent/contracts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,9 +9,8 @@ import { createPool } from "../src/pool.js";
 import { migrate } from "../src/migrate.js";
 import { credentialDigest, hashPassword } from "../src/pilot/crypto.js";
 import {
-  approveCheckProfile,
+  approveConfiguredCheck,
   approveSpecProposal,
-  proposeCheckProfile,
   proposeSpec,
   readApprovedSpec,
   rejectSpecProposal,
@@ -601,17 +601,14 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
     test("cross-project proposal, profile and room references are refused or untouched", async () => {
       const inY = await propose(Y);
       await expect(approve(X, inY)).rejects.toMatchObject({ code: "NOT_FOUND" });
-      const profileY = await proposeCheckProfile(pool, user(ids.submitter), {
-        pilotProjectId: Y,
-        profile: EXAMPLE_PROFILE,
-      });
+      // An approval of a check in X is X's alone, and X's lead approves nothing in Y.
+      const check = EXAMPLE_PROFILE as never;
+      await approveConfiguredCheck(pool, user(ids.lead), { pilotProjectId: X, profile: check });
       await expect(
-        approveCheckProfile(pool, user(ids.lead), {
-          pilotProjectId: X,
-          profileId: profileY.profileId,
-          expectedDigest: profileY.profileDigest,
-        }),
-      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+        approveConfiguredCheck(pool, user(ids.lead), { pilotProjectId: Y, profile: check }),
+      ).rejects.toBeDefined();
+      const inOther = "SELECT 1 FROM collab_check_profiles WHERE pilot_project_id = $1";
+      expect((await pool.query(inOther, [Y])).rowCount).toBe(0);
 
       const roomX = await fixtureRoom(X);
       const roomY = await fixtureRoom(Y);
@@ -1116,38 +1113,31 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
 
   describe("check profiles", () => {
     test("only the designated lead approves a valid profile; its digest is recomputed and bound", async () => {
+      const input = { pilotProjectId: X, profile: EXAMPLE_PROFILE as never };
       await expect(
-        proposeCheckProfile(pool, user(ids.submitter), {
+        approveConfiguredCheck(pool, user(ids.lead), {
           pilotProjectId: X,
-          profile: { ...EXAMPLE_PROFILE, unexpected: true },
+          profile: { ...EXAMPLE_PROFILE, unexpected: true } as never,
         }),
       ).rejects.toMatchObject({ code: "INVALID_INPUT" });
-      const profile = await proposeCheckProfile(pool, user(ids.submitter), {
-        pilotProjectId: X,
-        profile: EXAMPLE_PROFILE,
-      });
-      const input = {
-        pilotProjectId: X,
-        profileId: profile.profileId,
-        expectedDigest: profile.profileDigest,
-      };
-      await expect(approveCheckProfile(pool, user(ids.pmNotLead), input)).rejects.toMatchObject({
+      await expect(approveConfiguredCheck(pool, user(ids.pmNotLead), input)).rejects.toMatchObject({
         code: "FORBIDDEN",
       });
-      await expect(approveCheckProfile(pool, leadDevice, input)).rejects.toMatchObject({
+      await expect(approveConfiguredCheck(pool, leadDevice, input)).rejects.toMatchObject({
         code: "FORBIDDEN",
       });
-      await expect(
-        approveCheckProfile(pool, user(ids.lead), { ...input, expectedDigest: "0".repeat(64) }),
-      ).rejects.toMatchObject({ code: "DIGEST_MISMATCH" });
-      const approved = await approveCheckProfile(pool, user(ids.lead), input);
-      expect(approved).toMatchObject({ profileDigest: profile.profileDigest, replayed: false });
-      expect(await approveCheckProfile(pool, user(ids.lead), input)).toMatchObject({
+      const approved = await approveConfiguredCheck(pool, user(ids.lead), input);
+      expect(approved).toMatchObject({
+        profileDigest: checkProfileDigest(EXAMPLE_PROFILE as never),
+        replayed: false,
+      });
+      expect(await approveConfiguredCheck(pool, user(ids.lead), input)).toEqual({
+        ...approved,
         replayed: true,
       });
       await expect(
         pool.query("UPDATE collab_check_profiles SET profile = '{}'::jsonb WHERE id = $1", [
-          profile.profileId,
+          approved.profileId,
         ]),
       ).rejects.toBeDefined();
     });

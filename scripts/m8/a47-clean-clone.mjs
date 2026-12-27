@@ -359,14 +359,9 @@ async function main() {
     expectedProposalDigest: proposal.proposalDigest,
     expectedRevision: 0,
   });
-  const proposedProfile = await spec.proposeCheckProfile(pool, asLead, {
+  const approvedProfile = await spec.approveConfiguredCheck(pool, asLead, {
     pilotProjectId: ids.project,
     profile,
-  });
-  const approvedProfile = await spec.approveCheckProfile(pool, asLead, {
-    pilotProjectId: ids.project,
-    profileId: proposedProfile.profileId,
-    expectedDigest: proposedProfile.profileDigest,
   });
   ids.profileId = approvedProfile.profileId;
   await pool.end(); // the M2 transactions are done; the raw client below carries the rest
