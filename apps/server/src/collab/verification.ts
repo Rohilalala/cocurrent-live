@@ -961,6 +961,12 @@ export class CollabVerification {
     return this.turns.of(roomId);
   }
 
+  /** Whether this room's check is failing to start: being retried, or given up for now. */
+  troubleOf(roomId: string): Trouble | undefined {
+    const state = this.schedulers.get(roomId)?.currentState().state;
+    return state === "retrying" || state === "degraded" ? state : undefined;
+  }
+
   /** For /metrics. */
   backlog(): { waiting: number; oldestSeconds: number } {
     return this.turns.backlog();
@@ -1470,6 +1476,19 @@ function cannotFinish(
   return null;
 }
 
+type Trouble = "retrying" | "degraded";
+
+const TROUBLE: Readonly<Record<Trouble, BoundaryProblem>> = {
+  retrying: {
+    code: "CHECK_NOT_STARTED",
+    detail: "The check could not be started. It is tried again by itself.",
+  },
+  degraded: {
+    code: "CHECK_GIVEN_UP",
+    detail: "The check could not be started after several tries. The next save tries again.",
+  },
+};
+
 export interface RoomVerificationView {
   readonly verification: RoomVerification;
   readonly candidate: Candidate | null;
@@ -1496,8 +1515,12 @@ export async function roomVerificationView(
   db: Queryable,
   room: RoomRow,
   checks: Pick<RoomChecks, "configured"> | undefined,
-  /** What this server's line holds for the room, and the session asking, if one is. */
-  { turn, sessionId }: { turn?: Turn | undefined; sessionId?: string } = {},
+  /** What this server's line and scheduler hold for the room, and the session asking, if one is. */
+  {
+    turn,
+    trouble,
+    sessionId,
+  }: { turn?: Turn | undefined; trouble?: Trouble | undefined; sessionId?: string } = {},
 ): Promise<RoomVerificationView> {
   const fresh = await selectRoom(db, room);
   const presence = new Map(
@@ -1627,6 +1650,10 @@ export async function roomVerificationView(
                     ? "complete_failed"
                     : "incomplete";
   if (candidate?.setupReason) reasons.push(setupProblem(candidate.setupReason));
+  // Only while a check is owed: a scheduler in trouble says nothing against a finished one.
+  if (trouble !== undefined && (state === "pending" || state === "stale")) {
+    reasons.push(TROUBLE[trouble]);
+  }
   for (const x of candidate?.currency === "current" ? candidate.excluded : fresh.excluded) {
     reasons.push({ code: "EXCLUDED", detail: `${x.sessionId}: ${x.reason}` });
   }
