@@ -1114,6 +1114,37 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     );
   });
 
+  test("a service silent at the first look and back at the next opens and pins nothing", async () => {
+    await approve();
+    const room = (await openRoom({}, await serve(undefined))).data;
+    // As the real client: what it says changes only between ticks, never between two reads of one.
+    let armed = false;
+    let back = true;
+    const silent = () => {
+      if (armed) {
+        armed = false;
+        back = false;
+        queueMicrotask(() => (back = true));
+      }
+      return !back;
+    };
+    const at = await serve({
+      ...checks,
+      reachable: () => !silent(),
+      configured: (id) => (silent() ? undefined : checks.configured(id)),
+    });
+    const rooms = async () =>
+      (await pool.query("SELECT 1 FROM collab_rooms WHERE pilot_project_id = $1", [project]))
+        .rowCount;
+    const before = await rooms();
+    armed = true;
+    const opened = await as("pm", "POST", `${P()}/rooms`, { title: "flicker" }, at);
+    expect(refused(opened)).toEqual([409, "CHECKS_UNREACHABLE"]);
+    expect(await rooms()).toBe(before);
+    armed = true;
+    expect(refused(await pin(room["id"], {}, at))).toEqual([409, "CHECKS_UNREACHABLE"]);
+  });
+
   test("a checks file that was not taken is a note: it blocks nothing", async () => {
     const at = await serve({ ...checks, note: () => "the checks file was not taken" });
     const shown = await view(at);

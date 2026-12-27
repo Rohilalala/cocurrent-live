@@ -1382,8 +1382,9 @@ export async function roomVerificationView(
   // only while that is still the check the room was pinned to.
   // With the checks service silent nothing is confirmed: that is its own reason, never "no check",
   // and a pass is not shown as current.
-  const unconfirmed = checks !== undefined && !checks.reachable();
+  // `configured` first, so that a service going silent between the two reads counts as silent.
   const configured = checks?.configured(room.pilot_project_id);
+  const unconfirmed = checks !== undefined && !checks.reachable();
   const ready =
     unconfirmed ||
     (configured !== undefined &&
