@@ -283,10 +283,17 @@ sees in the browser; the session sees the codes.
 | `setup_required` | Checks not set up | No starting commit, no approved check, or the server cannot run it. Nothing is verified. |
 | `awaiting_participants` | Waiting for work | Nobody has contributed saved work yet. |
 | `pending` | Checking | Combined checks are queued or running. |
-| `stale` | Out of date | Work changed after the last check; it has to run again. |
+| `stale` | Out of date | Work changed after the last check, or the last check finished after newer work was saved. The next check takes the newest work. |
 | `incomplete` | Incomplete | Required work was left out, or coverage is limited. Also shown when the combined work could not be assembled. |
 | `complete_passed` | Checks passed | The current combined work passed. The only green state. |
 | `complete_failed` | Checks failed | The current combined work failed. |
+
+A check that has started runs to its end; saving again does not cancel it. The room page and
+`cocurrent_status` say what the last finished check found and whose latest save it does not have
+("The last finished check passed, at 14:02, before the latest save of Maya."), and whether the
+newest work is waiting or being checked (`verification.check`, `verification.lastCompleted`). A
+result about earlier work is never a pass of the room now; only `complete_passed` is. Rooms and
+companies take turns for the server's runner.
 
 `verification.candidate.currency` is `current`, `stale` or `historical`; only a `current`
 candidate counts. When `coverageLimited` is `true`, a required contribution was excluded and the
@@ -378,9 +385,16 @@ note for you to review. It moves no claims.
   an empty scope with `cocurrent_change`, or let an open offer be decided. Your latest saved
   snapshot, if any, stays as your contribution; later uploads are refused. Local files are never
   touched.
-- **Finish**: `cocurrent_finish` with the room's current candidate id. It succeeds only against a
-  current, complete, passing candidate that includes your latest save, so it is **not possible in a
-  production room today**. Use leave.
+- **Finish**: `cocurrent_finish` with `verification.finishCandidateId` from `cocurrent_status`. It
+  is the latest finished check, when that check covered everyone required, passed, and holds your
+  newest save unchanged. Teammates who keep saving do not stop you; your work stays in the room's
+  checks. If you saved, changed your declaration or handed over your scope since, or the approved
+  context, starting commit or check changed, wait for the next check.
+  If a teammate's laptop is closed, their work is left out of the next check (after about 90
+  seconds), that check is incomplete, and nobody can finish on it. That lasts until they are back,
+  or a PM releases them from the room page: their last saved work then stays in the checks. A
+  release does not help if a save of theirs never reached the server; their work then stays left
+  out until they join the room again.
 - **Withdraw** paths from your own contribution: `cocurrent_contribution_withdraw`.
 - A PM can release a participant who has gone absent, with a reason, from the room page.
 - **Disconnect the workspace**: `node "$CLI" logout`. It deletes the stored credential and the

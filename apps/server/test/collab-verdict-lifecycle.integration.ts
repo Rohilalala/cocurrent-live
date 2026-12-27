@@ -279,12 +279,18 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     await runtime.recordResult(await resultFor(attempt, "passed"));
     expect((await view(room)).verification.state).toBe("complete_passed");
 
+    const turn = { state: "running", since: new Date() } as const;
     const silent = async (waiting: string | null = null, reachable = false) =>
-      roomVerificationView(pool, await freshRoom(pool, room.id), {
-        configured: () => (reachable ? ({ digest: fx.profileDigest } as never) : undefined),
-        reachable: () => reachable,
-        waiting: () => waiting,
-      });
+      roomVerificationView(
+        pool,
+        await freshRoom(pool, room.id),
+        {
+          configured: () => (reachable ? ({ digest: fx.profileDigest } as never) : undefined),
+          reachable: () => reachable,
+          waiting: () => waiting,
+        },
+        { turn },
+      );
     const unconfirmed = await silent();
     expect(unconfirmed.verification.state).toBe("pending");
     expect(unconfirmed.verification.reasons.map((r) => r.code)).toContain("CHECKS_UNREACHABLE");
@@ -292,9 +298,13 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
       /no check is configured/,
     );
     expect(unconfirmed.coverage).toEqual([]);
+    // Nothing is being checked while the service is silent, whatever place the room holds here.
+    expect(unconfirmed.verification.check).toBeNull();
+    expect((await silent(null, true)).verification.check?.state).toBe("running");
     // Confirmed again, the same stored result is the pass it was; a wait is said beside it.
     const back = await silent("the check is waiting for free space", true);
     expect(back.verification.state).toBe("complete_passed");
+    expect(back.verification.check?.state).toBe("waiting");
     expect(back.verification.reasons).toContainEqual({
       code: "CHECKS_WAITING",
       detail: "the check is waiting for free space",

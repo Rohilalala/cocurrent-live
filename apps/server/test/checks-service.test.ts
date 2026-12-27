@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { request } from "node:http";
+import { createServer as createHttpServer, request } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { checkProfileDigest, type CheckProfile, type RunnerJob } from "@cocurrent/contracts";
@@ -19,12 +19,12 @@ import { main } from "../src/checks-serve-cli.js";
 import {
   MAX_WAITING,
   createChecksService,
-  places,
   removeLeftovers,
   type ChecksServiceOptions,
   type RunnerModule,
 } from "../src/checks-service.js";
 import { remoteChecks } from "../src/collab/checks-client.js";
+import { Turns } from "../src/collab/turns.js";
 import { readChecksFile, type CheckEntry } from "../src/collab/checks.js";
 import { DEMO_PROFILE } from "./support/m4-fixture.js";
 
@@ -448,6 +448,10 @@ describe("what the service says about its checks", () => {
     expect(await waiting()).toBe(
       "the check is waiting for free space on the server; the person who runs the server frees space",
     );
+    const web = remoteChecks(s.socket);
+    cleanups.push(() => web.close());
+    await web.refresh();
+    expect(web.waits()).toBe(1);
     expect(logged).toMatch(/it needs [\d.]+ GiB and [\d.]+ GiB is free/);
     expect(s.runs).toEqual([]);
     // Two bytes per byte of the project (`a\n`) above the reserve.
@@ -791,15 +795,14 @@ describe("what would be refused on every run is refused before it can be approve
 
 describe("the queue, and a service that hangs", () => {
   test("a place handed out in the tick its request leaves is not lost", async () => {
-    const turns = places(1);
-    const first = await turns.take(new AbortController().signal);
+    const turns = new Turns(1);
+    const first = await turns.take("web", "1");
     const gone = new AbortController();
-    const second = turns.take(gone.signal);
+    const second = turns.take("web", "2", gone.signal);
     first!();
     gone.abort();
     (await second)?.();
-    expect(await turns.take(new AbortController().signal)).not.toBeNull();
-    expect(await turns.take(AbortSignal.abort())).toBeNull();
+    expect(await turns.take("web", "3")).not.toBeNull();
   });
 
   test("a request whose sender had already gone runs nothing", async () => {
@@ -890,5 +893,23 @@ describe("the queue, and a service that hangs", () => {
     await new Promise((r) => setTimeout(r, 500));
     s.release();
     expect(await run).toMatchObject({ status: "passed" });
+  });
+
+  test("the web server is told when the number at once changes, to keep its line that long", async () => {
+    const socket = join(folder(), "s");
+    let concurrency = 1;
+    const server = createHttpServer((_, res) =>
+      res.end(JSON.stringify({ concurrency, problem: null, projects: [] })),
+    );
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    cleanups.push(() => server.close());
+    const seen: number[] = [];
+    const web = remoteChecks(socket, { onChange: () => seen.push(web.concurrency()) });
+    cleanups.push(() => web.close());
+    await web.refresh();
+    await web.refresh();
+    concurrency = 3;
+    await web.refresh();
+    expect(seen).toEqual([1, 3]);
   });
 });

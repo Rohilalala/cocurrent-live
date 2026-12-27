@@ -9,6 +9,7 @@ import Fastify, {
   type FastifyServerOptions,
 } from "fastify";
 import type { RunnerJob } from "@cocurrent/contracts";
+import { Turns } from "./collab/turns.js";
 import {
   COMMIT_PATTERN,
   RUN_FOLDER,
@@ -62,44 +63,6 @@ export interface ChecksServiceOptions {
 
 /** Runs that may wait for a place; one more is told to come back. */
 export const MAX_WAITING = 16;
-
-/**
- * `concurrency` places, first come first served. A run gets a release, or null when its request
- * went away before its turn. A release is never lost: whoever is handed a place releases it, even if
- * the request went away in the same tick.
- * ponytail: the order-of-checks change brings `Turns`; use it here once it is final.
- */
-export function places(concurrency: number) {
-  const queue: (() => void)[] = [];
-  let taken = 0;
-  const release = () => {
-    const next = queue.shift();
-    if (next === undefined) taken -= 1;
-    else next();
-  };
-  return {
-    full: () => queue.length >= MAX_WAITING,
-    take(signal: AbortSignal): Promise<(() => void) | null> {
-      if (signal.aborted) return Promise.resolve(null);
-      if (taken < concurrency) {
-        taken += 1;
-        return Promise.resolve(release);
-      }
-      return new Promise((resolve) => {
-        const go = () => {
-          signal.removeEventListener("abort", leave);
-          resolve(release);
-        };
-        const leave = () => {
-          queue.splice(queue.indexOf(go), 1);
-          resolve(null);
-        };
-        queue.push(go);
-        signal.addEventListener("abort", leave, { once: true });
-      });
-    },
-  };
-}
 
 /** The label every container of this installation carries. Its checks file's path names it. */
 export const checksLabel = (checksFile: string): string =>
@@ -354,7 +317,9 @@ export async function createChecksService(o: ChecksServiceOptions) {
 
   /** Every run in hand: how to stop it, and when its container and folder are gone. */
   const running = new Map<AbortController, Promise<unknown>>();
-  const turns = places(concurrency);
+  // One line for the web server's runs: it takes turns between companies itself (verification.ts).
+  const turns = new Turns(concurrency);
+  let asked = 0;
   let closing = false;
 
   app.post<{ Params: { project: string } }>(
@@ -387,10 +352,11 @@ export async function createChecksService(o: ChecksServiceOptions) {
     signal: AbortSignal,
     reply: FastifyReply,
   ) {
-    if (turns.full()) return reply.code(503).send({ error: "too many runs are waiting" });
+    if (turns.backlog().waiting >= MAX_WAITING)
+      return reply.code(503).send({ error: "too many runs are waiting" });
     let release: (() => void) | null = null;
     try {
-      release = await turns.take(signal);
+      release = await turns.take("web", String((asked += 1)), signal);
       const dir = await blobsFolder(o.dataDir, job.projectId);
       if (dir === null) return reply.code(409).send({ error: "the room's folder leads elsewhere" });
       // No answer is coming: the connection is ended, so that stopping does not wait for the
@@ -432,6 +398,7 @@ export async function createChecksService(o: ChecksServiceOptions) {
     },
     async close(): Promise<void> {
       closing = true;
+      turns.close();
       for (const controller of running.keys()) controller.abort();
       // Each container and folder is gone before this returns.
       await Promise.all(running.values());

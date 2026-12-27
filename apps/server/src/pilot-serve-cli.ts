@@ -175,7 +175,6 @@ export async function main(): Promise<number> {
     process.stderr.write(`${service.problem}\n`);
     return 2;
   }
-
   const pool = createPool(databaseUrl, shared.config.statementNames);
   if (pool === null) {
     process.stderr.write("no database configured\n");
@@ -195,8 +194,10 @@ export async function main(): Promise<number> {
             process.stderr.write(
               `${JSON.stringify({ event: "checks_service", reachable, at: Date.now() })}\n`,
             ),
-          // Back after a restart or a lost connection, or other checks on offer: run what waits.
+          // Back after a restart or a lost connection, or other checks or another number at once on
+          // offer: that many places in the line, and run what waits.
           onChange: () => {
+            if (checks !== undefined) verification?.limit(checks.concurrency());
             if (serving) void verification?.start().catch(() => undefined);
           },
         });
@@ -244,7 +245,10 @@ export async function main(): Promise<number> {
   operability.register(app, operator, {
     pool,
     verification,
-    checksService: checks === undefined ? undefined : () => checks.reachable(),
+    checksService:
+      checks === undefined
+        ? undefined
+        : () => ({ up: checks.reachable(), waitingForSpace: checks.waits() }),
     storage,
     readiness: async () => {
       const base = await checkReadiness({ problems: [], pool, available });

@@ -98,6 +98,8 @@ export interface RemoteChecks extends RoomChecks {
   refresh(): Promise<void>;
   /** Whether the service, when it answers, says it can reach Docker. */
   dockerReady(): Promise<boolean>;
+  /** How many projects' checks wait for free space; 0 while the service is silent. */
+  waits(): number;
   close(): void;
 }
 
@@ -135,8 +137,9 @@ export function remoteChecks(
       config = answer.body as Config;
       answered = now();
       const digests = config.projects.map((p) => `${p.pilotProjectId} ${p.digest}`).join();
-      const changed = down || digests !== offered;
-      offered = digests;
+      const offer = `${String(config.concurrency)} ${digests}`;
+      const changed = down || offer !== offered;
+      offered = offer;
       report();
       if (changed) o.onChange?.();
     } catch {
@@ -174,6 +177,8 @@ export function remoteChecks(
     concurrency: () => config?.concurrency ?? 1,
     note: () => (reachable() ? (config?.problem ?? null) : null),
     waiting: (project) => (reachable() ? (entry(project)?.waiting ?? null) : null),
+    waits: () =>
+      reachable() ? (config?.projects.filter((p) => p.waiting !== null).length ?? 0) : 0,
     configured: (project) => (reachable() ? entry(project) : undefined),
     dockerReady: async () => (await get<{ docker: boolean }>("/ready")).docker,
     harness: (project) => get(`${of(project)}/harness`),

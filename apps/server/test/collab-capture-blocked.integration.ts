@@ -1569,7 +1569,9 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       expect(poke).not.toHaveBeenCalled();
       // Both select when read, so neither needs the poke.
       expect(state(await statusAs(b.device))).toBe("stale");
-      const fin = await operation(server.origin, b.device, "finish", { candidateId });
+      // The one with unsent work cannot finish on the pass before it. Its teammate could (PLAN
+      // §7.10, 2026-12-27): newer work of others no longer stops a finish.
+      const fin = await operation(server.origin, a.device, "finish", { candidateId });
       expect([fin.status, fin.json.error?.code]).toEqual([409, "CONFLICT"]);
       // Still undelivered at the next heartbeat: the others are verified without it.
       expect((await heartbeat(r.ws, a.device, a.pt, { captureHead: next })).status).toBe(200);
@@ -1832,7 +1834,8 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     await verification.settle(r.id);
     await undetermined();
     expect(state(await r.settledIn(b.device))).not.toBe("complete_passed");
-    for (const person of r.people) await finishRefusedEverywhere(r, person, b.device);
+    // Only the one whose work is undetermined: the others' own newest work was checked and passed.
+    await finishRefusedEverywhere(r, a, b.device);
     // The same heartbeat again, as a companion sends it, verifies.
     await undetermined();
     const s1 = await r.settledIn(b.device);

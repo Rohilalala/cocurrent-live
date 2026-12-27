@@ -584,7 +584,23 @@ describe.skipIf(DATABASE_URL === "")(
         ).rows.map((r) => r.pid);
 
       // The candidate is IN the runner when the server is told to stop.
-      const started = await first.waitFor((e) => e.event === "runner_start", "first runner start");
+      // The one holding BOTH saves: a check that began before the second arrived now runs to its
+      // end, and one interrupted by a shutdown is not re-run once newer work has been saved.
+      const participants = async (id: unknown) =>
+        (
+          await pool.query<{ n: number }>(
+            "SELECT jsonb_array_length(job -> 'participants') AS n FROM runner_jobs WHERE attempt_id = $1",
+            [id],
+          )
+        ).rows[0]?.n;
+      let started = await first.waitFor((e) => e.event === "runner_start", "first runner start");
+      if ((await participants(started.attemptId)) !== 2) {
+        const early = started.attemptId;
+        started = await first.waitFor(
+          (e) => e.event === "runner_start" && e.attemptId !== early,
+          "the check of both saves",
+        );
+      }
       const attemptId = started.attemptId as string;
       const ownedBefore = await owner();
       expect(ownedBefore).toHaveLength(1);

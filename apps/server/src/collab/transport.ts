@@ -613,11 +613,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           throw cause;
         });
         if (!admitted.admission.replayed) {
-          deps.verification?.admitted(
-            admitted.roomId,
-            admitted.sessionId,
-            admitted.admission.sequence,
-          );
+          deps.verification?.admitted(admitted.roomId);
         }
         return reply.code(200).send({ ok: true, data: admitted.admission });
       },

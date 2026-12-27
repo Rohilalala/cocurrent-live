@@ -278,7 +278,7 @@ describe("the starting commit", () => {
 });
 
 describe("what a room is checked against", () => {
-  const room = (checks: RoomChecksView, state = "open", verdict = "setup_required") => {
+  const room = (checks: RoomChecksView, state = "open", verdict = "setup_required", more = {}) => {
     vi.mocked(useApi).mockReturnValue(
       ready({
         room: {
@@ -292,7 +292,7 @@ describe("what a room is checked against", () => {
         participants: [],
         plan: [],
         handoffs: [],
-        verification: { state: verdict, reasons: [], candidate: null },
+        verification: { state: verdict, reasons: [], candidate: null, ...more },
         checks,
       }),
     );
@@ -326,6 +326,18 @@ describe("what a room is checked against", () => {
     };
     expect(room({ ...silent, pinned: gone })).not.toContain("no longer configured");
     expect(room({ ...unpinned, pinned: gone })).toContain("no longer configured");
+  });
+
+  test("while the checks service is silent nothing is said to be running or current", () => {
+    const at = "2026-12-01T00:00:00Z";
+    const lines = {
+      check: { state: "running", since: at },
+      lastCheck: { status: "passed", at, current: true, covers: [], newer: [] },
+    };
+    expect(room(unpinned, "open", "pending", lines)).toContain("being checked now");
+    const silent = room({ ...unpinned, state: "unreachable" }, "open", "pending", lines);
+    expect(silent).not.toContain("being checked");
+    expect(silent).not.toContain("as it is now");
   });
 
   test("a room without checks offers to set them up only to someone who may, once approved", () => {
