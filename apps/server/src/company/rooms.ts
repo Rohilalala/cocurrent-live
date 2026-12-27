@@ -107,7 +107,7 @@ async function roomChecksView(deps: PilotDeps, access: Access, room: RoomRow) {
         [room.profile_id, access.projectId],
       )
     ).rows[0];
-    const commit = await checks?.find(access.projectId, room.base_commit);
+    const commit = await checks?.commit(access.projectId, room.base_commit);
     const by = await people(deps.pool, row === undefined ? [] : [row.approved_by_user], true);
     pinned = {
       baseCommit: room.base_commit,

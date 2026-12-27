@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { canonicalHash } from "@cocurrent/contracts";
-import { visible, type ConfiguredCheck, type RoomChecks } from "../collab/checks.js";
+import { readable, visible, type ConfiguredCheck, type RoomChecks } from "../collab/checks.js";
 import { approveConfiguredCheck, readApprovedSpec } from "../collab/spec.js";
 import { PilotError } from "../pilot/errors.js";
 import { bodyObject, ok, recordActivity, rejectUnknown, type PilotDeps } from "../pilot/routes.js";
@@ -58,7 +58,12 @@ export async function approvalOf(
   };
 }
 
-/** The trusted files' aggregate the profile pins (apps/runner `demoFixtureDigest`). */
+/**
+ * The trusted files' aggregate the profile pins (apps/runner `demoFixtureDigest`).
+ * ponytail: a copy. The runner exports one gate, `checkProfileViolation(profile, imageRef,
+ * inventory)`, that covers this and the image comparison in `problemsOf`; the change that moves the
+ * checks into their own process wires it and deletes both.
+ */
 const fixtureDigest = (files: ConfiguredCheck["files"]) =>
   canonicalHash({
     version: "demo-trusted-inventory-1",
@@ -119,12 +124,12 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
         if (node?.kind !== "acceptance") return { id: visible(id), title: null, requirements: [] };
         return {
           id: visible(id),
-          title: visible(node.title),
+          title: readable(node.title),
           requirements:
             spec?.graph.edges
               .filter((e) => e.type === "accepted_by" && e.to === id)
               .flatMap((e) => nodes.get(e.from) ?? [])
-              .map((n) => visible(n.title)) ?? [],
+              .map((n) => readable(n.title)) ?? [],
         };
       };
       check = {
@@ -146,6 +151,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
     return ok(reply, {
       state: approval.state,
       approver: approver?.name ?? null,
+      youApprove: can(access, "approval.decide"),
       canApprove:
         can(access, "approval.decide") &&
         check !== null &&
@@ -214,7 +220,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
           },
         });
       }
-      return ok(reply, result);
+      return ok(reply, { profileDigest: result.profileDigest, replayed: result.replayed });
     },
   );
 }

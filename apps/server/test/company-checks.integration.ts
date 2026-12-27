@@ -1,6 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
@@ -482,8 +490,13 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     const off = await serve(undefined);
     expect(await view(off)).toMatchObject({ state: "not_configured", check: null });
     const shown = await view(server, "viewer");
-    expect(shown).toMatchObject({ state: "not_approved", canApprove: false, approval: null });
-    expect((await view())["canApprove"]).toBe(true);
+    expect(shown).toMatchObject({
+      state: "not_approved",
+      canApprove: false,
+      youApprove: false,
+      approval: null,
+    });
+    expect(await view()).toMatchObject({ canApprove: true, youApprove: true });
     expect(shown["check"]["digest"]).toBe(digest());
     expect(shown["check"]["files"][0]).toMatchObject({
       path: "harness/run-check.mjs",
@@ -532,6 +545,38 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     expect(total).toBeLessThanOrEqual(512 * 1024);
     expect(shown.filter((f) => f["note"] === "too_large").length).toBeGreaterThan(1);
     rmSync(o.root, { recursive: true, force: true });
+  });
+
+  test("prose keeps its joiners; harness text writes them out", async () => {
+    const persian = "\u0645\u06CC\u200C\u0634\u0648\u062F \u{1F469}\u200D\u{1F4BB}";
+    const o = operatorFor(project, "profile.joiners", { "j.mjs": `// ${persian}\n` });
+    o.commit(`${persian} \u202E`);
+    const at = await serve(checksOf([o.entry]));
+    const listed = (await as("pm", "GET", `${P()}/checks/commits`, undefined, at)).data[
+      "commits"
+    ] as Json[];
+    expect(listed[0]!["subject"]).toBe(`${persian} \\u{202E}`);
+    const file = (await view(at))["check"]["files"][0]["text"] as string;
+    expect(file).toContain("\\u{200C}");
+    expect(file).toContain("\\u{200D}");
+    rmSync(o.root, { recursive: true, force: true });
+  });
+
+  test("a commit once read is shown from memory, and pinning still asks the repository", async () => {
+    const room = (await openRoom({}, await serve(undefined))).data;
+    await approve();
+    await pin(room["id"], { baseCommit: commits[1] });
+    const shown = async () =>
+      (await as("pm", "GET", `${P()}/rooms/${room["id"]}`)).data["checks"]["pinned"]["subject"];
+    expect(await shown()).toBe("second");
+    // The repository goes away: what was read is still shown, and nothing new is pinned from it.
+    renameSync(a.repository, `${a.repository}.gone`);
+    try {
+      expect(await shown()).toBe("second");
+      expect(await checks.find(project, commits[1]!)).toBeNull();
+    } finally {
+      renameSync(`${a.repository}.gone`, a.repository);
+    }
   });
 
   test("the commits offered are the branch's newest twenty, with bounded harmless subjects", async () => {
