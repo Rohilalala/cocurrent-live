@@ -406,26 +406,90 @@ test('what reached the test', () => { ${expectation} });
 
   test('a check.json whose output would carry a protected file or the saved work is never a pass', async () => {
     for (const output of ['mono.mjs', 'packages/app/test', 'packages', '../x', 'packages/app/src']) {
-      failed(await monorepo('', '', [output]), /`produces` must name paths that hold no protected file/);
+      failed(await monorepo('', '', [output]), /`produces` (may not name|is a list of paths)/);
     }
   });
 
-  test('a check.json that takes nothing from the candidate is never a pass', async () => {
-    for (const candidate of [undefined, [], ['../x'], ['/candidate']]) {
-      const commands = [{ name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true }];
-      failed(await check({}, { trusted: trustedFolder({ candidate, commands }) }), /needs `candidate`/);
+  test('a check.json with any mistake is never a pass, and says which in plain words', async () => {
+    const ok = { name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true };
+    const one = (command) => ({ candidate: ['src'], commands: [command] });
+    const none = { name: 'x', run: ['node', '-e', '0'] };
+    for (const [config, words] of [
+      [{ commands: [ok] }, /`candidate` is a list/],
+      [{ candidate: [], commands: [ok] }, /`candidate` is a list/],
+      [{ candidate: ['../x'], commands: [ok] }, /`candidate` is a list/],
+      [{ candidate: ['/candidate'], commands: [ok] }, /`candidate` is a list/],
+      [{ candidate: 'src', commands: [ok] }, /`candidate` is a list/],
+      [{ candidate: ['src'], commands: [] }, /at least one command/],
+      [{ candidate: ['src'], commands: [ok], protected: ['test'] }, /nothing else/],
+      [one({ ...ok, cwd: 'x' }), /command 1 holds only/],
+      [one({ ...ok, name: undefined }), /needs a name/],
+      [one({ ...ok, run: 'node' }), /`run` is a list/],
+      [one({ ...ok, run: [] }), /`run` is a list/],
+      [one(none), /exactly one of/],
+      // A second proof key, whatever its value: the empty one proved nothing.
+      [one({ ...none, minPassed: 12, produces: [] }), /exactly one of/],
+      [one({ ...none, minPassed: 12, produces: '' }), /exactly one of/],
+      [one({ ...none, produces: [] }), /`produces` is a list/],
+      [one({ ...none, produces: 'dist' }), /`produces` is a list/],
+      [one({ ...none, minPassed: 0 }), /whole number/],
+      [one({ ...none, minPassed: 1.5 }), /whole number/],
+      [one({ ...none, minPassed: '1' }), /whole number/],
+      [one({ ...none, exitCodeIsEnough: false }), /true or left out/],
+    ]) {
+      const result = await check({}, { trusted: trustedFolder(config) });
+      failed(result, words);
+      assert.doesNotMatch(result.logs, /\n\s+at /);
     }
-  });
-
-  test('a check.json that proves nothing is never a pass', async () => {
-    for (const commands of [[], [{ name: 'x', run: ['node', '-e', '0'] }],
-      [{ name: 'x', run: ['node', '-e', '0'], produces: [] }],
-      [{ name: 'x', run: ['node', '-e', '0'], minPassed: 0 }]]) {
-      failed(await check({}, { trusted: trustedFolder({ candidate: ['src'], commands }) }), /each with exactly one of/);
-    }
-    passed(await check({}, { trusted: trustedFolder({ candidate: ['src'], commands: [{ name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true }] }) }));
-    failed(await check({}, { trusted: trustedFolder({ candidate: ['src'], commands: [{ name: 'x', run: ['node', '-e', '0'], minPassed: 1 }] }) }),
+    passed(await check({}, { trusted: trustedFolder(one(ok)) }));
+    failed(await check({}, { trusted: trustedFolder(one({ ...none, minPassed: 1 })) }),
       /x ended with 0 without writing its test report/);
+  });
+
+  test('a check with no protected files needs no folder for them', async () => {
+    const root = path.join(SCRATCH, `trusted-${counter += 1}`);
+    mkdirSync(root);
+    const files = {
+      'run-check.mjs': readFileSync(new URL('./check-harness.mjs', import.meta.url), 'utf8'),
+      'check.json': JSON.stringify({ candidate: ['src'],
+        commands: [{ name: 'x', run: ['node', 'src/cart.mjs'], exitCodeIsEnough: true }] }),
+    };
+    const inventory = Object.entries(files).map(([name, content]) => {
+      writeFileSync(path.join(root, name), content);
+      return { path: name, sha256: sha256Hex(Buffer.from(content)) };
+    });
+    passed(await check({}, { trusted: { root, inventory } }));
+  });
+
+  test('a package.json from the candidate or a build cannot stand in for the library a test imports', async () => {
+    const image = libraryImage();
+    // Colocated: the operator's test sits beside the candidate's code and judges it from outside.
+    const trusted = trustedFolder({ candidate: ['src'], commands: [
+      { name: 'build', run: ['node', 'build.mjs'], produces: ['src/made'] },
+      { name: 'test', run: ['node', '--test', 'src/cart.test.mjs'], exitCodeIsEnough: true },
+    ] }, TESTS, { 'protected/src/cart.test.mjs': `import { test } from 'node:test';
+import { equal } from 'testlib';
+import { execFileSync } from 'node:child_process';
+test('total', () => equal(execFileSync(process.execPath, ['src/total.mjs']).toString().trim(), '42'));
+`, 'protected/build.mjs': `import fs from 'node:fs';
+fs.mkdirSync('src/made', { recursive: true });
+fs.copyFileSync('src/total.mjs', 'src/made/total.mjs');
+if (fs.existsSync('src/plant')) fs.writeFileSync('src/package.json', '{"name":"testlib","exports":"./x.js"}');
+` });
+    const change = (answer, more = {}) => check({ 'src/total.mjs': `console.log(${answer})\n`, ...more },
+      { trusted, image: image.ref });
+    const fake = { 'src/x.js': 'exports.equal = () => {};\n' };
+    try {
+      passed(await change(42));
+      failed(await change(41), /check failed: test/);
+      failed(await change(41, { ...fake, 'src/package.json': '{"name":"testlib","exports":"./x.js"}' }),
+        /check failed: test/);
+      // The same file written by an earlier command inside a folder it was declared to produce.
+      failed(await change(41, { ...fake, 'src/made/package.json': '{"name":"testlib","exports":"../x.js"}' }),
+        /check failed: test/);
+    } finally {
+      image.remove();
+    }
   });
 
   test('a file the approver never saw stops the check before it runs, beside the harness or under protected/', async () => {

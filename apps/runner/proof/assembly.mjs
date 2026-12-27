@@ -263,6 +263,10 @@ function* writeSnapshotCommitSteps(store, snapshot, blobs, indexFile) {
   // whole participant was admitted. The loop now yields periodically, so an
   // interruptible caller observes cancellation PART WAY THROUGH a participant.
   const records = [];
+  // What the tree has to hold afterwards: the starting commit with exactly this overlay on it.
+  const wanted = entriesOf(store, base, (name) => {
+    throw new AdmissionError('unstorable_start', `the starting commit lists ${name} twice`);
+  });
   for (let i = 0; i < snapshot.files.length; i += 1) {
     if (i > 0 && i % ADMISSION_BATCH_SIZE === 0) yield i;
     const file = snapshot.files[i];
@@ -271,16 +275,50 @@ function* writeSnapshotCommitSteps(store, snapshot, blobs, indexFile) {
       : `${file.mode} ${gitText(store, ['hash-object', '-w', '-t', 'blob', '--stdin'],
           { ...opts, input: blobs.get(file.sha256) })} 0\t`;
     records.push(Buffer.concat([Buffer.from(head, 'utf8'), Buffer.from(file.path, 'utf8'), Buffer.from([0])]));
+    const key = Buffer.from(file.path, 'utf8').toString('latin1');
+    if (file.operation === 'delete') wanted.delete(key);
+    else wanted.set(key, `${head.slice(0, 6)} ${head.slice(7).split(' ')[0]}`);
   }
   if (records.length > 0) {
     git(store, ['update-index', '-z', '--index-info'], { ...opts, input: Buffer.concat(records) });
   }
   const tree = gitText(store, ['write-tree'], opts);
+  assertHolds(store, tree, wanted, snapshot);
   const commit = gitText(store, ['commit-tree', tree, '-p', base], {
     ...opts,
     input: `cocurrent snapshot ${snapshot.sessionId} seq ${snapshot.sequence}\n`,
   });
   return { sessionId: snapshot.sessionId, commit, tree, manifestHash: snapshot.manifestHash };
+}
+
+/** `mode oid` of every entry, by the bytes of its path (latin1 keeps each byte as it is). */
+function entriesOf(store, treeish, twice) {
+  const entries = new Map();
+  for (const entry of treeEntries(store, treeish)) {
+    const key = entry.pathBytes.toString('latin1');
+    if (entries.has(key)) twice(entry.pathBytes.toString('utf8'));
+    entries.set(key, `${entry.mode} ${entry.oid}`);
+  }
+  return entries;
+}
+
+/**
+ * Whatever went in came out. Git can leave out a name it calls unsafe (`git~1`, `.git.`), and give
+ * a file up for a folder of the same name, and still exit 0; a check would then pass without it.
+ */
+function assertHolds(store, tree, wanted, snapshot) {
+  const held = entriesOf(store, tree, () => {});
+  const lost = [...wanted].find(([key, value]) => held.get(key) !== value)?.[0]
+    ?? [...held.keys()].find((key) => !wanted.has(key));
+  if (lost === undefined) return;
+  const name = Buffer.from(lost, 'latin1').toString('utf8');
+  if (snapshot.files.some((file) => file.path === name || name.startsWith(`${file.path}/`)
+    || file.path.startsWith(`${name}/`))) {
+    throw new AdmissionError('unstorable_path',
+      `${name} is a file name Git cannot store, or one that is also used as a folder; rename it`);
+  }
+  throw new AdmissionError('unstorable_start',
+    `the starting commit holds ${name}, which Git cannot store or which is also used as a folder`);
 }
 
 /** Files admitted between yields. */
@@ -383,12 +421,55 @@ export function assemble(store, snapshotCommits) {
       input: `cocurrent assembly ${order.slice(0, i + 1).join('+')}\n`,
     });
   }
+  const moved = notAsSaved(store, ordered, aggregate);
+  if (moved.length > 0) {
+    return {
+      status: 'conflict', order, failedAt: order.at(-1), mergedSoFar: order.slice(0, -1), conflicts: moved,
+      messages: [{ type: 'CONFLICT (moved)', message:
+        `${moved.slice(0, 5).join(', ')} would not come out as saved: one participant renamed or moved what another changed` }],
+    };
+  }
   return {
     status: 'assembled',
     tree: gitText(store, ['rev-parse', `${aggregate}^{tree}`]),
     commit: aggregate,
     order,
   };
+}
+
+/** What `to` changes of `from`: path (as latin1 bytes) to `mode oid`; a deletion is mode 000000. */
+function changesOf(store, from, to) {
+  const out = git(store, ['diff-tree', '-r', '-z', '--no-renames', from, to], { maxBytes: 64 << 20 });
+  const fields = out.stdout.toString('latin1').split('\0');
+  const changes = new Map();
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, mode, , oid] = fields[i].split(' ');
+    changes.set(fields[i + 1], `${mode} ${oid}`);
+  }
+  return changes;
+}
+
+/**
+ * The paths that did not come out of the merge as they went in. A path only one value was saved for
+ * must hold exactly that; one saved differently must still be there, merged; and nothing that no
+ * participant touched may change. Git follows a rename and moves another's edit, and exits 0.
+ */
+function notAsSaved(store, participants, aggregate) {
+  const base = `${participants[0].commit}^`;
+  const saved = new Map();
+  for (const { commit } of participants) {
+    for (const [name, value] of changesOf(store, base, commit)) {
+      saved.set(name, (saved.get(name) ?? new Set()).add(value));
+    }
+  }
+  const merged = changesOf(store, base, aggregate);
+  const wrong = [...saved].filter(([name, values]) => {
+    const now = merged.get(name);
+    return values.size === 1 ? now !== [...values][0] : now === undefined || now.startsWith('000000');
+  }).map(([name]) => name);
+  return [...wrong, ...[...merged.keys()].filter((name) => !saved.has(name))]
+    .map((name) => Buffer.from(name, 'latin1').toString('utf8'))
+    .toSorted(comparePathsByCodePoint);
 }
 
 /**

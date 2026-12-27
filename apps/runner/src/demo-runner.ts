@@ -770,6 +770,10 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       // Only the admission rules' own words: a Node or Git error names folders of this server. Node's
       // TypeErrors carry a `code`, the rules' do not.
       const rule = error instanceof AdmissionError || (error instanceof TypeError && !('code' in error));
+      if (error instanceof AdmissionError && error.code === 'unstorable_start') {
+        return refuse('setup_required', `${error.message}; whoever maintains the project needs to rename it and set `
+          + 'the room to that starting commit');
+      }
       return refuse('setup_required', `the saved change of session ${String(manifest.sessionId)} was not accepted `
         + (rule ? `(${(error as Error).message}); its participant needs to fix it and save again`
           : 'because the server could not store it; the operator needs to look at the server'), ownWords(error));
