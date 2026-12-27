@@ -447,13 +447,14 @@ describe.skipIf(DATABASE_URL === "")(
       expect([f.specRevision, f.epochId, f.baseCommit]).toEqual([1, "epoch.main", repo.base]);
       expect(f.checkProfileDigest).toBe(fx.profileDigest);
       expect(f.runnerImageDigest).toBe(DEMO_PROFILE.runnerImageDigest);
-      expect(failed.verification.failures).toEqual([
-        expect.objectContaining({
-          attemptId: f.attemptId,
-          failedCheckIds: ["check.email"],
-          cleared: false,
-        }),
-      ]);
+      // A check now runs to its end, so one that began before the second save arrived may have
+      // recorded its own failure first; this candidate's is the newest.
+      expect(failed.verification.failures.at(-1)).toMatchObject({
+        attemptId: f.attemptId,
+        failedCheckIds: ["check.email"],
+        cleared: false,
+      });
+      expect(failed.verification.failures.every((x: { cleared: boolean }) => !x.cleared)).toBe(true);
       expect(
         failed.participants.every(
           (p: { fresh: boolean; included: boolean }) => p.included && p.fresh,
@@ -514,9 +515,12 @@ describe.skipIf(DATABASE_URL === "")(
       ]);
       expect(p.coveredAcceptanceIds).toEqual(["ac.email"]);
       expect(p.uncoveredAcceptanceIds).toEqual([]);
-      expect(passed.verification.failures).toEqual([
-        expect.objectContaining({ attemptId: f.attemptId, cleared: true, clearedBy: p.attemptId }),
-      ]);
+      expect(passed.verification.failures.at(-1)).toMatchObject({
+        attemptId: f.attemptId,
+        cleared: true,
+        clearedBy: p.attemptId,
+      });
+      expect(passed.verification.failures.every((x: { cleared: boolean }) => x.cleared)).toBe(true);
       expect(passed.verification.history).toContainEqual(
         expect.objectContaining({
           attemptId: f.attemptId,

@@ -108,7 +108,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** both snapshots admitted; N runs to its end and is stored, about earlier work, never returned as current; no attempt is allocated while N runs; candidate N+1 takes the newest save and runs next; at no point does `status` show N's verdict as current; `status` names the last finished check as `earlier`.
 - **Evidence:** status samples during the run (server timestamps), attempt rows, the result event.
 - **NOT_RUN when:** A10 not run.
-- **2026-12-27 (changed rule: a newer save no longer cancels):** `fair-checks.integration.ts` with a stand-in runner; `collab-m4.e2e.ts` A13 asserts no `superseded` event (not rerun with Docker).
+- **2026-12-27 (changed rule: a newer save no longer cancels):** `fair-checks.integration.ts` with a stand-in runner; `collab-m4.e2e.ts` A13 passes with Docker and asserts no `superseded` event; A11 may now also list the failure of a check that began before the second save (it runs to its end).
 - **M4 (`c9ab59b`):** passes. A finished-but-held result was superseded by a save, stored as `passed` yet `historical`; bridge samples never showed it as current green; a mutation that ignores the selection digest fails this test.
 
 ---

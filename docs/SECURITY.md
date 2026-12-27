@@ -103,6 +103,8 @@ So above the floor one member can still fill the disk down to it with text, draf
 |---|---|---|
 | 20 rooms of company A save at once, then one of B (1 s check) | B's check starts after 19.6 s, 19 runs of A first | after 0.3 s, none of A first |
 | 5 people in one room saving every 3 s for 30 s (1 s check) | 7 results, 42 runs cancelled; nobody can finish while others save | 28 results, none cancelled; a covered session finishes at once |
+| 5 people in one room saving every 3 s for 5 minutes (60 s check) | no result at all, 443 runs cancelled; the verdict 60 s after the last save | 4 results while saving, none cancelled; the verdict 61 s after the last save; a session that stopped finishes 90 s later while the others go on |
+| 20 rooms of A at once, then one of B (60 s check; 1 or 2 places) | about 21 minutes (from the 1 s run) | B's check starts when a running one ends (59 s), its result at 119 s |
 
 No one is told how many others wait. A company with many busy rooms still gets only its turn.
 
