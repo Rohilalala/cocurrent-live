@@ -280,8 +280,9 @@ ${GOOD}` }), /changed the protected test while it ran/);
     const result = await check({ 'src/cart.mjs': `import fs from 'node:fs';
 const chunk = 'x'.repeat(65536);
 for (let i = 0; i < 64; i += 1) process.stdout.write(chunk);
+process.exitCode = 1;
 ${BROKEN}` });
-    failed(result, /check failed: (build|test)/);
+    failed(result, /check failed: build ended with 1/);
     assert.ok(Buffer.byteLength(result.logs) <= 65_536);
   });
 
