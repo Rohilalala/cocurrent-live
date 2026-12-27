@@ -1218,7 +1218,16 @@ interface StoredAttempt {
   readonly excluded: { sessionId: string; reason: ExclusionReason }[];
 }
 
-async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttempt[]> {
+/**
+ * The room's checks, oldest first, without their output: no view shows it, and it is most of what
+ * is stored. `newestFinished`: only the latest one that has a result, without the result, which is
+ * all `finish` asks about while it holds the room.
+ */
+async function storedAttempts(
+  db: Queryable,
+  room: RoomRow,
+  newestFinished = false,
+): Promise<StoredAttempt[]> {
   const res = await db.query<{
     attempt_id: string;
     ordinal: string;
@@ -1234,14 +1243,15 @@ async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttem
     excluded: { sessionId: string; reason: ExclusionReason }[] | null;
   }>(
     `SELECT a.attempt_id, a.ordinal::text, a.created_at, a.candidate_digest, j.job,
-            r.status, r.recorded_at, r.result, r.projection, s.selection_digest, s.included,
-            s.excluded
+            r.status, r.recorded_at,
+            ${newestFinished ? "NULL AS result, NULL AS projection" : "r.result - 'logs' AS result, r.projection"},
+            s.selection_digest, s.included, s.excluded
        FROM attempts a
        JOIN runner_jobs j ON j.attempt_id = a.attempt_id
        LEFT JOIN attempt_results r ON r.attempt_id = a.attempt_id
        LEFT JOIN collab_candidate_selections s ON s.attempt_id = a.attempt_id
       WHERE a.project_id = $1
-      ORDER BY a.ordinal`,
+      ${newestFinished ? "AND r.attempt_id IS NOT NULL ORDER BY a.ordinal DESC LIMIT 1" : "ORDER BY a.ordinal"}`,
     [room.project_id],
   );
   const out: StoredAttempt[] = [];
@@ -1833,7 +1843,7 @@ async function performFinish(
   const candidateId = String(input.args["candidateId"]);
   // Under the room lock: no admission, decision or result of this room lands between here and the
   // pin, and this participant's heartbeats wait for the row taken above.
-  const last = lastCompleted(await storedAttempts(db, room));
+  const last = lastCompleted(await storedAttempts(db, room, true));
   const fresh = await selectRoom(db, room);
   const sessionId = wireId.participant(participant.id);
   const refused =
