@@ -172,6 +172,37 @@ async function prepare(baseline, changes = { 'src/a.ts': 'export const a = 2;\n'
 const BASE = { 'src/a.ts': 'export const a = 1;\n' };
 
 describe('what an accepted check gets', () => {
+  /** Run with a copy of the trusted folder that `add` has put something more into. */
+  async function withExtra(add) {
+    const root = mkdtempSync(path.join(SCRATCH, 'trusted-'));
+    mkdirSync(path.join(root, 'my'));
+    writeFileSync(path.join(root, 'my/harness.mjs'), HARNESS);
+    add((name) => path.join(root, name));
+    return prepare(BASE, undefined, { options: { trustedRoot: root } });
+  }
+
+  test('nothing unlisted is in the trusted folder: files beside and under it, links, folders of them', async () => {
+    for (const [name, add] of [
+      ['extra.mjs', (at) => writeFileSync(at('extra.mjs'), '')],
+      ['my/protected/setup.mjs', (at) => { mkdirSync(at('my/protected')); writeFileSync(at('my/protected/setup.mjs'), ''); }],
+      ['linked', (at) => symlinkSync('my', at('linked'))],
+      ['socket', (at) => execFileSync('mkfifo', [at('socket')])],
+      ['my/.DS_Store', (at) => writeFileSync(at('my/.DS_Store'), '')],
+    ]) {
+      const { result, plan } = await withExtra(add);
+      assert.equal(result.status, 'setup_required', name);
+      assert.ok(result.setupReason.includes(`approved list: ${name}; the operator needs to remove it`), result.setupReason);
+      assert.equal(plan, null);
+    }
+  });
+
+  test('only five unlisted names are given, and an empty folder is nothing', async () => {
+    const many = await withExtra((at) => { for (let i = 0; i < 9; i += 1) writeFileSync(at(`x${i}`), ''); });
+    assert.equal(many.result.setupReason.match(/\bx\d\b/g).length, 5);
+    const empty = await withExtra((at) => mkdirSync(at('my/empty')));
+    assert.equal(empty.result.status, 'passed', empty.result.setupReason);
+  });
+
   test('its own ids and limits reach the container, with isolation fixed', async () => {
     const { result, plan } = await prepare(BASE);
     assert.equal(result.status, 'passed', result.setupReason);

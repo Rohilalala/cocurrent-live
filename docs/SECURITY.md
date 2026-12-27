@@ -95,6 +95,7 @@ Room work never holds the last two connections, so requests that take no room lo
 | Path traversal, hostile path spellings | `apps/server/test/abuse-matrix.integration.ts` | A legitimate path is admitted |
 | Symlinks and other non-file modes | same; `apps/runner/src/materialize-*.test.mjs` | 100644 and 100755 are admitted; a relative link of the starting commit is recreated |
 | A server path in a refusal reason | `apps/runner/src/refusal-reasons.test.mjs` | The same path is in the run log |
+| Something unlisted in the trusted folder (it is mounted whole) | `apps/runner/src/check-gate.test.mjs`, `check-harness.docker.mjs` | The listed folder passes |
 | A check file that loosens isolation or passes a ceiling | `apps/runner/src/check-gate.test.mjs` | A customer check at every ceiling is accepted |
 | Oversized blobs, overlays, manifests | `abuse-matrix.integration.ts` | The exact limit is admitted |
 | Deep, poisoned, malformed JSON | same | The server keeps serving |

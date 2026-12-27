@@ -110,6 +110,19 @@ describe('symbolic links from the starting commit', () => {
     materialize(tree({ a: 'x', b: 'y', link: 'now a file' }), start);
   });
 
+  test('a link whose target a saved change removed or renamed says so', () => {
+    const start = tree({ 'd/a': 'x', 'd/b': 'y', link: { link: 'd/a' }, folder: { link: 'd' }, hop: { link: 'folder/a' } });
+    for (const saved of [
+      { 'd/b': 'y', link: { link: 'd/a' } },
+      { 'd/renamed': 'x', 'd/b': 'y', link: { link: 'd/a' } },
+      { other: 'x', folder: { link: 'd' } },
+      { d: 'now a file', link: { link: 'd/a' } },
+      { 'd/a': 'x', hop: { link: 'folder/a' } },
+    ]) refused(saved, 'unsafe_symlink', /a saved change removed or renamed.*participant/, start);
+    // Broken in the starting commit itself: that is for whoever maintains the project.
+    refused({ a: 'x', link: { link: 'never' } }, 'unsafe_symlink', /whoever maintains/);
+  });
+
   test('without a starting commit every link is refused', () => {
     const id = tree({ a: 'x', link: { link: 'a' } });
     assert.throws(() => materializeTree({

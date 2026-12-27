@@ -1,7 +1,8 @@
 // The trusted check an operator can start from. Copy this file into the trusted folder with a
 // `check.json` beside it and, under `protected/`, everything the check needs that is NOT the
-// participants' to change: tests, their configuration, package.json. List every one of these files
-// in the trusted inventory: the approver approves those bytes.
+// participants' to change: tests, their configuration, package.json. Every file of the folder is in
+// the trusted inventory, and the approver approves those bytes: the runner refuses the check when
+// the folder holds anything else.
 //
 // check.json:
 //   { "candidate": ["src"],

@@ -102,6 +102,10 @@ const REFUSALS = {
     unlinkSync(path.join(s.folders.trusted, 'harness.mjs'));
     return run(s);
   },
+  'something unlisted in the trusted folder': (s) => {
+    writeFileSync(path.join(s.folders.trusted, 'extra.mjs'), '//\n');
+    return run(s);
+  },
   'a starting repository that is not there': (s) => run(s, { baselineRepository: `${s.folders.baseline}-gone` }),
   'a starting commit that is not there': (s) => run(s, { job: { baseCommit: 'c'.repeat(40) }, snapshots: [] }),
   'no participant': (s) => run(s, { participants: [] }),

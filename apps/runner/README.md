@@ -9,7 +9,8 @@ Owner: Aditya 2 (RUN-01..03). See docs/VERIFICATION.md and docs/SECURITY.md.
 commit, writes it out, verifies the trusted files and runs one trusted harness in a locked-down
 container. `checkProfileViolation` is the gate it applies (exported, so a server can apply it at
 startup); [docs/VERIFICATION.md](../../docs/VERIFICATION.md#check-profile) states the rule and the
-limits. `src/check-harness.mjs` is the harness an operator starts from.
+limits. `src/check-harness.mjs` is the harness an operator starts from. The trusted folder holds
+exactly the listed files: anything else in it refuses the check.
 
 ```sh
 pnpm --filter @cocurrent/runner test            # no Docker

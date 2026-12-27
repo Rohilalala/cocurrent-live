@@ -139,10 +139,9 @@ function* planEntries(
 
   // Links the starting commit holds, as `path NUL object`. Anything else named a link was put
   // there, moved or changed by a saved change.
-  const baselineLinks = new Set(baseline === undefined ? []
-    : !entries.some((e) => e.mode === SYMLINK_MODE) ? []
-      : (treeEntries(store, baseline) as TreeEntry[])
-        .filter((e) => e.mode === SYMLINK_MODE).map((e) => `${e.path}\0${e.oid}`));
+  const before = baseline === undefined || !entries.some((e) => e.mode === SYMLINK_MODE)
+    ? [] : treeEntries(store, baseline) as TreeEntry[];
+  const baselineLinks = new Set(before.filter((e) => e.mode === SYMLINK_MODE).map((e) => `${e.path}\0${e.oid}`));
 
   // M1: a name that is not valid UTF-8 has no representable form here. Writing
   // it after replacement would create a file the tree never named, so it is
@@ -240,14 +239,28 @@ function* planEntries(
     }
   }
 
-  return { planned, links: planLinks(store, planned) };
+  return { planned, links: planLinks(store, planned, before) };
+}
+
+const kindOf = (path: string, files: ReadonlySet<string>, folders: ReadonlySet<string>): string =>
+  (folders.has(path) ? 'folder' : files.has(path) ? 'file' : 'nothing');
+
+/** Every folder holding one of `files`, the root included as ''. */
+function foldersOf(files: ReadonlySet<string>): Set<string> {
+  const folders = new Set<string>(['']);
+  for (const file of files) {
+    for (let at = file.indexOf('/'); at !== -1; at = file.indexOf('/', at + 1)) folders.add(file.slice(0, at));
+  }
+  return folders;
 }
 
 /**
  * The target of every link, each one checked to be relative and to end at a file or directory of
  * this same tree.
  */
-function planLinks(store: string, planned: readonly MaterializedFile[]): Map<string, string> {
+function planLinks(
+  store: string, planned: readonly MaterializedFile[], before: readonly TreeEntry[],
+): Map<string, string> {
   const links = new Map<string, string>();
   const linked = planned.filter((f) => f.mode === SYMLINK_MODE);
   if (linked.length === 0) return links;
@@ -269,10 +282,10 @@ function planLinks(store: string, planned: readonly MaterializedFile[]): Map<str
   })) { /* drained: links are few */ }
 
   const files = new Set(planned.map((f) => f.path));
-  const directories = new Set<string>(['']);
-  for (const file of files) {
-    for (let at = file.indexOf('/'); at !== -1; at = file.indexOf('/', at + 1)) directories.add(file.slice(0, at));
-  }
+  const directories = foldersOf(files);
+  // To tell a link the saved changes broke from one that was broken in the starting commit.
+  const filesBefore = new Set(before.map((e) => e.path as string));
+  const directoriesBefore = foldersOf(filesBefore);
   // Resolved the way the kernel does it: `..` applies to where a link led, not to how it is spelled.
   for (const [path, target] of links) {
     const at = path.split('/').slice(0, -1);
@@ -293,6 +306,12 @@ function planLinks(store: string, planned: readonly MaterializedFile[]): Map<str
       } else if (directories.has(next) || (files.has(next) && pending.length === 0)) {
         at.push(segment);
       } else {
+        const was = kindOf(next, filesBefore, directoriesBefore);
+        if (was !== 'nothing' && was !== kindOf(next, files, directories)) {
+          throw new MaterializationError('unsafe_symlink',
+            `${path} is a symbolic link to ${JSON.stringify(target)}, and a saved change removed or renamed what it `
+            + `points at (${next}); the participant needs to put it back, or delete the link and what uses it`);
+        }
         refuse(path, `points at ${JSON.stringify(target)}, which is not in the project`);
       }
     }

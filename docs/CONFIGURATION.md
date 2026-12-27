@@ -71,7 +71,7 @@ The runner config is JSON, read by `readCollabRunnerConfig`:
 |---|---|
 | `baselineRepository` | absolute path to a Git repository holding every pinned room's baseline commit. Must exist at startup. |
 | `trustedRoot` | absolute path to the operator's trusted harness directory. Must exist at startup. |
-| `trustedInventory` | non-empty list of `{ path, sha256 }` for the trusted files; re-verified on every run. |
+| `trustedInventory` | non-empty list of `{ path, sha256 }` for every file in `trustedRoot`; re-verified on every run, and anything unlisted there refuses it. |
 | `privateRoot` | absolute path to the runner's private work area (one subdirectory per attempt). |
 | `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
 | `profile` | the check profile this operator is prepared to run. A room runs its APPROVED profile from the database; if this one does not hash to it, or the baseline commit is absent, the attempt is recorded `setup_required` and never run. |
@@ -101,8 +101,9 @@ A check for a customer's project:
    `run-check.mjs`, a `check.json` naming the participants' paths and the
    commands, and under `protected/` the tests, their configuration and
    `package.json`.
-3. `trustedInventory` lists EVERY file of that folder. The runner verifies only
-   the files listed, so an unlisted one would run without having been approved. Joins always follow the project's room
+3. `trustedInventory` lists every file of that folder. Before each run the
+   runner refuses the check if the folder holds anything else but folders (a
+   `.DS_Store` counts), because the approver approves only the listed files. Joins always follow the project's room
 settings (`settingsJoinPolicy`, company dashboard D9): project members whose
 role is in `rooms.join` (PM and engineer by default; viewers never). There is
 no variable that changes who may join.

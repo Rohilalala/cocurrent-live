@@ -18,7 +18,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint, AdmissionError } from '../proof/assembly.mjs';
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
-import { isSafeInventoryPath, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
+import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
 
 export type DemoStatus =
@@ -678,6 +678,18 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       + `${verification.observations.slice(0, 5).map((o) => `${o.path} (${o.problem})`).join(', ')}; `
       + 'the operator needs to restore them',
       `${trustedRoot}: ${verification.observations.map((o) => `${o.path}: ${o.detail}`).join('\n')}`);
+  }
+  let unlisted: string[];
+  try {
+    unlisted = unlistedEntries(trustedRoot, trustedFiles);
+  } catch (error) {
+    return refuse('setup_required', 'the trusted check folder on the server cannot be read in full; '
+      + 'the operator needs to look at it', `${trustedRoot}: ${ownWords(error)}`);
+  }
+  if (unlisted.length > 0) {
+    return refuse('setup_required', 'the trusted check folder on the server holds what is not on the approved list: '
+      + `${unlisted.join(', ')}; the operator needs to remove it, or add it to the list and have the check approved again`,
+      `${trustedRoot}: ${unlisted.join(', ')}`);
   }
 
   // ---- private assembly, from the job's pinned baseline -----------------

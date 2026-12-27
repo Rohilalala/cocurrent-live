@@ -428,6 +428,16 @@ test('what reached the test', () => { ${expectation} });
       /x ended with 0 without writing its test report/);
   });
 
+  test('a file the approver never saw stops the check before it runs, beside the harness or under protected/', async () => {
+    for (const name of ['helper.mjs', 'protected/test/extra.test.mjs']) {
+      const trusted = trustedFolder();
+      writeFileSync(path.join(trusted.root, name), '');
+      const result = await check({}, { trusted });
+      assert.equal(result.status, 'setup_required', result.logs);
+      assert.ok(result.setupReason.includes(name), result.setupReason);
+    }
+  });
+
   // Anywhere else its `kill -1` would end every process of the user.
   test('the harness refuses to run unless it is the first process of a container', () => {
     const { root } = trustedFolder();
