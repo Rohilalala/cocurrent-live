@@ -367,6 +367,8 @@ export interface OperatorCompany {
   readonly projects: number;
   readonly devices: number;
   readonly lastActivityAt: string | null;
+  readonly storageBytes: number;
+  readonly storageLimitBytes: number;
   readonly admins: readonly PersonRef[];
 }
 

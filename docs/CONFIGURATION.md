@@ -39,6 +39,7 @@ as a configuration problem and the fallback is used.
 |---|---|---|
 | `COCURRENT_PILOT_ENABLED` | `0` | `1` mounts `/pilot/v1`. Off means those routes do not exist, so upgrading a binary alone adds no routes to an existing deployment. |
 | `COCURRENT_PILOT_DATA_DIR` | — | **required when enabled, and must be absolute.** Private directory for uploaded bytes. Never point it at a source worktree. |
+| `COCURRENT_COMPANY_STORAGE_BYTES` | `5368709120` (5 GiB) | bytes one company may store: room blobs, uploaded files, reference documents and snapshot manifests together (docs/SECURITY.md "Storage limits"). A whole number above 0; anything else is a problem and the server does not start. Change it and restart. |
 | `COCURRENT_PILOT_WEB_DIR` | — | absolute path to the built dashboard, `apps/dashboard/dist`. Unset means the dashboard is not served, and the API still works. |
 | `COCURRENT_PILOT_PORT` | `4319` | `pilot-serve-cli.js` only. Must be an integer in 1–65535. `demo-cli.js` takes its port from its config file. |
 | `COCURRENT_PILOT_SECURE_COOKIES` | `0` | `1` forces `Secure` on the session cookie. Set it behind HTTPS; leaving it on over plain loopback HTTP prevents the cookie from being stored. |

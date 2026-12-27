@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import type { JoinPolicy } from "../collab/participants.js";
 import { assertBrowserOrigin, requireBrowserUser } from "../pilot/auth.js";
 import { PilotError, forbidden, invalid, notFound } from "../pilot/errors.js";
+import type { Storage } from "../pilot/storage.js";
 import { bodyObject, ok, rejectUnknown, requireUuid, type PilotDeps } from "../pilot/routes.js";
 import { can, resolveAccess } from "./access.js";
 import { companyCaller, inTransaction } from "./members.js";
@@ -121,8 +122,22 @@ async function view(pool: Pool, t: Target) {
 
 type SettingsRoute = { Params: { scope: string; scopeId: string } };
 
-export function registerSettingsRoutes(app: FastifyInstance, deps: PilotDeps): void {
+export function registerSettingsRoutes(
+  app: FastifyInstance,
+  deps: PilotDeps,
+  storage: Storage,
+): void {
   const { pool } = deps;
+
+  // Company settings, admins only: how much of the company's storage is used (CC-027).
+  app.get<{ Params: { companyId: string } }>("/companies/:companyId/storage", async (req, reply) => {
+    const companyId = requireUuid(req.params.companyId, "companyId");
+    const caller = await companyCaller(deps, req, companyId, false);
+    if (caller.role !== "admin") throw forbidden("only a company admin sees the company's storage");
+    // Counted again after 10 s, so an admin sees what a clean-up freed.
+    const usedBytes = await storage.used(companyId, 10_000);
+    return ok(reply, { usedBytes, limitBytes: storage.limitBytes });
+  });
 
   app.get<SettingsRoute>("/settings/:scope/:scopeId", async (req, reply) => {
     return ok(

@@ -19,8 +19,7 @@
 # minute from outside the server's host). See docs/OPERATIONS.md, "Failure detection".
 #
 # Not here, because nothing emits the signal yet: authority/privacy breach (no automated
-# detector; any confirmed case is SEV1), storage pressure (host exporter, needs the volume CC-013
-# names), backup stale (needs the CC-015 backup job).
+# detector; any confirmed case is SEV1), backup stale (needs the CC-015 backup job).
 groups:
   - name: cocurrent-availability
     rules:
@@ -136,6 +135,17 @@ groups:
         annotations:
           summary: Database connections have kept being lost for 10 minutes.
           runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentDiskLow
+        # The volume of the data directory, which the database shares in the Compose stacks. Under
+        # 2 GiB free the server stores nothing new (507); this warns at twice that.
+        expr: cocurrent_data_volume_free_bytes < 4294967296
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: Under 4 GiB free on the data volume; new saves and uploads are refused under 2 GiB.
+          runbook: docs/OPERATIONS.md#storage
 
   - name: cocurrent-verification
     rules:
