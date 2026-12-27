@@ -547,7 +547,8 @@ export interface CheckFile {
   readonly sha256: string;
   readonly size: number | null;
   readonly text: string | null;
-  readonly note: "mismatch" | "missing" | "credential" | "too_large" | "binary" | null;
+  readonly note:
+    "mismatch" | "missing" | "unreadable" | "credential" | "too_large" | "binary" | null;
 }
 
 export interface CheckView {
@@ -581,7 +582,7 @@ export interface CheckView {
 export interface BranchCommit {
   readonly commit: string;
   readonly subject: string;
-  readonly at: string;
+  readonly at: string | null;
 }
 
 export interface RoomChecksView {
