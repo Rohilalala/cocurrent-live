@@ -23,6 +23,7 @@ import {
 } from "../pilot/routes.js";
 import { can, type Access } from "./access.js";
 import { approvalOf } from "./checks.js";
+import { requireDashboard } from "./review.js";
 import { inTransaction } from "./members.js";
 import { approverOf, people, projectAccess } from "./routes.js";
 
@@ -288,6 +289,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
   /** A room opened without checks is set up later, once. A new starting commit is a new room. */
   app.post<RoomRoute>("/projects/:projectId/rooms/:roomId/pins", async (req, reply) => {
     const access = await projectAccess(deps, req, req.params.projectId, "room.create", true);
+    requireDashboard(access);
     const roomId = requireUuid(req.params.roomId, "roomId");
     const body = bodyObject(req);
     rejectUnknown(body, ["baseCommit"]);

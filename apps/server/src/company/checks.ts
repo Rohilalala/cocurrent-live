@@ -1,18 +1,17 @@
 import type { FastifyInstance } from "fastify";
-import { canonicalHash } from "@cocurrent/contracts";
 import { readable, visible, type ConfiguredCheck, type RoomChecks } from "../collab/checks.js";
 import { approveConfiguredCheck, readApprovedSpec } from "../collab/spec.js";
 import { PilotError } from "../pilot/errors.js";
 import { bodyObject, ok, recordActivity, rejectUnknown, type PilotDeps } from "../pilot/routes.js";
 import { can } from "./access.js";
 import { currentRevision } from "./drafts.js";
-import { actorLabel, requireDecider } from "./review.js";
+import { actorLabel, requireDashboard, requireDecider } from "./review.js";
 import { approverOf, people, projectAccess, specError } from "./routes.js";
 
 /**
  * A project's check (SPEC.md "Checks"). What it is comes from the operator's checks file through
  * `RoomChecks`; whether it may be used is one approval by the project's approver, in the
- * dashboard, with a password, bound to the digest shown. Every member reads it.
+ * dashboard, with a password, bound to the digest shown. Every member reads it, in the dashboard.
  */
 
 export type CheckState = "not_configured" | "not_approved" | "approved" | "changed";
@@ -58,47 +57,27 @@ export async function approvalOf(
   };
 }
 
-/**
- * The trusted files' aggregate the profile pins (apps/runner `demoFixtureDigest`).
- * ponytail: a copy. The runner exports one gate, `checkProfileViolation(profile, imageRef,
- * inventory)`, that covers this and the image comparison in `problemsOf`; the change that moves the
- * checks into their own process wires it and deletes both.
- */
-const fixtureDigest = (files: ConfiguredCheck["files"]) =>
-  canonicalHash({
-    version: "demo-trusted-inventory-1",
-    files: files
-      .toSorted((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
-      .map((f) => ({ path: f.path, sha256: f.sha256 })),
-  });
+/** What is wrong with a listed file, when it keeps the check from being approved or run. */
+const FILE_PROBLEMS = {
+  mismatch: ["HARNESS_CHANGED", "no longer matches its recorded hash"],
+  missing: ["HARNESS_CHANGED", "is not a file in the harness folder"],
+  unreadable: ["HARNESS_CHANGED", "cannot be read by the server"],
+  credential: [
+    "HARNESS_CREDENTIAL",
+    "holds what looks like a credential; the operator needs to take it out",
+  ],
+} as const;
 
 /** Why this configured check cannot be approved as it is; [] when it can. */
-async function problemsOf(checks: RoomChecks, projectId: string, configured: ConfiguredCheck) {
-  const files = await checks.harness(projectId);
-  const problems: { code: "HARNESS_CHANGED" | "IMAGE_MISMATCH"; detail: string }[] = [];
+async function problemsOf(checks: RoomChecks, projectId: string) {
+  const { files, folder } = await checks.harness(projectId);
+  const problems: { code: "HARNESS_CHANGED" | "HARNESS_CREDENTIAL"; detail: string }[] = [];
   for (const f of files) {
-    if (f.note === "mismatch" || f.note === "missing") {
-      problems.push({
-        code: "HARNESS_CHANGED",
-        detail:
-          f.note === "mismatch"
-            ? `${visible(f.path)} no longer matches its recorded hash`
-            : `${visible(f.path)} is not a file in the harness folder`,
-      });
-    }
+    if (f.note === null || f.note === "binary" || f.note === "too_large") continue;
+    const [code, words] = FILE_PROBLEMS[f.note];
+    problems.push({ code, detail: `${visible(f.path)} ${words}` });
   }
-  if (fixtureDigest(configured.files) !== configured.profile.fixtureDigest) {
-    problems.push({
-      code: "HARNESS_CHANGED",
-      detail: "the listed harness files are not the set this check was written for",
-    });
-  }
-  if (configured.imageRef.split("@")[1] !== configured.profile.runnerImageDigest) {
-    problems.push({
-      code: "IMAGE_MISMATCH",
-      detail: "the configured image is not the one this check names",
-    });
-  }
+  if (folder !== null) problems.push({ code: "HARNESS_CHANGED", detail: folder });
   return { files, problems };
 }
 
@@ -108,13 +87,14 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
 
   app.get<{ Params: { projectId: string } }>("/projects/:projectId/checks", async (req, reply) => {
     const access = await projectAccess(deps, req, req.params.projectId, "project.read");
+    requireDashboard(access);
     const checks = checksNow();
     const configured = checks?.configured(access.projectId);
     const approval = await approvalOf(pool, access.projectId, configured);
     const approver = await approverOf(pool, access.projectId);
     let check = null;
     if (checks !== undefined && configured !== undefined) {
-      const { files, problems } = await problemsOf(checks, access.projectId, configured);
+      const { files, problems } = await problemsOf(checks, access.projectId);
       const revision = await currentRevision(pool, access.projectId);
       const spec = revision === 0 ? null : await readApprovedSpec(pool, access.projectId, revision);
       const nodes = new Map(spec?.graph.nodes.map((n) => [n.id, n]) ?? []);
@@ -170,6 +150,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
     "/projects/:projectId/checks/commits",
     async (req, reply) => {
       const access = await projectAccess(deps, req, req.params.projectId, "room.create");
+      requireDashboard(access);
       return ok(reply, { commits: (await checksNow()?.commits(access.projectId)) ?? [] });
     },
   );
@@ -191,7 +172,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
       if (body.expectedDigest !== configured.digest) {
         throw new PilotError("CONFLICT", "this is not the check you reviewed", ["DIGEST_MISMATCH"]);
       }
-      const { problems } = await problemsOf(checks, access.projectId, configured);
+      const { problems } = await problemsOf(checks, access.projectId);
       const [first] = problems;
       if (first !== undefined) {
         throw new PilotError("CONFLICT", "the check cannot be approved as it is", [
