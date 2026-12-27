@@ -13,6 +13,8 @@ Each accepted relevant snapshot supersedes queued older candidates; cancel a run
 ## Private assembly algorithm
 Prepare a private bare Git object store containing B. For each overlay create a private index from B, write validated blobs/deletions/modes and form a synthetic commit parented by B. Assemble in stable session-ID order using merge-tree or equivalent private-tree operations; aggregate commits preserve ancestry to B. Never write a synthetic ref/index into a participant's checkout. If two overlays contain identical changes, deduplicate naturally; different changes to the same lines create a conflict finding. Three-way tests must prove that independent cumulative changes survive the chosen ancestry construction. Do not claim all pairwise compatibility from one arbitrary ordering.
 
+A path one participant saved must come out of the assembly exactly as saved, and nothing nobody saved may change: where Git would follow one participant's rename and move another's edit, the assembly is a conflict. A saved name Git will not store (`git~1`, `.git.`) refuses the run.
+
 ## Check profile
 The project lead approves a profile containing an immutable runner image digest, fixed executable plus argv arrays, relative working directories, check IDs/acceptance mappings, timeouts, CPU/memory/PID limits and test fixture digest. No shell strings from a graph/model request. Install dependencies during an operator-controlled image build; runtime checks use offline preinstalled dependencies and disabled network. A lockfile/profile mismatch yields setup_required, not an automatic internet-enabled install.
 

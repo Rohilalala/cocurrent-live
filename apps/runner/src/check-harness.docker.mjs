@@ -162,6 +162,8 @@ const failed = (result, log) => {
 
 const absent = (file) => `assert.equal(fs.existsSync('${file}'), false);`;
 
+const one = (command) => ({ candidate: ['src'], commands: [command] });
+
 describe('the starting harness (real container)', () => {
   test('a working change passes and a broken one fails, each command named', async () => {
     const good = await check({ 'src/cart.mjs': `${GOOD}// saved\n` });
@@ -412,7 +414,6 @@ test('what reached the test', () => { ${expectation} });
 
   test('a check.json with any mistake is never a pass, and says which in plain words', async () => {
     const ok = { name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true };
-    const one = (command) => ({ candidate: ['src'], commands: [command] });
     const none = { name: 'x', run: ['node', '-e', '0'] };
     for (const [config, words] of [
       [{ commands: [ok] }, /`candidate` is a list/],

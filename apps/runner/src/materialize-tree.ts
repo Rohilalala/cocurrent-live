@@ -291,7 +291,7 @@ function* planLinks(
   // A part that is no link is taken as an ordinary folder, whether or not it exists.
   for (const [path, target] of links) {
     const at = path.split('/').slice(0, -1);
-    const pending = target.split('/').reverse(); // the next part is the last
+    const pending = target.split('/').toReversed(); // the next part is the last
     let hops = 0;
     while (pending.length > 0) {
       if ((steps += 1) > MAX_LINK_STEPS) {
@@ -310,7 +310,7 @@ function* planLinks(
       const through = links.get(next);
       if (through !== undefined) {
         if ((hops += 1) > MAX_LINK_HOPS) refuse(path, 'goes round in a loop');
-        pending.push(...through.split('/').reverse());
+        pending.push(...through.split('/').toReversed());
         continue;
       }
       const alias = spelled.get(folded(next));

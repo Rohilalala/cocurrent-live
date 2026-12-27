@@ -318,6 +318,13 @@ export function demoFixtureDigest(files: readonly { path: string; sha256: string
   }), 'utf8'));
 }
 
+/**
+ * File names and other people's text with every control and direction character written out, so
+ * none of it acts on the page or terminal that shows a reason.
+ */
+const visible = (text: string): string => text.replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu,
+  (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
+
 /** An error as its author worded it, Git's included. FOR THE LOGS ONLY: it can name server folders. */
 const ownWords = (error: unknown): string =>
   `${String(error)} ${(error as { detail?: { stderr?: string } })?.detail?.stderr ?? ''}`.trim();
@@ -646,7 +653,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   // THE REASON REACHES THE CUSTOMER and never holds a path of this server, so it takes no words from
   // Git, Node or Docker. Those go to `detail`, which is kept in the logs for the operator.
   const refuse = (status: DemoStatus, setupReason: string, detail = ''): DemoRunResult =>
-    ({ candidateDigest, attemptId, status, checks: [], logs: publicLogs(detail, '', 1 << 16), setupReason });
+    ({ candidateDigest, attemptId, status, checks: [], logs: publicLogs(detail, '', 1 << 16),
+      setupReason: visible(setupReason) });
 
   for (const [label, value] of [['work folder (privateRoot)', privateRoot], ['trusted files folder (trustedRoot)', trustedRoot],
     ['starting repository (baselineRepository)', baselineRepository]] as const) {
@@ -669,8 +677,13 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   // The SUPPLIED profile must be the one the job pins. Recomputing a digest over
   // whatever profile arrived only proves the pair is self-consistent, so the
   // job's own pinned digest is what the recomputation must equal.
-  if (!SHA256_HEX.test(String(job.checkProfileDigest))
-      || demoCheckProfileDigest(profile) !== String(job.checkProfileDigest)) {
+  let supplied: string;
+  try {
+    supplied = demoCheckProfileDigest(profile);
+  } catch {
+    return refuse('setup_required', operator('holds a value that is not a whole number or text where one belongs'));
+  }
+  if (supplied !== String(job.checkProfileDigest)) {
     return refuse('setup_required', "the server's check is not the one approved for this room; "
       + 'the operator needs to configure the approved one, or the approver needs to approve the new one');
   }
@@ -807,7 +820,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     // A conflict has NO runnable tree, so nothing is materialized or executed.
     return {
       candidateDigest, attemptId, status: 'conflict', checks: [],
-      logs: publicLogs(assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n'),
+      logs: publicLogs(visible(assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n')),
         '', Number((profile.limits as Record<string, unknown>).maxOutputBytes)),
     };
   }

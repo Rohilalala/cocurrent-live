@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPrivateStore, importBaselineInterruptible } from '../proof/assembly.mjs';
+import { treeRecord, writeBlob, writeTree } from './tree-crafting.mjs';
 import { createParticipantRepo, commitOnBranch } from '../proof/fixtures.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
 import {
@@ -138,10 +139,12 @@ async function prepare(baseline, changes = { 'src/a.ts': 'export const a = 2;\n'
   mkdirSync(blobsDir, { recursive: true });
   const source = over.source ?? createParticipantRepo(path.join(dir, 'baseline'), baseline);
   const files = Object.entries(changes).map(([rel, content]) => {
+    if (content === null) return { path: rel, operation: 'delete', sha256: null, size: 0, mode: '100644' };
     const bytes = Buffer.from(content);
     writeFileSync(path.join(blobsDir, sha256Hex(bytes)), bytes);
     return { path: rel, operation: 'upsert', sha256: sha256Hex(bytes), size: bytes.byteLength, mode: '100644' };
   });
+  files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   const ids = { projectId: 'proj.shop', epochId: 'epoch.1' };
   const manifest = {
     protocolVersion: '0.2.0', ...ids, sessionId: 'session.a', baseCommit: source.baseCommit,
@@ -268,6 +271,26 @@ describe('what an accepted check gets', () => {
     assert.match(result.logs, /invalid mount/);
   });
 
+  test('a cancel while the starting commit is being fetched stops the fetch', async () => {
+    const source = createParticipantRepo(path.join(SCRATCH, 'cancelled-fetch'), BASE);
+    const store = createPrivateStore(path.join(SCRATCH, 'cancelled-fetch.git'));
+    const controller = new AbortController();
+    const fetching = importBaselineInterruptible(
+      store, source.repoPath, source.baseCommit, source.baseCommit, {}, controller.signal);
+    controller.abort();
+    await assert.rejects(fetching);
+  });
+
+  test('a limit that is not a whole number is refused, not thrown', async () => {
+    const profile = { ...PROFILE, limits: { ...PROFILE.limits, cpus: 1.5 } };
+    const { result, plan } = await prepare(BASE, undefined, { options: {
+      profile,
+    } });
+    assert.equal(result.status, 'setup_required');
+    assert.match(result.setupReason, /not a whole number/);
+    assert.equal(plan, null);
+  });
+
   test('fetching the starting commit does not hold the event loop', async () => {
     const source = createParticipantRepo(path.join(SCRATCH, 'async'), BASE);
     const store = createPrivateStore(path.join(SCRATCH, 'async.git'));
@@ -275,5 +298,53 @@ describe('what an accepted check gets', () => {
     setImmediate(() => { turned = true; });
     await importBaselineInterruptible(store, source.repoPath, source.baseCommit, source.baseCommit, {});
     assert.ok(turned, 'nothing else could run while git fetched');
+  });
+});
+
+describe('what was saved is what is checked, or nothing is', () => {
+  const refused = async (baseline, changes, reason, over) => {
+    const { result, plan } = await prepare(baseline, changes, over);
+    assert.equal(result.status, 'setup_required', `${result.status} ${result.logs}`);
+    assert.match(result.setupReason, reason);
+    assert.equal(plan, null);
+    return result;
+  };
+
+  // Git leaves these out of the index, says so on stderr and exits 0.
+  for (const name of ['src/git~1/x.test.mjs', 'git~1', 'src/.git./x', 'src/.GIT/x', 'src/.g\u200cit/x']) {
+    test(`a saved file Git will not store is named: ${JSON.stringify(name)}`, async () => {
+      await refused(BASE, { [name]: 'x\n' }, /is a file name Git cannot store.*rename it/);
+    });
+  }
+
+  test('a file and a folder of one name do not lose a side, saved or over the starting commit', async () => {
+    await refused(BASE, { x: '1\n', 'x/y': '2\n' }, /x is a file name Git cannot store, or one that is also used as a folder/);
+    await refused(BASE, { 'src/a.ts/y': '2\n' }, /src\/a\.ts.*also used as a folder/);
+    // Deleting the file first is how it becomes a folder.
+    const { result } = await prepare(BASE, { 'src/a.ts': null, 'src/a.ts/y': '2\n' });
+    assert.equal(result.status, 'passed', result.setupReason);
+  });
+
+  test('a starting commit that lists a name twice, or as a file and a folder, is refused', async () => {
+    const dir = path.join(SCRATCH, 'crafted');
+    execFileSync('git', ['init', '-q', dir]);
+    const store = path.join(dir, '.git');
+    const one = writeBlob(store, Buffer.from('1\n'));
+    const inner = writeTree(store, [treeRecord('100644', 'z', writeBlob(store, Buffer.from('2\n')))]);
+    for (const [records, reason] of [
+      [[treeRecord('100644', 'f', one), treeRecord('100644', 'f', writeBlob(store, Buffer.from('3\n')))], /starting commit lists f twice/],
+      [[treeRecord('100644', 'a', one), treeRecord('40000', 'a', inner)], /starting commit holds a/],
+    ]) {
+      const tree = writeTree(store, records, { literally: true });
+      const baseCommit = execFileSync('git', ['--git-dir', store, '-c', 'user.name=t', '-c', 'user.email=t@t',
+        'commit-tree', tree, '-m', 'x']).toString().trim();
+      execFileSync('git', ['--git-dir', store, 'update-ref', 'refs/heads/main', baseCommit]);
+      await refused(null, { new: 'n\n' }, reason, { source: { repoPath: dir, baseCommit } });
+    }
+  });
+
+  test('a file name in a reason is written out, so none of it acts where it is shown', async () => {
+    const result = await refused(BASE, { 'a\u202eb\u009b/git~1': 'x\n' }, /a\\u\{202E\}b\\u\{9B\}/);
+    assert.doesNotMatch(result.setupReason, /[\u202e\u009b]/);
   });
 });
