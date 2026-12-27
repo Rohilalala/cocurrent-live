@@ -207,6 +207,8 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     ops.register(app, operator, {
       pool: appPool,
       storage,
+      // As the pilot server with its checks service (D07): the alert rules name these gauges.
+      checksService: () => ({ up: true, waitingForSpace: 0 }),
       // Every read fresh, so a flip is visible on the next request.
       cacheMs: 0,
       readiness: async () => [
