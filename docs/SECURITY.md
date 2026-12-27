@@ -92,7 +92,7 @@ Room work never holds the last two connections, so requests that take no room lo
 | Symlinks and other non-file modes | same; `apps/runner/src/materialize-*.test.mjs` | 100644 and 100755 are admitted |
 | Oversized blobs, overlays, manifests | `abuse-matrix.integration.ts` | The exact limit is admitted |
 | Deep, poisoned, malformed JSON | same | The server keeps serving |
-| Stalled requests | `apps/server/test/abuse-deadline.e2e.ts` | A gap, asserted: see the file |
+| Stalled requests | `apps/server/test/pilot-serve-verification.e2e.ts` (the shipped entry point closes a stalled body within `COCURRENT_REQUEST_TIMEOUT_MS`) | The same request is counted and logged as a timeout |
 | Too many large requests, slow rooms, a full pool | `apps/server/test/heavy-limit.integration.ts` | Other members and companies are served; the count returns to zero after every ending |
 | Cross-company and cross-project ids on every registered route | `apps/server/test/isolation-routes.integration.ts` (a new route without a row fails it) | The rightful caller gets the expected status for the same ids |
 | NUL and traversal selectors on every parameterised route | `abuse-matrix.integration.ts` | The sweep reaches real handlers |

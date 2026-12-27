@@ -1,5 +1,5 @@
 # Purpose
-GitHub Actions workflows: `ci.yml` (build, typecheck, lint, unit tests), `ci-database.yml` (integration and container tests), `rehearsal.yml` (backup and restore) and `promotion.yml` (branch-flow guard for staging and production). Branch flow is defined in docs/ENVIRONMENTS.md.
+GitHub Actions workflows: `ci.yml` (build, typecheck, lint, unit tests), `ci-database.yml` (integration and container tests), `rehearsal.yml` (backup and restore), `e2e.yml` (the server's end-to-end suites) and `promotion.yml` (branch-flow guard for staging and production). Branch flow is defined in docs/ENVIRONMENTS.md.
 
 # Run / test
 Workflows run on GitHub. Check syntax locally with `git diff --check`; reproduce a CI step by running the same command from the repository root.
