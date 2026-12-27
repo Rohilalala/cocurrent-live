@@ -22,7 +22,7 @@ import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapsho
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
-import { LayoutError, layOut, makeFolders, readCheckFile, unchecked, type CheckFile, type PathList } from './check-file.ts';
+import { LayoutError, layOut, makeFolders, readCheckFile, type CheckFile, type PathList, type Unchecked } from './check-file.ts';
 
 export type DemoStatus =
   | 'passed' | 'failed' | 'conflict' | 'setup_required' | 'incomplete' | 'cancelled';
@@ -892,12 +892,20 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   }
 
   let materialized;
+  let notChecked: Unchecked = {};
   try {
     // The project as the check sees it: with a check.json, laid out with the protected files.
-    const tree = check === null ? assembled.tree : await layOut({
-      store, tree: assembled.tree, check, indexFile: join(privateRoot, `layout-${attemptId}.index`), signal,
-      guarded: guardedPaths(trustedFiles).map((path) => ({ path, source: join(trustedRoot, 'protected', path) })),
-    });
+    let tree = assembled.tree;
+    if (check !== null) {
+      ({ tree, notChecked } = await layOut({
+        store, tree, check, indexFile: join(privateRoot, `layout-${attemptId}.index`), signal,
+        guarded: guardedPaths(trustedFiles).map((path) => ({ path, source: join(trustedRoot, 'protected', path) })),
+        saved: snapshots.flatMap(({ manifest }) => {
+          const { sessionId, files } = manifest as { sessionId: string; files: { path: string }[] };
+          return files.map(({ path }) => ({ path, sessionId }));
+        }),
+      }));
+    }
     materialized = await materializeTreeInterruptible({
       store, tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
       limits: TREE_LIMITS,
@@ -920,11 +928,6 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   if (isAborted(signal)) {
     return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
   }
-
-  const notChecked = check === null ? {} : unchecked(check, guardedPaths(trustedFiles), snapshots.flatMap(({ manifest }) => {
-    const { sessionId, files } = manifest as { sessionId: string; files: { path: string }[] };
-    return files.map(({ path }) => ({ path, sessionId }));
-  }));
 
   // ---- real container execution -----------------------------------------
   const limits = profile.limits as Record<string, unknown>;

@@ -3,7 +3,7 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +16,7 @@ import {
   CHECK_LIMIT_RANGES, DEMO_NODE_IMAGES, checkProfileViolation, demoCheckProfileDigest, demoFixtureDigest,
   runDemoCandidate,
 } from './demo-runner.ts';
-import { unchecked } from './check-file.ts';
+import { fateOf, unchecked } from './check-file.ts';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const SCHEMA = JSON.parse(readFileSync(path.join(REPO, 'specs/check-profile.schema.json'), 'utf8'));
@@ -490,6 +490,9 @@ const folds = (name, other) => {
   return existsSync(path.join(probe, other));
 };
 
+/** A list of paths that one participant saved, as the result gives it. */
+const saidBy = (...names) => ({ paths: names.map((name) => ({ path: name, sessions: ['session.a'] })), count: names.length });
+
 describe('the project as a check with a check.json sees it', () => {
   const config = { candidate: ['src', 'lib/one.mjs'], writable: ['node_modules/.cache'],
     commands: [making('dist', 'src/gen'), { ...run, produces: ['dist'] }] };
@@ -580,7 +583,6 @@ describe('the project as a check with a check.json sees it', () => {
   const before = { ...BASE, 'src/b.ts': 'b', 'package.json': '{ }', 'test/cart.test.mjs': 'was', 'README.md': 'r' };
   const accounted = { 'src/a.ts': null, 'src/new.ts': 'n', 'package.json': '{"a":1}', 'test/cart.test.mjs': null,
     'README.md': 'R', 'docs/x.md': 'x', 'dist/x.js': 'x', 'src/package.json': '{}' };
-  const saidBy = (...names) => ({ paths: names.map((name) => ({ path: name, sessions: ['session.a'] })), count: names.length });
 
   test('a run that looked at everything saved passes, and names what the operator\'s files replaced', async () => {
     const { result } = await laid(whole, { base: before, protect: operators, changes: accounted });
@@ -611,16 +613,65 @@ describe('the project as a check with a check.json sees it', () => {
     assert.deepEqual(result.leftOut, saidBy('src/case.mjs/x', 'src/tests'));
   });
 
+  // A saved file at a folder above what the check writes or the operator protects is not in the
+  // project, so it may not count as looked at.
+  for (const [name, command, guard, more, changes] of [
+    ['a file at the parent of a produced folder', making('src/a/b/dist'), {}, {}, { 'src/a': 'a file' }],
+    ['a file at a produced folder', making('src/a'), {}, {}, { 'src/a': 'a file' }],
+    ['a file at the parent of a protected file', ok, { 'src/a/b/c.mjs': '1' }, {}, { 'src/a': 'a file' }],
+    ['a deletion at the parent of a protected file', ok, { 'src/a/b.mjs': '1' }, { 'src/a': 'was' }, { 'src/a': null }],
+  ]) {
+    test(`not looked at: ${name}`, async () => {
+      const { result } = await laid({ candidate: ['src'], commands: [command] },
+        { protect: guard, base: { ...BASE, ...more }, changes });
+      assert.equal(result.status, 'incomplete', result.setupReason);
+      assert.deepEqual(result.leftOut, saidBy('src/a'));
+    });
+  }
+
+  test('every saved path has exactly one fate, and the project and the lists say the same', async () => {
+    const sweep = { candidate: ['src'], ignored: ['docs', 'src/package.json'], commands: [making('src/gen/out', 'dist')] };
+    const guard = { 'package.json': '{}', 'src/judge.test.mjs': '1', 'src/tests/one.mjs': '1' };
+    // No two of these are a file and a folder of one name; the cases above are those.
+    const expected = {
+      taken: ['src/a.ts', 'src/new.ts', 'src/b.ts'],
+      replaced: ['package.json', 'src/judge.test.mjs'],
+      built: ['dist/x.js', 'src/gen/out/y.js'],
+      ignored: ['docs/x.md', 'src/package.json'],
+      'left out': ['app/cart.ts', 'src/node_modules/z.js', 'src/tests'],
+    };
+    const changes = Object.fromEntries(Object.values(expected).flat().map((name) => [name, `${name} saved`]));
+    changes['src/b.ts'] = null;
+    const fate = fateOf({ ...sweep, produces: ['src/gen/out', 'dist'], folders: ['src/gen/out', 'dist'] },
+      Object.keys(guard));
+    const listedOnce = Object.values(expected).flat();
+    assert.equal(new Set(listedOnce).size, listedOnce.length);
+    for (const [where, names] of Object.entries(expected)) {
+      for (const name of names) assert.equal(fate(name), where, name);
+    }
+    const { result, candidate } = await laid(sweep, { base: { ...BASE, 'src/b.ts': 'b' }, protect: guard, changes });
+    assert.equal(result.status, 'incomplete', result.setupReason);
+    assert.deepEqual(result.leftOut.paths.map((entry) => entry.path), expected['left out']);
+    assert.deepEqual(result.replaced.paths.map((entry) => entry.path), expected.replaced);
+    // As saved, or gone when deleted; and no saved bytes anywhere else.
+    for (const [name, content] of Object.entries(changes)) {
+      const file = path.join(candidate, name);
+      const there = existsSync(file) && lstatSync(file).isFile() ? readFileSync(file, 'utf8') : null;
+      if (expected.taken.includes(name)) assert.equal(there, content, name);
+      else assert.notEqual(there, content, name);
+    }
+  });
+
   test('twenty paths are named, in byte order, each with everyone who saved it', () => {
-    const check = { candidate: ['src'], produces: [], ignored: [] };
+    const fate = fateOf({ candidate: ['src'], produces: [], ignored: [], folders: [] }, []);
     const names = [...Array.from({ length: 25 }, (_, i) => `x/${String(i).padStart(2, '0')}`), 'Z', '\ufffd', '\u{1f600}'];
     const saved = names.flatMap((name) => [{ path: name, sessionId: 'session.b' }, { path: name, sessionId: 'session.a' },
       { path: name, sessionId: 'session.a' }]);
-    const { leftOut } = unchecked(check, [], saved);
+    const { leftOut } = unchecked(fate, saved);
     assert.equal(leftOut.count, 28);
     assert.deepEqual(leftOut.paths.map((entry) => entry.path), ['Z', ...names.slice(0, 19)]);
     assert.deepEqual(leftOut.paths[0].sessions, ['session.a', 'session.b']);
-    assert.deepEqual(unchecked(check, [], [{ path: '\u{1f600}', sessionId: 's' }, { path: '\ufffd', sessionId: 's' }])
+    assert.deepEqual(unchecked(fate, [{ path: '\u{1f600}', sessionId: 's' }, { path: '\ufffd', sessionId: 's' }])
       .leftOut.paths.map((entry) => entry.path), ['\ufffd', '\u{1f600}']);
   });
 
