@@ -32,6 +32,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * A refused capture must not leave the last admitted snapshot current. The companion reports
@@ -265,15 +266,14 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner,
-      runnerConfig: {
+      checks: testChecks({
         baselineRepository: base.dir,
         trustedRoot: base.dir,
         trustedInventory: [],
         privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc-blocked-private-"))),
         imageRef: `fixture@sha256:${"0".repeat(64)}`,
         profile: DEMO_PROFILE as unknown as CheckProfile,
-      },
+      }, runner),
     });
     server = await startServer(pool, verification);
     for (const [who, task, path] of [

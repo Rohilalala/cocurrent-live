@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import type { CheckProfile } from "@cocurrent/contracts";
+import type { Pool } from "pg";
+import { COMMIT_PATTERN, visible } from "../collab/checks.js";
 import { appendEvent } from "../collab/events.js";
 import { activeClaims } from "../collab/intents.js";
 import { contributionsOf, endParticipation } from "../collab/lifecycle.js";
@@ -18,9 +21,10 @@ import {
   requireUuid,
   type PilotDeps,
 } from "../pilot/routes.js";
-import { can } from "./access.js";
+import { can, type Access } from "./access.js";
+import { approvalOf } from "./checks.js";
 import { inTransaction } from "./members.js";
-import { people, projectAccess } from "./routes.js";
+import { approverOf, people, projectAccess } from "./routes.js";
 
 /**
  * Rooms in the dashboard (docs/company-dashboard/SPEC.md D8, D9). A PM opens a room at the
@@ -34,6 +38,100 @@ import { people, projectAccess } from "./routes.js";
  */
 
 type RoomRoute = { Params: { projectId: string; roomId: string } };
+
+/** The commit a room would start from: the one asked for, else the branch's newest. */
+async function startingCommit(deps: PilotDeps, access: Access, requested: unknown) {
+  if (requested !== undefined) {
+    if (access.actor.kind === "device") {
+      throw invalid("a coding session does not choose the starting commit");
+    }
+    if (typeof requested !== "string" || !COMMIT_PATTERN.test(requested)) {
+      throw invalid("baseCommit must be a full commit hash");
+    }
+  }
+  const checks = deps.collab?.verification?.checks;
+  const configured = checks?.configured(access.projectId);
+  if (checks === undefined || configured === undefined) return { configured, commit: null };
+  if (requested === undefined) {
+    return { configured, commit: (await checks.commits(access.projectId))[0] ?? null };
+  }
+  const commit = await checks.find(access.projectId, requested);
+  if (commit?.onBranch !== true) {
+    throw new PilotError("CONFLICT", "that commit is not on the project's baseline branch", [
+      "COMMIT_NOT_ON_BRANCH",
+    ]);
+  }
+  return { configured, commit };
+}
+
+interface Pins {
+  readonly epochId: string;
+  readonly baseCommit: string;
+  readonly profileDigest: string;
+}
+
+async function recordPin(pool: Pool, access: Access, roomId: string, pins: Pins): Promise<void> {
+  const who = await people(pool, [access.actor.userId]);
+  await recordActivity(pool, {
+    projectId: access.projectId,
+    action: "room.pinned",
+    actorKind: access.actor.kind,
+    actorId: access.actor.userId,
+    actorLabel: who.get(access.actor.userId)?.name ?? "someone",
+    subjectRef: `room:${roomId}`,
+    detail: {
+      baseCommit: pins.baseCommit,
+      profileDigest: pins.profileDigest,
+      epochId: pins.epochId,
+    },
+  });
+}
+
+/** What a room is checked against, or why it is not and whether this person can change that. */
+async function roomChecksView(deps: PilotDeps, access: Access, room: RoomRow) {
+  const checks = deps.collab?.verification?.checks;
+  const configured = checks?.configured(access.projectId);
+  const approval = await approvalOf(deps.pool, access.projectId, configured);
+  const approver = await approverOf(deps.pool, access.projectId);
+  let pinned = null;
+  if (room.base_commit !== null) {
+    const row = (
+      await deps.pool.query<{
+        profile: CheckProfile;
+        profile_digest: string;
+        approved_by_user: string;
+        approved_at: Date;
+      }>(
+        `SELECT profile, profile_digest, approved_by_user, approved_at
+           FROM collab_check_profiles WHERE id = $1 AND pilot_project_id = $2`,
+        [room.profile_id, access.projectId],
+      )
+    ).rows[0];
+    const commit = await checks?.find(access.projectId, room.base_commit);
+    const by = await people(deps.pool, row === undefined ? [] : [row.approved_by_user], true);
+    pinned = {
+      baseCommit: room.base_commit,
+      subject: commit?.subject ?? null,
+      committedAt: commit?.at ?? null,
+      check:
+        row === undefined
+          ? null
+          : {
+              digest: row.profile_digest,
+              commands: row.profile.commands.map((c) => visible([c.executable, ...c.argv].join(" "))),
+              approvedBy: by.get(row.approved_by_user)?.name ?? null,
+              approvedAt: row.approved_at,
+              configured: row.profile_digest === configured?.digest,
+            },
+    };
+  }
+  return {
+    state: approval.state,
+    approver: approver?.name ?? null,
+    canPin: room.state === "open" && room.base_commit === null && can(access, "room.create"),
+    pinned,
+  };
+}
 
 /**
  * Participants whose person can still act: a current membership and an enabled account. Someone
@@ -85,7 +183,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
   app.post<{ Params: { projectId: string } }>("/projects/:projectId/rooms", async (req, reply) => {
     const access = await projectAccess(deps, req, req.params.projectId, "room.create", true);
     const body = bodyObject(req);
-    rejectUnknown(body, ["title"]);
+    rejectUnknown(body, ["title", "baseCommit"]);
     const title = requireString(body, "title", 200);
     const member = await pool.query<{ id: string }>(
       "SELECT id FROM pilot_memberships WHERE project_id = $1 AND user_id = $2",
@@ -93,9 +191,11 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     );
     const memberId = member.rows[0]?.id;
     if (memberId === undefined) throw notFound("no such project");
+    // Git is asked before anything is locked.
+    const start = await startingCommit(deps, access, body.baseCommit);
     const id = randomUUID();
     const ws = `ws.${id}`;
-    const specRevision = await inTransaction(pool, async (db) => {
+    const { specRevision, pins, unchecked } = await inTransaction(pool, async (db) => {
       // An approval holds the lead row while it advances the open rooms; waiting on it here means
       // a room is never inserted behind an approval that cannot see it.
       await db.query("SELECT 1 FROM collab_project_leads WHERE pilot_project_id = $1 FOR SHARE", [
@@ -119,12 +219,37 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         ws,
         wireId.member(memberId),
       ]);
+      // Under the lead lock: an approval of the check committed before this is seen here.
+      const approval = await approvalOf(db, access.projectId, start.configured);
+      const pins =
+        approval.profileId === null || start.commit === null
+          ? null
+          : {
+              epochId: `epoch.${randomUUID()}`,
+              baseCommit: start.commit.commit,
+              subject: start.commit.subject,
+              profileId: approval.profileId,
+              profileDigest: start.configured?.digest ?? "",
+            };
       await db.query(
-        `INSERT INTO collab_rooms (id, project_id, pilot_project_id, title, spec_revision)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [id, ws, access.projectId, title, revision],
+        `INSERT INTO collab_rooms
+           (id, project_id, pilot_project_id, title, spec_revision, epoch_id, base_commit, profile_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          id,
+          ws,
+          access.projectId,
+          title,
+          revision,
+          pins?.epochId ?? null,
+          pins?.baseCommit ?? null,
+          pins?.profileId ?? null,
+        ],
       );
-      return revision;
+      // Why this room has no checks, for the answer: the check's own state, or the branch.
+      const unchecked =
+        pins !== null ? null : approval.state === "approved" ? "no_commit" : approval.state;
+      return { specRevision: revision, pins, unchecked };
     });
     const who = await people(pool, [access.actor.userId]);
     await recordActivity(pool, {
@@ -136,7 +261,82 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       subjectRef: `room:${id}`,
       detail: { title, specRevision },
     });
-    return ok(reply, { id, roomId: ws, specRevision }, 201);
+    if (pins !== null) await recordPin(pool, access, id, pins);
+    return ok(
+      reply,
+      {
+        id,
+        roomId: ws,
+        specRevision,
+        checks:
+          pins === null
+            ? { pinned: null, reason: unchecked }
+            : { pinned: { baseCommit: pins.baseCommit, subject: pins.subject }, reason: null },
+      },
+      201,
+    );
+  });
+
+  /** A room opened without checks is set up later, once. A new starting commit is a new room. */
+  app.post<RoomRoute>("/projects/:projectId/rooms/:roomId/pins", async (req, reply) => {
+    const access = await projectAccess(deps, req, req.params.projectId, "room.create", true);
+    const roomId = requireUuid(req.params.roomId, "roomId");
+    const body = bodyObject(req);
+    rejectUnknown(body, ["baseCommit"]);
+    const found = await pool.query<{ project_id: string }>(
+      "SELECT project_id FROM collab_rooms WHERE id = $1 AND pilot_project_id = $2",
+      [roomId, access.projectId],
+    );
+    const ws = found.rows[0]?.project_id;
+    if (ws === undefined) throw notFound("no such room");
+    const start = await startingCommit(deps, access, body.baseCommit);
+    const refuse = (message: string, reason: string) =>
+      new PilotError("CONFLICT", message, [reason]);
+    const pins = await withRoomLock(pool, roomId, access.actor.userId, async (db) => {
+      const room = await db.query<{ state: string; epoch_id: string | null }>(
+        "SELECT state, epoch_id FROM collab_rooms WHERE id = $1",
+        [roomId],
+      );
+      if (room.rows[0]?.state !== "open") throw refuse("this room is closed", "ROOM_CLOSED");
+      if (room.rows[0]?.epoch_id !== null) {
+        throw refuse("this room already has its checks; open a new room instead", "ROOM_PINNED");
+      }
+      const approval = await approvalOf(db, access.projectId, start.configured);
+      if (start.configured === undefined) {
+        throw refuse("no check is configured for this project", "CHECKS_NOT_CONFIGURED");
+      }
+      if (approval.profileId === null) {
+        throw refuse("the configured check is not approved", "CHECK_NOT_APPROVED");
+      }
+      if (start.commit === null) {
+        throw refuse("the baseline branch has no readable commit", "COMMIT_NOT_ON_BRANCH");
+      }
+      const pins = {
+        epochId: `epoch.${randomUUID()}`,
+        baseCommit: start.commit.commit,
+        subject: start.commit.subject,
+        profileId: approval.profileId,
+        profileDigest: start.configured.digest,
+      };
+      const bumped = await db.query<{ revision: string }>(
+        `UPDATE collab_rooms
+            SET epoch_id = $2, base_commit = $3, profile_id = $4, revision = revision + 1
+          WHERE id = $1 RETURNING revision`,
+        [roomId, pins.epochId, pins.baseCommit, pins.profileId],
+      );
+      // How sessions already in the room learn it: the event log their companions and hooks read.
+      await appendEvent(db, roomId, {
+        type: "room.checks_on",
+        audience: { kind: "all" },
+        subjectRef: `room:${ws}`,
+        revision: Number(bumped.rows[0]?.revision ?? 0),
+        summary: `Checks are on for this room. Start your companion so saved work is checked: cocurrent-pilot companion --room ${ws}`,
+      });
+      return pins;
+    });
+    await recordPin(pool, access, roomId, pins);
+    deps.collab?.verification?.poke(roomId, "pinned");
+    return ok(reply, { pinned: { baseCommit: pins.baseCommit, subject: pins.subject } });
   });
 
   app.get<RoomRoute>("/projects/:projectId/rooms/:roomId", async (req, reply) => {
@@ -150,11 +350,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       );
       const room = found.rows[0];
       if (room === undefined) throw notFound("no such room");
-      const verification = await roomVerificationView(
-        db,
-        room,
-        deps.collab?.verification?.runnerReady() ?? false,
-      );
+      const verification = await roomVerificationView(db, room, deps.collab?.verification?.checks);
       const members = await db.query<{
         id: string;
         user_id: string;
@@ -241,7 +437,9 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     const nameOf = (participantId: string) =>
       who.get(byParticipant.get(wireId.participant(participantId)) ?? "") ?? null;
     const { room, verification } = view;
+    const checks = await roomChecksView(deps, access, room);
     return ok(reply, {
+      checks,
       room: {
         id: room.id,
         roomId: room.project_id,

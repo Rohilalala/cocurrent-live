@@ -896,3 +896,36 @@ export async function approveCheckProfile(
     return { profileId, profileDigest: row.profile_digest, replayed: false };
   });
 }
+
+/**
+ * The approver approves the check the server is configured with for this project: one transaction
+ * under the lead lock, so a double click or a repeat makes one row. `profile` comes from the
+ * operator's checks file, never from the caller.
+ */
+export async function approveConfiguredCheck(
+  pool: Pool,
+  principal: SpecPrincipal,
+  input: { readonly pilotProjectId: string; readonly profile: CheckProfile },
+): Promise<{ profileDigest: string; replayed: boolean }> {
+  refuseDevice(principal);
+  const { pilotProjectId, profile } = input;
+  const profileDigest = checkProfileDigest(profile);
+  return inApproval(pool, async (db) => {
+    const leadUserId = await lockDesignatedLead(db, pilotProjectId);
+    await authorizeLead(db, principal, leadUserId, pilotProjectId);
+    const prior = await db.query(
+      `SELECT 1 FROM collab_check_profiles
+        WHERE pilot_project_id = $1 AND profile_digest = $2 AND state = 'approved'`,
+      [pilotProjectId, profileDigest],
+    );
+    if ((prior.rowCount ?? 0) > 0) return { profileDigest, replayed: true };
+    await db.query(
+      `INSERT INTO collab_check_profiles
+         (id, pilot_project_id, profile, profile_digest, submitted_by_user, state,
+          approved_by_user, approved_at)
+       VALUES ($1, $2, $3::jsonb, $4, $5, 'approved', $5, now())`,
+      [randomUUID(), pilotProjectId, JSON.stringify(profile), profileDigest, principal.userId],
+    );
+    return { profileDigest, replayed: false };
+  });
+}

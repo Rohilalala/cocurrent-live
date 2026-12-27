@@ -59,6 +59,7 @@ import {
   type Companion,
   type Operator,
 } from "./support/e2e-harness.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * M4's real-process proof (ACCEPTANCE A09-A13, A19, A56, A60; A07 and A20's companion half).
@@ -374,8 +375,7 @@ describe.skipIf(DATABASE_URL === "")(
       verification = new CollabVerification({
         pool,
         databaseUrl: DATABASE_URL,
-        runner,
-        runnerConfig: operator.config,
+        checks: testChecks(operator.config, runner),
         onEvent: (event, payload) => schedulerEvents.push({ event, ...payload, at: Date.now() }),
       });
       server = await startServer(pool, verification);
@@ -923,8 +923,7 @@ describe.skipIf(DATABASE_URL === "")(
         const own = new CollabVerification({
           pool,
           databaseUrl: DATABASE_URL,
-          runner,
-          runnerConfig: config,
+          checks: testChecks(config, runner),
         });
         const second = await startServer(pool, own);
         cleanup.push(async () => {

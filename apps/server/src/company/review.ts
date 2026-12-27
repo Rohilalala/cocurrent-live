@@ -145,7 +145,7 @@ async function sessionsOn(db: Db, projectId: string, taskIds: readonly string[])
  * right now. A slot whose holder is no longer a PM or engineer reads as no approver. Password
  * attempts share one budget per person (5 in 15 minutes), cleared by a correct one.
  */
-async function requireDecider(pool: Db, access: Access, password: unknown): Promise<string> {
+export async function requireDecider(pool: Db, access: Access, password: unknown): Promise<string> {
   if (access.actor.kind !== "user") {
     throw forbidden("approving and rejecting are human acts in the dashboard");
   }
@@ -160,7 +160,7 @@ async function requireDecider(pool: Db, access: Access, password: unknown): Prom
   return userId;
 }
 
-async function actorLabel(pool: Db, access: Access): Promise<string> {
+export async function actorLabel(pool: Db, access: Access): Promise<string> {
   const res = await pool.query<{ username: string }>(
     "SELECT username FROM pilot_users WHERE id = $1",
     [access.actor.userId],

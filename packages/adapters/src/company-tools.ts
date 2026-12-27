@@ -240,15 +240,38 @@ async function share(c: CompanyContext, args: Record<string, unknown>): Promise<
   ].join("\n");
 }
 
+/** What a new room is checked against, in words. An older server says nothing. */
+function roomChecks(checks?: {
+  pinned: { baseCommit: string; subject: string } | null;
+  reason: string | null;
+}): string {
+  if (checks === undefined) return "checks: unknown";
+  if (checks.pinned !== null) {
+    // The subject is other people's text: isolated, so it cannot reorder the words around it.
+    return `checks start from the newest commit ${checks.pinned.baseCommit} (\u2068${checks.pinned.subject}\u2069)`;
+  }
+  const why: Record<string, string> = {
+    not_configured: "no check is configured (the person who runs the server adds one)",
+    not_approved: "the configured check is not approved (the project's approver does that)",
+    changed: "the check changed since it was approved (the approver approves it again)",
+    no_commit: "the baseline branch could not be read (ask the person who runs the server)",
+  };
+  return `opened without checks: ${why[checks.reason ?? ""] ?? "they are not set up"}`;
+}
+
 async function rooms(c: CompanyContext, title: unknown): Promise<string> {
   if (title !== undefined) {
-    const r = await pilotRequest<{ roomId: string; specRevision: number }>(
+    const r = await pilotRequest<{
+      roomId: string;
+      specRevision: number;
+      checks?: { pinned: { baseCommit: string; subject: string } | null; reason: string | null };
+    }>(
       c.http,
       "POST",
       `${project(c)}/rooms`,
       { title: text(title, "title") },
     );
-    return `opened room ${r.roomId} at approved revision ${String(r.specRevision)}; join it with project.join`;
+    return `opened room ${r.roomId} at approved revision ${String(r.specRevision)}; ${roomChecks(r.checks)}; join it with project.join`;
   }
   const list = await pilotRequest<{
     rooms: {

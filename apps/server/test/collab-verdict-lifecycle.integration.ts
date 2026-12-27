@@ -39,6 +39,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * CC-010: the verdict and contribution lifecycle under deterministic interleavings
@@ -141,15 +142,14 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     const v = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner: fakeRunner,
-      runnerConfig: {
+      checks: testChecks({
         baselineRepository,
         trustedRoot: baselineRepository,
         trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
         privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc010-private-"))),
         imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
         profile: DEMO_PROFILE as unknown as CheckProfile,
-      },
+      }, fakeRunner),
     });
     verifications.push(v);
     return v;

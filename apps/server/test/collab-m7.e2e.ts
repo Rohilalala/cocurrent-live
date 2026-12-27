@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -54,6 +54,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * M7's real-process proof (ACCEPTANCE A33, A37, A38, A53-A55, A39's leave half and A56 (b)).
@@ -527,8 +528,7 @@ describe.skipIf(DATABASE_URL === "")(
       verification = new CollabVerification({
         pool,
         databaseUrl: DATABASE_URL,
-        runner,
-        runnerConfig: operator.config,
+        checks: testChecks(operator.config, runner),
       });
       server = await startServer(pool, verification);
       relay = await startRelay(server.origin);
@@ -555,7 +555,7 @@ describe.skipIf(DATABASE_URL === "")(
       const options = {
         databaseUrl: DATABASE_URL,
         dataDir,
-        runnerConfig: join(dirname(operator.baseline), "runner-config.json"),
+        runnerConfig: operator.configFile,
         port: 0,
       };
       const first = await startServerChild(options);

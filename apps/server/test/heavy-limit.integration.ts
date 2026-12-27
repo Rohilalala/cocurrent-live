@@ -36,6 +36,7 @@ import {
   type Device,
   type M4Fixture,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * CC-024: the cap on one member's heavy requests in flight (src/pilot/inflight.ts) and the
@@ -1080,16 +1081,15 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     const verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner: () => new Promise(() => {}),
       // Nothing here is read before a run, and no run is waited for.
-      runnerConfig: {
+      checks: testChecks({
         baselineRepository: dataDir,
         trustedRoot: dataDir,
         trustedInventory: [],
         privateRoot: dataDir,
         imageRef: `fixture@sha256:${"0".repeat(64)}`,
         profile: DEMO_PROFILE as unknown as CheckProfile,
-      },
+      }, () => new Promise(() => {})),
     });
     const prepared = async () =>
       (await pool.query("SELECT 1 FROM collab_candidate_selections WHERE room_id = $1", [quiet.id]))

@@ -46,6 +46,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * CC-021 slice 4: the operator expiry. Real routes and a disposable PostgreSQL database; age is a
@@ -675,15 +676,14 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     const v = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner: fakeRunner,
-      runnerConfig: {
+      checks: testChecks({
         baselineRepository: repository,
         trustedRoot: repository,
         trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
         privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "expiry-private-"))),
         imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
         profile: DEMO_PROFILE as unknown as CheckProfile,
-      },
+      }, fakeRunner),
     });
     verifications.push(v);
     const verify = async () => {

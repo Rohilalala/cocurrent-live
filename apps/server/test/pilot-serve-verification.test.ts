@@ -59,22 +59,33 @@ async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
   return { code, stderr, dir };
 }
 
-function configFile(dir: string, overrides: Record<string, unknown>): string {
-  const path = join(dir, `runner-config-${Object.keys(overrides).join("-")}.json`);
-  writeFileSync(
-    path,
-    JSON.stringify({
-      baselineRepository: dir,
-      trustedRoot: dir,
-      trustedInventory: [{ path: "x", sha256: "0".repeat(64) }],
-      privateRoot: join(dir, "private"),
-      imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
-      profile: DEMO_PROFILE,
-      ...overrides,
-    }),
-  );
+const PROJECT = "11111111-1111-4111-8111-111111111111";
+const OTHER_PROJECT = "22222222-2222-4222-8222-222222222222";
+
+function entry(dir: string, overrides: Record<string, unknown> = {}) {
+  return {
+    pilotProjectId: PROJECT,
+    baselineRef: "refs/heads/main",
+    baselineRepository: dir,
+    trustedRoot: dir,
+    trustedInventory: [{ path: "x", sha256: "0".repeat(64) }],
+    privateRoot: join(dir, "private"),
+    imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
+    profile: DEMO_PROFILE,
+    ...overrides,
+  };
+}
+
+let written = 0;
+function listFile(dir: string, list: unknown): string {
+  written += 1;
+  const path = join(dir, `runner-config-${String(written)}.json`);
+  writeFileSync(path, JSON.stringify(list));
   return path;
 }
+
+const configFile = (dir: string, overrides: Record<string, unknown>) =>
+  listFile(dir, [entry(dir, overrides)]);
 
 describe("pilot-serve-cli verification composition (CC-005)", () => {
   it("refuses to start with neither a runner config nor the explicit opt-out", async () => {
@@ -125,6 +136,56 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
       });
       expect(code, key).toBe(2);
       expect(stderr, key).toMatch(new RegExp(`${key} is not a directory`));
+    }
+  });
+
+  it("refuses a checks file that is not a list of one entry per project and per check", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cc012-cfg-"));
+    const second = { pilotProjectId: OTHER_PROJECT };
+    const otherProfile = { ...DEMO_PROFILE, profileId: "profile.other" };
+    for (const [path, pattern] of [
+      [listFile(dir, entry(dir)), /must be a list/],
+      [
+        listFile(dir, [entry(dir), entry(dir, { profile: otherProfile })]),
+        /two entries for project/,
+      ],
+      [listFile(dir, [entry(dir), entry(dir, second)]), /two entries with one check digest/],
+      [listFile(dir, ["entry"]), /must be objects/],
+      [configFile(dir, { pilotProjectId: "not-a-project" }), /pilotProjectId/],
+      [configFile(dir, { pilotProjectId: undefined }), /pilotProjectId/],
+      [configFile(dir, { trustedInventory: [] }), /trustedInventory/],
+      [configFile(dir, { trustedInventory: [{ path: 1 }] }), /trustedInventory/],
+      [configFile(dir, { profile: { profileId: "x" } }), /not a valid check profile/],
+      [configFile(dir, { privateRoot: "relative" }), /privateRoot/],
+      ...[
+        undefined,
+        "main",
+        "refs/tags/v1",
+        "refs/heads/",
+        "refs/heads/-x/..",
+        "refs/heads/a..b",
+        "refs/heads/a b",
+        "refs/heads/a@{1}",
+        "refs/heads/a~1",
+        "refs/heads/a^",
+        "refs/heads/a.lock",
+        "--all",
+      ].map((ref) => [configFile(dir, { baselineRef: ref }), /baselineRef/] as const),
+    ] as const) {
+      const { code, stderr } = await start({ COCURRENT_COLLAB_RUNNER_CONFIG: path });
+      expect(code, path).toBe(2);
+      expect(stderr, path).toMatch(pattern);
+    }
+    // Two projects with their own checks, and an empty list (before the first project exists),
+    // are accepted: the start goes on to the closed database port.
+    for (const list of [
+      [entry(dir), entry(dir, { ...second, profile: otherProfile })],
+      [],
+      [entry(dir, { baselineRef: "refs/heads/release/1.x" })],
+    ]) {
+      await expect(
+        start({ COCURRENT_COLLAB_RUNNER_CONFIG: listFile(dir, list) }),
+      ).rejects.toThrow(/ECONNREFUSED/);
     }
   });
 
