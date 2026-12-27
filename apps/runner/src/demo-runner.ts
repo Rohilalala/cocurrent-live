@@ -49,8 +49,9 @@ export interface DemoRunResult {
   readonly moreClashes?: number;
   /** With `keepPrinted`, for a check that ran and did not pass: what it printed, NOT yet cleaned. */
   readonly printed?: Printed;
-  /** The container could not be removed; `logs` says so too. For the operator. */
+  /** The container could not be removed, and which one that is. For the operator. */
   readonly cleanupFailed?: boolean;
+  readonly containerId?: string;
 }
 
 /** `end` is null when `start` is everything; otherwise what lay between the two was not kept. */
@@ -508,7 +509,7 @@ const KEEP_START = (4 + 8) << 10;
 const KEEP_END = (28 + 8) << 10;
 
 /** The first and the last bytes of a stream, holding little more than those. */
-function ends(): { add(chunk: Buffer): void; printed(): Printed } {
+export function outputEnds(): { add(chunk: Buffer): void; printed(): Printed } {
   const start: Buffer[] = [];
   const end: Buffer[] = [];
   let started = 0;
@@ -542,7 +543,7 @@ function ends(): { add(chunk: Buffer): void; printed(): Printed } {
  * HTTP server would stall. Every docker invocation here is asynchronous.
  */
 function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20, giveUp?: AbortSignal,
-  both?: ReturnType<typeof ends>): Promise<{
+  both?: ReturnType<typeof outputEnds>): Promise<{
   status: number | null; stdout: Buffer; stderr: Buffer; timedOut: boolean; truncated: boolean;
 }> {
   return new Promise((resolve) => {
@@ -704,7 +705,7 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   const onAbort = (): void => { void end('cancelled'); };
   signal?.addEventListener('abort', onAbort, { once: true });
 
-  const both = ends();
+  const both = outputEnds();
   const attached = await docker(['start', '-a', containerId], plan.timeoutMs, plan.maxOutputBytes, attach.signal,
     both);
   signal?.removeEventListener('abort', onAbort);
@@ -1047,7 +1048,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   const outcome = await (options.containerRunner ?? runContainer)(plan, signal);
 
   const logs = publicLogs(outcome.stdout, outcome.stderr, plan.maxOutputBytes, outcome.truncated, outcome.cleanupFailed);
-  const cleanup = outcome.cleanupFailed ? { cleanupFailed: true } : {};
+  const cleanup = outcome.cleanupFailed
+    ? { cleanupFailed: true, ...(outcome.containerId === null ? {} : { containerId: outcome.containerId }) } : {};
   const notPassed = (termination = outcome.termination) => ({
     ...cleanup,
     reason: whyNotPassed({ ...outcome, termination }, limits),
@@ -1056,7 +1058,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
 
   if (!outcome.started) {
     if (outcome.termination === 'cancelled') {
-      return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs, assembledTree: assembled.tree };
+      return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs, assembledTree: assembled.tree,
+        ...cleanup };
     }
     // Docker's own words can hold server paths; they are in the logs. The expiry command finds these
     // reasons by their first words.

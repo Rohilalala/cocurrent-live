@@ -18,7 +18,7 @@ export const HIDDEN = "[a line holding a credential was removed]";
 const KEY_BEGINS = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY|---- BEGIN SSH2 /;
 const KEY_ENDS = /-----END [A-Z0-9 ]*PRIVATE KEY|---- END SSH2 /;
 /** A line that can be a key's own: base64, an armor header or nothing. */
-const KEY_LINE = /[A-Za-z0-9+/]{16,}|^\s*$|^[A-Za-z-]+: /;
+const KEY_LINE = /[A-Za-z0-9+/]{16,}|^\s*$|^(Proc-Type|DEK-Info|Comment|Version|Charset|Hash): /;
 
 /** The lines with every one that holds a credential, and a private key from end to end, replaced. */
 function hide(lines: string[]): string[] {

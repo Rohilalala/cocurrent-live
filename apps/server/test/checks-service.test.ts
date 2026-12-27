@@ -13,7 +13,7 @@ import { createServer as createHttpServer, request } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { checkProfileDigest, type CheckProfile, type RunnerJob } from "@cocurrent/contracts";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { checkProfileViolation, demoFixtureDigest } from "../../runner/src/demo-runner.ts";
 import { main } from "../src/checks-serve-cli.js";
 import {
@@ -25,7 +25,8 @@ import {
 } from "../src/checks-service.js";
 import { remoteChecks } from "../src/collab/checks-client.js";
 import { Turns } from "../src/collab/turns.js";
-import { readChecksFile, type CheckEntry } from "../src/collab/checks.js";
+import { CLEANUP_FAILED, readChecksFile, type CheckEntry } from "../src/collab/checks.js";
+import { createOperability } from "../src/operability.js";
 import { DEMO_PROFILE } from "./support/m4-fixture.js";
 
 /**
@@ -243,6 +244,77 @@ const until = async (what: string, done: () => boolean | Promise<boolean>) => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
+
+describe("what leaves the service of a run", () => {
+  /** A service that logs as the shipped one does, and everything it wrote, to the log or past it. */
+  async function logged(op: ReturnType<typeof operator>, answers: Record<string, unknown>[]) {
+    const lines: string[] = [];
+    const keep = (line: unknown) => {
+      lines.push(String(line));
+      return true;
+    };
+    for (const stream of [process.stderr, process.stdout]) {
+      const write = vi.spyOn(stream, "write").mockImplementation(keep);
+      cleanups.push(() => write.mockRestore());
+    }
+    const s = await started([op.entry], {
+      runner: standIn({ runDemoCandidate: async () => ({ checks: [], ...answers.shift() }) }).module,
+      logging: createOperability("test", { write: keep }).serverOptions,
+    });
+    const about = () =>
+      lines
+        .join("")
+        .split("\n")
+        .filter((line) => line.includes(PROJECT) && line.includes('"detail"'));
+    return { s, lines, about };
+  }
+
+  test("never the operator's words, which go to its log, one line, cleaned and short", async () => {
+    const op = operator(folder());
+    const token = ["gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].join("");
+    const detail = `/srv/secret-folder: \u001b[31mdenied\u001b[0m\n{"level":"forged"}\n${token}\n`;
+    const { s, lines, about } = await logged(op, [
+      { status: "setup_required", logs: detail + "x".repeat(5_000), setupReason: "why" },
+    ]);
+
+    const answer = (await send(s.socket, RUN, runBody(op))).body;
+    expect(answer).toEqual({ status: "setup_required", checks: [], setupReason: "why" });
+    expect(about()).toHaveLength(1);
+    const entry = JSON.parse(about()[0]!) as Record<string, string>;
+    expect(entry).toMatchObject({ level: "warn", msg: "a check needs the operator" });
+    expect(entry["detail"]).toHaveLength(2_000);
+    expect(entry["detail"]!.startsWith('/srv/secret-folder: denied\n{"level":"forged"}\n[a line')).toBe(
+      true,
+    );
+    expect(lines.join("")).not.toContain(token);
+    expect(lines.join("")).not.toContain("\u001b");
+  });
+
+  test("what the project's code printed is stored cleaned and never logged, clean-up failed or not", async () => {
+    const op = operator(folder());
+    const mark = "MARK-printed-by-the-project";
+    const { s, lines, about } = await logged(op, [
+      {
+        status: "failed",
+        logs: `${mark}\n[container cleanup did not complete; see the owned container id]`,
+        cleanupFailed: true,
+        containerId: "c0ffee",
+        printed: { start: Buffer.from(`\u001b[31m${mark}\u001b[0m\n`), end: null },
+      },
+      { status: "passed", logs: mark, printed: { start: Buffer.from(mark), end: null } },
+    ]);
+
+    const failed = (await send(s.socket, RUN, runBody(op))).body;
+    expect(failed).toEqual({ status: "failed", checks: [], output: `${mark}\n` });
+    expect((await send(s.socket, RUN, runBody(op))).body).toEqual({ status: "passed", checks: [] });
+    expect(lines.join("")).not.toContain(mark);
+    expect(about()).toHaveLength(1);
+    expect(JSON.parse(about()[0]!)).toMatchObject({
+      containerId: "c0ffee",
+      detail: CLEANUP_FAILED,
+    });
+  });
+});
 
 describe("a broken-into web server can only have an approved check run on saved files", () => {
   test("everything a run is made of is the service's own", async () => {

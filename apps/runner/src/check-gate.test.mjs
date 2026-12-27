@@ -14,7 +14,7 @@ import { createParticipantRepo, commitOnBranch } from '../proof/fixtures.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
 import {
   CHECK_LIMIT_RANGES, DEMO_NODE_IMAGES, checkProfileViolation, demoCheckProfileDigest, demoFixtureDigest,
-  runDemoCandidate,
+  outputEnds, runDemoCandidate,
 } from './demo-runner.ts';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -614,5 +614,117 @@ describe('the saved files folder is written by another process', () => {
   test('the container carries the label its owner gave', async () => {
     const { plan } = await prepare(BASE, undefined, { options: { containerLabel: 'io.cocurrent.checks=abc' } });
     assert.equal(plan.createArgv[plan.createArgv.indexOf('--label') + 1], 'io.cocurrent.checks=abc');
+  });
+});
+
+describe('what a check that did not pass leaves behind', () => {
+  const PRINTED = { start: Buffer.from('not ok'), end: null };
+  const ran = (over) => () => ({ started: true, exitCode: 1, stdout: '', stderr: '', termination: null,
+    truncated: false, containerId: 'fake', cleanupFailed: false, printed: PRINTED, outOfMemory: false, ...over });
+  const resultOf = async (over, options = { keepPrinted: true }) =>
+    (await prepare(BASE, undefined, { options: { containerRunner: ran(over), ...options } })).result;
+
+  test('why, in words, with the limit where there is one; and what it printed', async () => {
+    for (const [over, status, reason] of [
+      [{}, 'failed', 'the check ended with exit code 1'],
+      [{ exitCode: null, termination: 'timeout' }, 'incomplete', 'it ran out of time: the check may take 600 s'],
+      [{ outOfMemory: true }, 'failed', 'it ran out of memory: the check may use 4096 MiB'],
+      [{ exitCode: null, termination: 'did_not_finish' }, 'incomplete', 'it was stopped before it finished'],
+      [{ exitCode: null, termination: 'cancelled' }, 'cancelled', 'it was stopped before it finished'],
+    ]) {
+      const result = await resultOf(over);
+      assert.deepEqual([result.status, result.reason, result.printed], [status, reason, PRINTED]);
+    }
+  });
+
+  test('a pass leaves neither, and only a caller that cleans it gets what was printed', async () => {
+    const passed = await resultOf({ exitCode: 0, outOfMemory: true });
+    assert.deepEqual([passed.status, passed.reason, passed.printed], ['passed', undefined, undefined]);
+    const unasked = await resultOf({}, {});
+    assert.deepEqual([unasked.status, unasked.printed], ['failed', undefined]);
+  });
+
+  test('a container that could not be removed is named in a field of its own', async () => {
+    for (const over of [{}, { exitCode: 0 }]) {
+      const result = await resultOf({ ...over, cleanupFailed: true, containerId: 'c0ffee' });
+      assert.deepEqual([result.cleanupFailed, result.containerId], [true, 'c0ffee']);
+    }
+    const clean = await resultOf({ containerId: 'c0ffee' });
+    assert.deepEqual([clean.cleanupFailed, clean.containerId], [undefined, undefined]);
+  });
+
+  test('both ends of the output are kept, and no more than those', () => {
+    const small = outputEnds();
+    small.add(Buffer.from('a'.repeat(20_000)));
+    small.add(Buffer.from('b'.repeat(20_000)));
+    assert.equal(small.printed().end, null);
+    assert.equal(small.printed().start.toString(), 'a'.repeat(20_000) + 'b'.repeat(20_000));
+    const long = outputEnds();
+    long.add(Buffer.from('FIRST'));
+    for (let i = 0; i < 1000; i += 1) long.add(Buffer.alloc(7_000, 'x'));
+    long.add(Buffer.from('LAST'));
+    const { start, end } = long.printed();
+    assert.deepEqual([start.byteLength, end.byteLength], [12 << 10, 36 << 10]);
+    assert.equal(start.subarray(0, 5).toString(), 'FIRST');
+    assert.equal(end.subarray(-4).toString(), 'LAST');
+    const once = outputEnds();
+    once.add(Buffer.concat([Buffer.alloc(1 << 20, 'y'), Buffer.from('LAST')]));
+    assert.equal(once.printed().end.byteLength, 36 << 10);
+    assert.equal(once.printed().end.subarray(-4).toString(), 'LAST');
+  });
+
+  /** Several participants' changes over one starting commit; the container must never be planned. */
+  async function combine(baseline, changesBySession) {
+    const dir = path.join(SCRATCH, `run-${counter += 1}`);
+    const source = createParticipantRepo(path.join(dir, 'baseline'), baseline);
+    const ids = { projectId: 'proj.shop', epochId: 'epoch.1' };
+    const snapshots = Object.entries(changesBySession).map(([sessionId, changes]) => {
+      const blobsDir = path.join(dir, sessionId);
+      mkdirSync(blobsDir, { recursive: true });
+      const files = Object.entries(changes).map(([rel, content]) => {
+        const bytes = Buffer.from(content);
+        writeFileSync(path.join(blobsDir, sha256Hex(bytes)), bytes);
+        return { path: rel, operation: 'upsert', sha256: sha256Hex(bytes), size: bytes.byteLength, mode: '100644' };
+      }).toSorted((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+      const manifest = {
+        protocolVersion: '0.2.0', ...ids, sessionId, baseCommit: source.baseCommit,
+        sequence: 1, specRevision: 1, intentRevision: 1, manifestHash: '', files,
+      };
+      manifest.manifestHash = manifestHash(manifest);
+      return { manifest, blobsDir };
+    });
+    return runDemoCandidate({
+      job: {
+        policyVersion: '0.2.0', ...ids, baseCommit: source.baseCommit, specRevision: 1,
+        checkProfileDigest: demoCheckProfileDigest(PROFILE), runnerImageDigest: IMAGE,
+        imageIdentityKind: 'registry-manifest',
+        participants: snapshots.map(({ manifest }) =>
+          ({ sessionId: manifest.sessionId, manifestHash: manifest.manifestHash, sequence: 1 })),
+      },
+      attemptId: `gate-${counter}`, snapshots, baselineRepository: source.repoPath,
+      privateRoot: path.join(dir, 'private'), trustedRoot: TRUSTED, trustedInventory: INVENTORY,
+      profile: PROFILE, imageRef: REF, containerRunner: () => assert.fail('a conflict has nothing to run'),
+    });
+  }
+
+  test('a conflict names each file that clashes and whose saved work touches it, at most 20', async () => {
+    const names = Array.from({ length: 23 }, (_, i) => `src/f${String(i).padStart(2, '0')}.ts`);
+    const all = (text) => Object.fromEntries(names.map((name) => [name, text]));
+    const result = await combine(all('0\n'), {
+      'session.a': { ...all('a\n'), 'src/only-a.ts': 'x\n' }, 'session.b': all('b\n'), 'session.c': { 'src/c.ts': 'c\n' },
+    });
+    assert.equal(result.status, 'conflict');
+    assert.equal(result.reason, 'the saved work cannot be combined: it clashes');
+    assert.deepEqual(result.clashes, names.slice(0, 20)
+      .map((name) => ({ path: name, sessions: ['session.a', 'session.b'] })));
+    assert.equal(result.moreClashes, 3);
+  });
+
+  test('a file against a folder is named as it was saved, and control characters are written out', async () => {
+    const result = await combine({ 'src/a.ts': '1\n' }, {
+      'session.a': { 'lib\u202e': 'a file\n' }, 'session.b': { 'lib\u202e/x.ts': 'in a folder\n' },
+    });
+    assert.equal(result.status, 'conflict', result.setupReason);
+    assert.deepEqual(result.clashes, [{ path: 'lib\\u{202E}', sessions: ['session.a', 'session.b'] }]);
   });
 });
