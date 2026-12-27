@@ -1402,6 +1402,11 @@ interface Refused {
   readonly detail: string;
 }
 
+const notCurrent = (why: string): Refused => ({
+  message: "you cannot finish on this check",
+  detail: `NOT_CURRENT: ${why}`,
+});
+
 /**
  * Why `sessionId` cannot finish on `last`, or null when it can (PLAN §7.10). The check must be
  * complete, passing, of the room's present context, starting commit, epoch and check, and must
@@ -1415,10 +1420,6 @@ function cannotFinish(
   last: StoredAttempt | null,
   sessionId: string,
 ): Refused | null {
-  const notCurrent = (why: string): Refused => ({
-    message: "you cannot finish on this check",
-    detail: `NOT_CURRENT: ${why}`,
-  });
   if (last === null) return notCurrent("no check of this room has finished yet");
   if (last.excluded.length > 0) {
     return {
