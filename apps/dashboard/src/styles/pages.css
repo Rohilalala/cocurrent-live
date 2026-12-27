@@ -108,7 +108,7 @@ a.row:hover { background: var(--surface-2); }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .hint { margin: 0; color: var(--text-3); font-size: 13px; }
 .input.area { height: auto; padding: 9px 12px; resize: vertical; line-height: 1.5; }
-select.input { padding-right: 8px; }
+select.input { padding-right: 8px; max-width: 100%; min-width: 0; }
 .input:disabled { background: var(--surface-2); color: var(--muted); }
 .relations { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px 14px; margin: 0; display: flex; flex-direction: column; gap: 10px; }
 .relations legend { padding: 0 6px; font-weight: 500; font-size: 12.5px; color: var(--text-2); }
@@ -119,6 +119,7 @@ select.input { padding-right: 8px; }
 .row-actions { display: flex; justify-content: flex-end; gap: 2px; flex-shrink: 0; width: 64px; }
 .row.static .btn-line { flex-shrink: 0; }
 .row-sub.wrap { white-space: normal; }
+.break { overflow-wrap: anywhere; min-width: 0; }
 .pad { padding: 12px 18px 0; }
 .banner { margin: 16px 0 0; }
 .notice { margin: 16px 0 0; padding: 10px 14px; border-radius: 10px; background: var(--ok-bg); border: 1px solid var(--ok-edge); color: var(--ok-text); font-size: 13.5px; }

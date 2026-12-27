@@ -1,5 +1,6 @@
 import {
   Cancel01Icon,
+  CheckmarkBadge01Icon,
   Comment01Icon,
   ComputerIcon,
   DashboardSpeed02Icon,
@@ -144,6 +145,11 @@ export function Sidebar({
                   to={{ name: "rooms", projectId: project.id }}
                   icon={UserMultiple02Icon}
                   label="Rooms"
+                />
+                <NavLink
+                  to={{ name: "checks", projectId: project.id }}
+                  icon={CheckmarkBadge01Icon}
+                  label="Checks"
                 />
                 <NavLink
                   to={{ name: "threads", projectId: project.id }}

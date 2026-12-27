@@ -171,7 +171,10 @@ describe.skipIf(DATABASE_URL === "")("the overview's room verdicts", () => {
       [fx.project, fx.lead],
     );
     const standIn = {
-      checks: { configured: () => ({ digest: fx.profileDigest }) },
+      checks: {
+        configured: () => ({ digest: fx.profileDigest }),
+        find: async () => null,
+      },
       admitted: () => undefined,
       poke: () => undefined,
     } as unknown as CollabVerification;
@@ -197,16 +200,19 @@ describe.skipIf(DATABASE_URL === "")("the overview's room verdicts", () => {
     verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      checks: testChecks({
-        baselineRepository: repository,
-        trustedRoot: repository,
-        trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
-        privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc031-private-"))),
-        imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      }, async () => {
-        throw new Error("results are recorded by the test");
-      }),
+      checks: testChecks(
+        {
+          baselineRepository: repository,
+          trustedRoot: repository,
+          trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+          privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc031-private-"))),
+          imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        async () => {
+          throw new Error("results are recorded by the test");
+        },
+      ),
     });
   }, 60_000);
 

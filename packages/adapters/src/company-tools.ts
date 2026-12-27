@@ -265,12 +265,7 @@ async function rooms(c: CompanyContext, title: unknown): Promise<string> {
       roomId: string;
       specRevision: number;
       checks?: { pinned: { baseCommit: string; subject: string } | null; reason: string | null };
-    }>(
-      c.http,
-      "POST",
-      `${project(c)}/rooms`,
-      { title: text(title, "title") },
-    );
+    }>(c.http, "POST", `${project(c)}/rooms`, { title: text(title, "title") });
     return `opened room ${r.roomId} at approved revision ${String(r.specRevision)}; ${roomChecks(r.checks)}; join it with project.join`;
   }
   const list = await pilotRequest<{

@@ -105,11 +105,9 @@ const SHOWN_TOTAL_BYTES = 512 * 1024;
  * character written out, so none of it acts on a page or a terminal. Newline and tab stay.
  */
 export const visible = (text: string): string =>
-  text
-    .replace(/\r\n/g, "\n")
-    .replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => {
-      return `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
-    });
+  text.replace(/\r\n/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => {
+    return `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+  });
 
 /** Parse the checks file. Throws TypeError with a plain reason. */
 export function readChecksFile(path: string): CheckEntry[] {
@@ -250,7 +248,10 @@ async function sha256Of(path: string): Promise<string> {
 }
 
 /** A regular file inside the trusted root, or null: never a link, never anything outside. */
-async function trustedFile(root: string, path: string): Promise<{ at: string; size: number } | null> {
+async function trustedFile(
+  root: string,
+  path: string,
+): Promise<{ at: string; size: number } | null> {
   try {
     const at = join(root, path);
     const stat = await lstat(at);
@@ -264,10 +265,7 @@ async function trustedFile(root: string, path: string): Promise<{ at: string; si
 
 export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRunner): RoomChecks {
   const byProject = new Map(
-    entries.map((e) => [
-      e.pilotProjectId,
-      { entry: e, digest: checkProfileDigest(e.profile) },
-    ]),
+    entries.map((e) => [e.pilotProjectId, { entry: e, digest: checkProfileDigest(e.profile) }]),
   );
   return {
     configured(pilotProjectId) {

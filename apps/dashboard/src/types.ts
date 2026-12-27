@@ -484,6 +484,7 @@ export type VerificationState =
   | "complete_failed";
 
 export interface RoomView {
+  readonly checks?: RoomChecksView;
   readonly room: {
     readonly id: string;
     readonly roomId: string;
@@ -537,4 +538,64 @@ export interface RoomView {
   readonly canClose: boolean;
   /** A PM may release a participant whose companion is absent (HD-C). */
   readonly canRelease: boolean;
+}
+
+export type CheckState = "not_configured" | "not_approved" | "approved" | "changed";
+
+export interface CheckFile {
+  readonly path: string;
+  readonly sha256: string;
+  readonly size: number | null;
+  readonly text: string | null;
+  readonly note: "mismatch" | "missing" | "credential" | "too_large" | "binary" | null;
+}
+
+export interface CheckView {
+  readonly state: CheckState;
+  readonly approver: string | null;
+  readonly canApprove: boolean;
+  /** The newest approval of this project's check: the configured one, or what it was before. */
+  readonly approval: { readonly by: string | null; readonly at: string } | null;
+  readonly check: {
+    readonly digest: string;
+    readonly profileId: string;
+    readonly image: string;
+    readonly baselineRef: string;
+    readonly commands: readonly {
+      readonly checkId: string;
+      readonly command: string;
+      readonly covers: readonly {
+        readonly id: string;
+        readonly title: string | null;
+        readonly requirements: readonly string[];
+      }[];
+    }[];
+    readonly limits: Readonly<Record<string, number | string>>;
+    readonly files: readonly CheckFile[];
+    readonly problems: readonly string[];
+  } | null;
+}
+
+export interface BranchCommit {
+  readonly commit: string;
+  readonly subject: string;
+  readonly at: string;
+}
+
+export interface RoomChecksView {
+  readonly state: CheckState;
+  readonly approver: string | null;
+  readonly canPin: boolean;
+  readonly pinned: {
+    readonly baseCommit: string;
+    readonly subject: string | null;
+    readonly committedAt: string | null;
+    readonly check: {
+      readonly digest: string;
+      readonly commands: readonly string[];
+      readonly approvedBy: string | null;
+      readonly approvedAt: string;
+      readonly configured: boolean;
+    } | null;
+  } | null;
 }

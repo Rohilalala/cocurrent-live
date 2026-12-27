@@ -8,13 +8,14 @@ import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { day, plural } from "../format.js";
 import { PageHead } from "../shell/Header.js";
-import type { RoomView, VerificationState } from "../types.js";
+import type { RoomChecksView, RoomView, VerificationState } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Link } from "../ui/Link.js";
 import { Dot, initials, type DotColor } from "../ui/Marks.js";
 import { SectionHead } from "../ui/Section.js";
 import { Empty, ErrorState, FormError, Loading, staleness } from "../ui/States.js";
+import { StartingCommit, whyUnchecked } from "./Checks.js";
 import { Discuss } from "./Threads.js";
 
 /** Verification in words. Only a current, complete pass is ever green (D8, slice 5.4). */
@@ -24,7 +25,7 @@ export const VERIFICATION: Record<
 > = {
   setup_required: {
     word: "Checks not set up",
-    text: "This room has no pinned baseline and check profile, or no runner, so nothing here is verified.",
+    text: "This room has no starting commit and approved check, or the server can't run it, so nothing here is verified.",
     dot: "grey",
   },
   awaiting_participants: {
@@ -85,6 +86,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
   const load = useApi<RoomView>(`/projects/${projectId}/rooms/${roomId}`, { live: true });
   const [closing, setClosing] = useState(false);
   const [releasing, setReleasing] = useState<RoomView["participants"][number] | null>(null);
+  const [settingUp, setSettingUp] = useState(false);
   const crumb = <Link to={{ name: "rooms", projectId }}>Rooms</Link>;
   if (load.state !== "ready") {
     return (
@@ -98,7 +100,8 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
       </>
     );
   }
-  const { room, participants, plan, handoffs, verification, canClose, canRelease } = load.data;
+  const { room, participants, plan, handoffs, verification, canClose, canRelease, checks } =
+    load.data;
   const { current } = load;
   const v = verdict(verification.state, current);
   // Setup reasons name server configuration; the headline already says checks aren't set up.
@@ -160,6 +163,15 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
             </ul>
           )}
         </section>
+
+        {checks !== undefined && (
+          <CheckedAgainst
+            projectId={projectId}
+            checks={checks}
+            closed={room.state === "closed"}
+            onSetUp={() => setSettingUp(true)}
+          />
+        )}
 
         <SectionHead icon={UserMultiple02Icon} aside={plural(participants.length, "session")}>
           Sessions
@@ -304,6 +316,17 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
           }}
         />
       )}
+      {settingUp && (
+        <SetUpChecks
+          projectId={projectId}
+          roomId={room.id}
+          onClose={() => setSettingUp(false)}
+          onDone={() => {
+            setSettingUp(false);
+            load.reload();
+          }}
+        />
+      )}
       {closing && (
         <CloseRoom
           projectId={projectId}
@@ -321,6 +344,125 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
         />
       )}
     </>
+  );
+}
+
+/** The commit and the approved check a room is checked with, or why it has none. */
+function CheckedAgainst({
+  projectId,
+  checks,
+  closed,
+  onSetUp,
+}: {
+  projectId: string;
+  checks: RoomChecksView;
+  closed: boolean;
+  onSetUp: () => void;
+}) {
+  const { pinned, state } = checks;
+  const link = <Link to={{ name: "checks", projectId }}>the Checks page</Link>;
+  return (
+    <>
+      <SectionHead icon={CheckListIcon}>Checked against</SectionHead>
+      <section className="card">
+        {pinned === null ? (
+          <div className="pad-all">
+            <p className="hint">
+              {closed
+                ? "This room was closed without checks."
+                : state === "approved"
+                  ? "This room opened without checks. It can be given them now."
+                  : whyUnchecked(state, checks.approver)}{" "}
+              See {link}.
+            </p>
+            {checks.canPin && state === "approved" && (
+              <button className="btn-line caps" type="button" onClick={onSetUp}>
+                Set up checks
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            <dl className="facts">
+              <dt>Starting commit</dt>
+              <dd className="wrap">
+                <span className="mono">{pinned.baseCommit}</span>
+                {pinned.subject !== null && (
+                  <>
+                    {" "}
+                    <bdi>{pinned.subject}</bdi>
+                    {pinned.committedAt !== null && `, ${day(pinned.committedAt)}`}
+                  </>
+                )}
+              </dd>
+              {pinned.check !== null && (
+                <>
+                  <dt>Check</dt>
+                  <dd className="mono wrap">{pinned.check.commands.join("; ")}</dd>
+                  <dt>Approved</dt>
+                  <dd>
+                    by <bdi>{pinned.check.approvedBy ?? "a former member"}</bdi> on{" "}
+                    {day(pinned.check.approvedAt)}, digest{" "}
+                    <span className="mono">{pinned.check.digest.slice(0, 12)}</span>. See {link}.
+                  </dd>
+                </>
+              )}
+            </dl>
+            {pinned.check !== null && !pinned.check.configured && !closed && (
+              <p className="pad-all hint">
+                The server is no longer configured with this check, so new work here isn't checked.
+                Open a new room.
+              </p>
+            )}
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+function SetUpChecks({
+  projectId,
+  roomId,
+  onClose,
+  onDone,
+}: {
+  projectId: string;
+  roomId: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [commit, setCommit] = useState<string>();
+  const pin = useAction(
+    useCallback(
+      (body: { baseCommit?: string }) =>
+        api(`/projects/${projectId}/rooms/${roomId}/pins`, { method: "POST", body }),
+      [projectId, roomId],
+    ),
+  );
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const done = await pin.run(commit === undefined ? {} : { baseCommit: commit });
+    if (done !== undefined) onDone();
+  };
+  return (
+    <Dialog open title="Set up checks" onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <p className="hint">
+          This is set once. To start from another commit later, open a new room.
+        </p>
+        <StartingCommit projectId={projectId} chosen={commit} onChange={setCommit} />
+        <FormError error={pin.error} />
+        <div className="modal-actions">
+          <button className="btn-line caps" type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn-dark caps" type="submit" disabled={pin.busy || commit === undefined}>
+            Set up checks
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

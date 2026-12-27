@@ -124,14 +124,17 @@ describe.skipIf(DATABASE_URL === "")("CC-019 companions coming back together", (
     verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      checks: testChecks({
-        baselineRepository: baseDir,
-        trustedRoot: baseDir,
-        trustedInventory: [],
-        privateRoot: realpathSync(mkdtempSync(join(scratch, "private-"))),
-        imageRef: `fixture@sha256:${"0".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      }, runner),
+      checks: testChecks(
+        {
+          baselineRepository: baseDir,
+          trustedRoot: baseDir,
+          trustedInventory: [],
+          privateRoot: realpathSync(mkdtempSync(join(scratch, "private-"))),
+          imageRef: `fixture@sha256:${"0".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        runner,
+      ),
     });
     server = await startServer(pool, verification);
     await listen();

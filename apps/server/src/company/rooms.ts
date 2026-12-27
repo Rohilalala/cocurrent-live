@@ -118,7 +118,9 @@ async function roomChecksView(deps: PilotDeps, access: Access, room: RoomRow) {
           ? null
           : {
               digest: row.profile_digest,
-              commands: row.profile.commands.map((c) => visible([c.executable, ...c.argv].join(" "))),
+              commands: row.profile.commands.map((c) =>
+                visible([c.executable, ...c.argv].join(" ")),
+              ),
               approvedBy: by.get(row.approved_by_user)?.name ?? null,
               approvedAt: row.approved_at,
               configured: row.profile_digest === configured?.digest,
@@ -140,6 +142,8 @@ async function roomChecksView(deps: PilotDeps, access: Access, room: RoomRow) {
  */
 const STILL_HERE = `JOIN pilot_memberships sm ON sm.id = p.member_id
   JOIN pilot_users su ON su.id = sm.user_id AND su.disabled_at IS NULL`;
+
+const refuse = (message: string, reason: string) => new PilotError("CONFLICT", message, [reason]);
 
 export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void {
   const { pool } = deps;
@@ -195,7 +199,11 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     const start = await startingCommit(deps, access, body.baseCommit);
     const id = randomUUID();
     const ws = `ws.${id}`;
-    const { specRevision, pins, unchecked } = await inTransaction(pool, async (db) => {
+    const {
+      specRevision,
+      pins: opened,
+      unchecked: why,
+    } = await inTransaction(pool, async (db) => {
       // An approval holds the lead row while it advances the open rooms; waiting on it here means
       // a room is never inserted behind an approval that cannot see it.
       await db.query("SELECT 1 FROM collab_project_leads WHERE pilot_project_id = $1 FOR SHARE", [
@@ -261,7 +269,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       subjectRef: `room:${id}`,
       detail: { title, specRevision },
     });
-    if (pins !== null) await recordPin(pool, access, id, pins);
+    if (opened !== null) await recordPin(pool, access, id, opened);
     return ok(
       reply,
       {
@@ -269,9 +277,9 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         roomId: ws,
         specRevision,
         checks:
-          pins === null
-            ? { pinned: null, reason: unchecked }
-            : { pinned: { baseCommit: pins.baseCommit, subject: pins.subject }, reason: null },
+          opened === null
+            ? { pinned: null, reason: why }
+            : { pinned: { baseCommit: opened.baseCommit, subject: opened.subject }, reason: null },
       },
       201,
     );
@@ -290,9 +298,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     const ws = found.rows[0]?.project_id;
     if (ws === undefined) throw notFound("no such room");
     const start = await startingCommit(deps, access, body.baseCommit);
-    const refuse = (message: string, reason: string) =>
-      new PilotError("CONFLICT", message, [reason]);
-    const pins = await withRoomLock(pool, roomId, access.actor.userId, async (db) => {
+    const set = await withRoomLock(pool, roomId, access.actor.userId, async (db) => {
       const room = await db.query<{ state: string; epoch_id: string | null }>(
         "SELECT state, epoch_id FROM collab_rooms WHERE id = $1",
         [roomId],
@@ -334,9 +340,9 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       });
       return pins;
     });
-    await recordPin(pool, access, roomId, pins);
+    await recordPin(pool, access, roomId, set);
     deps.collab?.verification?.poke(roomId, "pinned");
-    return ok(reply, { pinned: { baseCommit: pins.baseCommit, subject: pins.subject } });
+    return ok(reply, { pinned: { baseCommit: set.baseCommit, subject: set.subject } });
   });
 
   app.get<RoomRoute>("/projects/:projectId/rooms/:roomId", async (req, reply) => {

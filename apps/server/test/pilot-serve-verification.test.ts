@@ -183,9 +183,9 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
       [],
       [entry(dir, { baselineRef: "refs/heads/release/1.x" })],
     ]) {
-      await expect(
-        start({ COCURRENT_COLLAB_RUNNER_CONFIG: listFile(dir, list) }),
-      ).rejects.toThrow(/ECONNREFUSED/);
+      await expect(start({ COCURRENT_COLLAB_RUNNER_CONFIG: listFile(dir, list) })).rejects.toThrow(
+        /ECONNREFUSED/,
+      );
     }
   });
 

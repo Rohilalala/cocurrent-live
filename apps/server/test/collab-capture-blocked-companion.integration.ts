@@ -382,14 +382,17 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      checks: testChecks({
-        baselineRepository: base.dir,
-        trustedRoot: base.dir,
-        trustedInventory: [],
-        privateRoot: realpathSync(mkdtempSync(join(scratch, "private-"))),
-        imageRef: `fixture@sha256:${"0".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      }, runner),
+      checks: testChecks(
+        {
+          baselineRepository: base.dir,
+          trustedRoot: base.dir,
+          trustedInventory: [],
+          privateRoot: realpathSync(mkdtempSync(join(scratch, "private-"))),
+          imageRef: `fixture@sha256:${"0".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        runner,
+      ),
     });
     server = await startServer(pool, verification);
   }, 180_000);

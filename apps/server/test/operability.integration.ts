@@ -439,16 +439,19 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     const v = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      checks: testChecks({
-        baselineRepository,
-        trustedRoot: baselineRepository,
-        trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
-        privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc016-private-"))),
-        imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      }, async () => {
-        throw new Error("never run: this test records the result itself");
-      }),
+      checks: testChecks(
+        {
+          baselineRepository,
+          trustedRoot: baselineRepository,
+          trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+          privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc016-private-"))),
+          imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        async () => {
+          throw new Error("never run: this test records the result itself");
+        },
+      ),
     });
     verifications.push(v);
     const runtime = await v.runtimeFor(room.id);
@@ -580,14 +583,17 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
       const v = new CollabVerification({
         pool,
         databaseUrl: DATABASE_URL,
-        checks: testChecks({
-          baselineRepository,
-          trustedRoot: baselineRepository,
-          trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
-          privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc016-private-"))),
-          imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
-          profile: DEMO_PROFILE as unknown as CheckProfile,
-        }, runner),
+        checks: testChecks(
+          {
+            baselineRepository,
+            trustedRoot: baselineRepository,
+            trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+            privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc016-private-"))),
+            imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+            profile: DEMO_PROFILE as unknown as CheckProfile,
+          },
+          runner,
+        ),
       });
       verifications.push(v);
       return v;
@@ -701,6 +707,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
       .rows[0]?.status as string | undefined;
   const verifierOf = (
     runner: RoomRunner,
+    extra: Partial<ConstructorParameters<typeof CollabVerification>[0]> = {},
     config?: Parameters<typeof testChecks>[0],
   ) => {
     const v = new CollabVerification({
@@ -717,6 +724,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
         },
         runner,
       ),
+      ...extra,
     });
     verifications.push(v);
     return v;
@@ -901,6 +909,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
         lossRuns,
         dirs,
       ),
+      {},
       op.config,
     );
     v.poke(lossRoom.room.id, "startup");
@@ -923,6 +932,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
         shutRuns,
         dirs,
       ),
+      {},
       op.config,
     );
     let closing: Promise<void> | null = null;
@@ -938,7 +948,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     await until("shut down", () => closing !== null);
     await closing;
     expect(await resultOf(shutRuns[0])).toBeUndefined();
-    const restarted = verifierOf(realRunner(passes, shutRuns, dirs), op.config);
+    const restarted = verifierOf(realRunner(passes, shutRuns, dirs), {}, op.config);
     restarted.poke(shutRoom.room.id, "startup");
     await restarted.settle(shutRoom.room.id);
     expect(shutRuns).toEqual([shutRuns[0], shutRuns[0]]);

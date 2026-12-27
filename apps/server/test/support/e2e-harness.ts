@@ -111,14 +111,14 @@ export function buildOperator(
     configFile,
     JSON.stringify([
       {
-      pilotProjectId,
-      baselineRef: "refs/heads/main",
-      baselineRepository: baseline,
-      trustedRoot,
-      trustedInventory,
-      privateRoot: join(root, "private"),
-      imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
-      profile: DEMO_PROFILE,
+        pilotProjectId,
+        baselineRef: "refs/heads/main",
+        baselineRepository: baseline,
+        trustedRoot,
+        trustedInventory,
+        privateRoot: join(root, "private"),
+        imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
+        profile: DEMO_PROFILE,
       },
     ]),
   );

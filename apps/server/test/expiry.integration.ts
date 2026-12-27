@@ -676,14 +676,17 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     const v = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      checks: testChecks({
-        baselineRepository: repository,
-        trustedRoot: repository,
-        trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
-        privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "expiry-private-"))),
-        imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      }, fakeRunner),
+      checks: testChecks(
+        {
+          baselineRepository: repository,
+          trustedRoot: repository,
+          trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+          privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "expiry-private-"))),
+          imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        fakeRunner,
+      ),
     });
     verifications.push(v);
     const verify = async () => {
@@ -699,7 +702,11 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
       return ran.status;
     };
     const view = async () =>
-      (await roomVerificationView(pool, await freshRoom(pool, room.id), true)).verification;
+      (
+        await roomVerificationView(pool, await freshRoom(pool, room.id), {
+          configured: () => ({ digest: fx.profileDigest }) as never,
+        })
+      ).verification;
 
     const p1 = await backend(room);
     const p2 = await frontend(room);

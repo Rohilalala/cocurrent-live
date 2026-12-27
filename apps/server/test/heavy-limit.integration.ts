@@ -1082,14 +1082,17 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
       pool,
       databaseUrl: DATABASE_URL,
       // Nothing here is read before a run, and no run is waited for.
-      checks: testChecks({
-        baselineRepository: dataDir,
-        trustedRoot: dataDir,
-        trustedInventory: [],
-        privateRoot: dataDir,
-        imageRef: `fixture@sha256:${"0".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      }, () => new Promise(() => {})),
+      checks: testChecks(
+        {
+          baselineRepository: dataDir,
+          trustedRoot: dataDir,
+          trustedInventory: [],
+          privateRoot: dataDir,
+          imageRef: `fixture@sha256:${"0".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        () => new Promise(() => {}),
+      ),
     });
     const prepared = async () =>
       (await pool.query("SELECT 1 FROM collab_candidate_selections WHERE room_id = $1", [quiet.id]))
