@@ -58,10 +58,14 @@ export interface ChecksServiceOptions {
 export const checksLabel = (checksFile: string): string =>
   `io.cocurrent.checks=${createHash("sha256").update(checksFile).digest("hex").slice(0, 16)}`;
 
+/** The runner's gate on one entry: null, or what to change. The only place it is called. */
+const gate = (entry: CheckEntry, runner: RunnerModule): string | null =>
+  runner.checkProfileViolation(entry.profile, entry.imageRef, entry.trustedInventory);
+
 /** Every entry the gate refuses, one line each; [] for a file that can be run. */
 function refusals(entries: readonly CheckEntry[], runner: RunnerModule): string[] {
   return entries.flatMap((e) => {
-    const why = runner.checkProfileViolation(e.profile, e.imageRef, e.trustedInventory);
+    const why = gate(e, runner);
     const lost = (["baselineRepository", "trustedRoot"] as const)
       .filter((key) => !(statSync(e[key], { throwIfNoEntry: false })?.isDirectory() ?? false))
       .map((key) => `runner config ${key} is not a directory`);
@@ -80,7 +84,7 @@ export function loadChecks(checksFile: string, runner: RunnerModule): CheckEntry
 /** What only this process can look at, asked when a page or an approval asks. */
 export async function inspect(entry: CheckEntry, runner: RunnerModule): Promise<CheckProblem[]> {
   const problems: CheckProblem[] = [];
-  const why = runner.checkProfileViolation(entry.profile, entry.imageRef, entry.trustedInventory);
+  const why = gate(entry, runner);
   if (why !== null) {
     problems.push({
       code: why.includes("imageRef") ? "IMAGE_MISMATCH" : "HARNESS_CHANGED",
