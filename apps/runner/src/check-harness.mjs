@@ -23,6 +23,12 @@
 // it unless `produces` names the folder. Everything else in the places a command can write is
 // removed. After each, every process it left is killed and the protected files must be unchanged.
 //
+// package.json and node_modules never come from the candidate or from a command: only the protected
+// ones exist. A package.json there could name itself after a library and be what a test imports.
+// Inside a candidate folder tools still pick up OTHER files by themselves (tsconfig.json,
+// conftest.py, .babelrc and the like). Protected tests may live there, beside the code; a judge that
+// has to hold against hostile code belongs outside every candidate path.
+//
 // What this does NOT stop: the candidate runs as this user, and code that a command loads into the
 // process that judges it (a source file imported by a test) can change that verdict: replace the
 // assertions, write its own report, leave with 0. Where the code may be hostile, judge it from
@@ -62,22 +68,57 @@ const holdsFile = (path) => (entry(path)?.isDirectory()
   ? readdirSync(path).some((name) => holdsFile(join(path, name)))
   : entry(path)?.isFile() === true);
 
-const check = JSON.parse(readFileSync(join(import.meta.dirname, 'check.json'), 'utf8'));
+const PROOFS = ['minPassed', 'produces', 'exitCodeIsEnough'];
 const inside = (path) => typeof path === 'string' && !path.split('/').some((part) => ['', '.', '..'].includes(part));
-if (!(check.candidate?.length >= 1) || !check.candidate.every(inside)) {
-  throw new Error('check.json needs `candidate`: the paths to take from the saved work, such as ["src"]');
+const paths = (value) => Array.isArray(value) && value.length >= 1 && value.every(inside);
+const only = (value, keys) => typeof value === 'object' && value !== null && !Array.isArray(value)
+  && Object.keys(value).every((key) => keys.includes(key));
+
+/** What is wrong with check.json, in the words of whoever writes it; null when nothing is. */
+function mistake(check) {
+  if (!only(check, ['candidate', 'commands'])) return 'it is an object with `candidate` and `commands` and nothing else';
+  if (!paths(check.candidate)) {
+    return '`candidate` is a list of the paths to take from the saved work, such as ["src"]';
+  }
+  if (!Array.isArray(check.commands) || check.commands.length === 0) return '`commands` is a list of at least one command';
+  for (const [index, command] of check.commands.entries()) {
+    const at = `command ${index + 1}`;
+    if (!only(command, ['name', 'run', ...PROOFS])) return `${at} holds only name, run and one of ${PROOFS.join(', ')}`;
+    if (typeof command.name !== 'string' || command.name === '') return `${at} needs a name`;
+    if (!Array.isArray(command.run) || command.run.length === 0 || command.run.some((a) => typeof a !== 'string')) {
+      return `${at}: \`run\` is a list of the program and its arguments, each as text`;
+    }
+    const [proof, second] = PROOFS.filter((key) => Object.hasOwn(command, key));
+    if (proof === undefined || second !== undefined) return `${at} needs exactly one of ${PROOFS.join(', ')}`;
+    if (proof === 'minPassed' && !(Number.isSafeInteger(command.minPassed) && command.minPassed >= 1)) {
+      return `${at}: \`minPassed\` is a whole number, 1 or more`;
+    }
+    if (proof === 'produces') {
+      if (!paths(command.produces)) return `${at}: \`produces\` is a list of paths such as ["dist"]`;
+      // What a command produces is carried to the later ones, so it may not replace a protected file
+      // or the saved work: not be one of those paths, and not hold one.
+      const held = command.produces.find((path) => entry(join(TRUSTED, path))
+        || check.candidate.some((taken) => `${taken}/`.startsWith(`${path}/`)));
+      if (held !== undefined) return `${at}: \`produces\` may not name ${held}, which holds a protected file or a candidate path`;
+    }
+    if (proof === 'exitCodeIsEnough' && command.exitCodeIsEnough !== true) return `${at}: \`exitCodeIsEnough\` is true or left out`;
+  }
+  return null;
 }
-const proofs = (c) => [c.minPassed >= 1, c.produces?.length >= 1, c.exitCodeIsEnough === true].filter(Boolean);
-if (!(check.commands?.length >= 1) || check.commands.some((c) => proofs(c).length !== 1)) {
-  throw new Error('check.json needs commands, each with exactly one of minPassed, produces or exitCodeIsEnough');
+
+let check;
+try {
+  check = JSON.parse(readFileSync(join(import.meta.dirname, 'check.json'), 'utf8'));
+} catch {
+  check = undefined;
 }
-// What a command produces is carried to the later ones, so it may not replace a protected file or the
-// saved work: not be one of those paths, and not hold one.
-const carriesTooMuch = (path) => !inside(path) || entry(join(TRUSTED, path))
-  || check.candidate.some((taken) => `${taken}/`.startsWith(`${path}/`));
-if (check.commands.some((c) => c.produces?.some(carriesTooMuch))) {
-  throw new Error('check.json `produces` must name paths that hold no protected file and no `candidate` path');
+const wrong = check === undefined ? 'it is missing or is not JSON' : mistake(check);
+if (wrong !== null) {
+  process.stdout.write(`== check.json: ${wrong}\n`);
+  process.exit(1);
 }
+/** The protected files at the top; a check without any has no folder for them. */
+const protectedNames = () => (entry(TRUSTED) ? readdirSync(TRUSTED) : []);
 const env = {
   ...process.env, CI: 'true', HOME: '/tmp/home', TMPDIR: '/tmp/tmp',
   NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --disable-sigusr1`.trim(),
@@ -103,11 +144,13 @@ function killOthers() {
   } while (running());
 }
 
-// Dependencies come from the image's /node_modules, never from the candidate or a command.
+// Dependencies come from the image's /node_modules, never from the candidate or a command; and a
+// package.json decides what an import means, so only the protected ones exist.
 function dropModules(folder) {
   for (const found of readdirSync(folder, { withFileTypes: true })) {
-    if (found.name === 'node_modules') rmSync(join(folder, found.name), { recursive: true, force: true });
-    else if (found.isDirectory()) dropModules(join(folder, found.name));
+    if (found.name === 'node_modules' || found.name === 'package.json') {
+      rmSync(join(folder, found.name), { recursive: true, force: true });
+    } else if (found.isDirectory()) dropModules(join(folder, found.name));
   }
 }
 
@@ -173,7 +216,7 @@ function rebuild(saved, produced) {
     renameSync(join(WORK, path), join(next, path));
   }
   dropModules(next);
-  putBack(TRUSTED, next);
+  for (const name of protectedNames()) putBack(join(TRUSTED, name), join(next, name));
   // Empty, for the caches tools keep there (Vite writes its bundled configuration into one); modules
   // are still found in the image's /node_modules.
   mkdirSync(join(next, 'node_modules'));
@@ -209,11 +252,11 @@ function run([program, ...args]) {
 
 /** Why a command that ended with 0 still does not count, or null. */
 function unproven(command, report) {
-  if (command.produces) {
+  if (Object.hasOwn(command, 'produces')) {
     const missing = command.produces.find((path) => !reach(WORK, path) || !holdsFile(join(WORK, path)));
     return missing === undefined ? null : `ended with 0 without writing ${missing}`;
   }
-  if (!command.minPassed) return null;
+  if (!Object.hasOwn(command, 'minPassed')) return null;
   try {
     const { success, numPassedTests, numFailedTests, numFailedTestSuites } = JSON.parse(readFileSync(report, 'utf8'));
     return success === true && numFailedTests === 0 && !numFailedTestSuites && numPassedTests >= command.minPassed
@@ -231,7 +274,7 @@ async function main() {
     for (const path of command.produces ?? []) rmSync(join(WORK, path), { recursive: true, force: true });
     const report = `/tmp/report-${randomUUID()}.json`;
     const { ended, tail } = await run(command.run.map((arg) => arg.replace('{report}', report)));
-    const changed = readdirSync(TRUSTED).find((name) => !unchanged(join(TRUSTED, name), join(WORK, name)));
+    const changed = protectedNames().find((name) => !unchanged(join(TRUSTED, name), join(WORK, name)));
     const why = ended !== 0 ? `ended with ${ended}`
       : changed !== undefined ? `changed the protected ${changed} while it ran`
         : unproven(command, report);

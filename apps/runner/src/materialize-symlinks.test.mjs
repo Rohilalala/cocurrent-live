@@ -1,5 +1,5 @@
 // Symbolic links and submodules in the tree a check runs on. Only a link the starting commit holds,
-// relative and ending inside the tree, is recreated. Nothing is executed and no container is used.
+// relative and staying inside the tree, is recreated. Nothing is executed and no container is used.
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPrivateStore } from '../proof/assembly.mjs';
 import { git, gitText } from '../proof/git.mjs';
-import { materializeTree } from './materialize-tree.ts';
+import { materializeTree, materializeTreeInterruptible } from './materialize-tree.ts';
 
 const SCRATCH = realpathSync(mkdtempSync(path.join(tmpdir(), 'run02-links-')));
 after(() => rmSync(SCRATCH, { recursive: true, force: true }));
@@ -16,13 +16,17 @@ const PARENT = path.join(SCRATCH, 'out');
 mkdirSync(PARENT);
 let counter = 0;
 
+const blobs = new Map();
+
 /** A tree of `{ path: text | { link: target } | { gitlink: true } }`. */
 function tree(entries) {
   const index = path.join(SCRATCH, `index-${counter += 1}`);
   const records = Object.entries(entries).map(([name, value]) => {
     if (value.gitlink) return `160000 ${'b'.repeat(40)} 0\t${name}\0`;
     const link = typeof value !== 'string';
-    const oid = gitText(STORE, ['hash-object', '-w', '--stdin'], { input: link ? value.link : value });
+    const content = link ? value.link : value;
+    if (!blobs.has(content)) blobs.set(content, gitText(STORE, ['hash-object', '-w', '--stdin'], { input: content }));
+    const oid = blobs.get(content);
     return `${link ? '120000' : '100644'} ${oid} 0\t${name}\0`;
   });
   git(STORE, ['update-index', '-z', '--add', '--index-info'], { indexFile: index, input: records.join('') });
@@ -31,7 +35,7 @@ function tree(entries) {
 
 const materialize = (id, baseline = id) => materializeTree({
   store: STORE, tree: id, destinationParent: PARENT, destinationName: `c${counter += 1}`, baseline,
-  limits: { maxFiles: 100, maxFileBytes: 1 << 20, maxTotalBytes: 1 << 20 },
+  limits: { maxFiles: 10_000, maxFileBytes: 1 << 20, maxTotalBytes: 1 << 20 },
 });
 
 function refused(entries, code, message, baseline) {
@@ -85,12 +89,25 @@ describe('symbolic links from the starting commit', () => {
     refused({ 'd/e/a': 'x', 'd/e/up': { link: '..' } }, 'unsafe_symlink', /loop/);
   });
 
-  test('a link to something the tree does not hold is refused, other letter case included', () => {
-    refused({ a: 'x', link: { link: 'missing' } }, 'unsafe_symlink', /not in the project/);
-    refused({ 'd/a': 'x', link: { link: 'D/a' } }, 'unsafe_symlink', /not in the project/);
-    refused({ a: 'x', link: { link: 'a/' } }, 'unsafe_symlink', /not in the project/);
-    refused({ a: 'x', link: { link: 'a/../a' } }, 'unsafe_symlink', /not in the project/);
-    refused({ a: 'x', link: { link: '.git/config' } }, 'unsafe_symlink', /not in the project/);
+  test('a link to something that is not there is recreated as it is: it stays inside the project', () => {
+    const start = tree({ 'd/a': 'x', 'd/b': 'y', link: { link: 'd/a' }, folder: { link: 'd' }, hop: { link: 'folder/a' } });
+    // Whatever a saved change removed or renamed, the check runs.
+    for (const saved of [
+      { 'd/b': 'y', link: { link: 'd/a' } },
+      { 'd/renamed': 'x', 'd/b': 'y', link: { link: 'd/a' } },
+      { other: 'x', folder: { link: 'd' } },
+      { d: 'now a file', link: { link: 'd/a' } },
+      { 'd/a': 'x', hop: { link: 'folder/a' } },
+    ]) materialize(tree(saved), start);
+    const made = materialize(tree({ 'd/a': 'x', link: { link: 'gone/deeper/../there' }, git: { link: '.git/config' } }));
+    assert.equal(readlinkSync(path.join(made.destination, 'link')), 'gone/deeper/../there');
+  });
+
+  test('a missing part never hides a way out of the project', () => {
+    refused({ a: 'x', link: { link: 'gone/../../outside' } }, 'unsafe_symlink', /leaves the project/);
+    refused({ a: 'x', 'd/link': { link: 'gone/../../..' } }, 'unsafe_symlink', /leaves the project/);
+    // A part spelled like a link in another case or form is one on a filesystem that folds them.
+    refused({ 'x/a': 'x', 'x/l2': { link: '../x' }, 'x/l1': { link: 'L2/..' } }, 'unsafe_symlink', /in another way/);
   });
 
   test('a target that is no readable path is refused', () => {
@@ -108,19 +125,6 @@ describe('symbolic links from the starting commit', () => {
     // Deleting it, or saving a plain file in its place, is the participant's to do.
     materialize(tree({ a: 'x', b: 'y' }), start);
     materialize(tree({ a: 'x', b: 'y', link: 'now a file' }), start);
-  });
-
-  test('a link whose target a saved change removed or renamed says so', () => {
-    const start = tree({ 'd/a': 'x', 'd/b': 'y', link: { link: 'd/a' }, folder: { link: 'd' }, hop: { link: 'folder/a' } });
-    for (const saved of [
-      { 'd/b': 'y', link: { link: 'd/a' } },
-      { 'd/renamed': 'x', 'd/b': 'y', link: { link: 'd/a' } },
-      { other: 'x', folder: { link: 'd' } },
-      { d: 'now a file', link: { link: 'd/a' } },
-      { 'd/a': 'x', hop: { link: 'folder/a' } },
-    ]) refused(saved, 'unsafe_symlink', /a saved change removed or renamed.*participant/, start);
-    // Broken in the starting commit itself: that is for whoever maintains the project.
-    refused({ a: 'x', link: { link: 'never' } }, 'unsafe_symlink', /whoever maintains/);
   });
 
   test('without a starting commit every link is refused', () => {
@@ -142,6 +146,29 @@ describe('symbolic links from the starting commit', () => {
       made = { destination: error.partialDirectory };
     }
     assert.equal(existsSync(path.join(made.destination, 'real/page')), false);
+  });
+
+  test('the work of resolving links is bounded and yields', async () => {
+    const many = Object.fromEntries(Array.from({ length: 4097 }, (_, i) => [`l${i}`, { link: 'a' }]));
+    refused({ a: 'x', ...many }, 'too_many_links', /at most 4096/);
+    // Each follows 39 long links: far more work than a real project's links ask for.
+    const tangled = { 'd/f': 'x', a: { link: `${'./'.repeat(1000)}d` } };
+    for (let i = 0; i < 40; i += 1) tangled[`l${i}`] = { link: `${'a/../'.repeat(39)}d` };
+    refused(tangled, 'links_too_tangled', /simplify them/);
+    // Under the bound it still hands the loop back, and can be given up, while it resolves.
+    const long = { 'd/f': 'x', a: { link: `${'./'.repeat(1000)}d` } };
+    for (let i = 0; i < 10; i += 1) long[`l${i}`] = { link: `${'a/../'.repeat(39)}d` };
+    const controller = new AbortController();
+    let turns = 0;
+    let watching = true;
+    const turn = () => { turns += 1; if (turns === 20) controller.abort(); if (watching) setImmediate(turn); };
+    setImmediate(turn);
+    await assert.rejects(materializeTreeInterruptible({
+      store: STORE, tree: tree(long), baseline: tree(long), destinationParent: PARENT, destinationName: 'given-up',
+      limits: { maxFiles: 100, maxFileBytes: 1 << 20, maxTotalBytes: 1 << 20 }, signal: controller.signal,
+    }), { name: 'PreparationCancelledError' });
+    watching = false;
+    assert.equal(existsSync(path.join(PARENT, 'given-up')), false, 'given up before anything was written');
   });
 
   test('a submodule is refused with what to do about it', () => {

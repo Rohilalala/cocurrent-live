@@ -12,7 +12,7 @@
  *    suitable for mounting is still just a directory. A clean materialization
  *    is not semantic verification of anything.
  *
- * SYMBOLIC LINKS. Only one the starting commit already holds, relative and ending inside the tree,
+ * SYMBOLIC LINKS. Only one the starting commit already holds, relative and staying inside the tree,
  * is recreated, after every file is written. Nothing on the host reads or writes through it.
  *
  * IDENTITY. The caller supplies a full hex object id of a tree. Symbolic
@@ -46,6 +46,10 @@ const SYMLINK_MODE = '120000';
 const MAX_LINK_BYTES = 4096;
 /** Links followed while resolving one target; Linux itself gives up at 40. */
 const MAX_LINK_HOPS = 40;
+/** Links a project may hold, and parts of their targets walked in all: resolving is work done here. */
+const MAX_LINKS = 4096;
+const MAX_LINK_STEPS = 1_000_000;
+const STEPS_BETWEEN_YIELDS = 10_000;
 /** Objects sized between yields, and entries checked between yields. */
 const RESOLVE_BATCH_SIZE = 4096;
 const VERIFY_BATCH_SIZE = 512;
@@ -139,9 +143,9 @@ function* planEntries(
 
   // Links the starting commit holds, as `path NUL object`. Anything else named a link was put
   // there, moved or changed by a saved change.
-  const before = baseline === undefined || !entries.some((e) => e.mode === SYMLINK_MODE)
-    ? [] : treeEntries(store, baseline) as TreeEntry[];
-  const baselineLinks = new Set(before.filter((e) => e.mode === SYMLINK_MODE).map((e) => `${e.path}\0${e.oid}`));
+  const baselineLinks = new Set(baseline === undefined || !entries.some((e) => e.mode === SYMLINK_MODE)
+    ? [] : (treeEntries(store, baseline) as TreeEntry[])
+      .filter((e) => e.mode === SYMLINK_MODE).map((e) => `${e.path}\0${e.oid}`));
 
   // M1: a name that is not valid UTF-8 has no representable form here. Writing
   // it after replacement would create a file the tree never named, so it is
@@ -239,28 +243,20 @@ function* planEntries(
     }
   }
 
-  return { planned, links: planLinks(store, planned, before) };
+  return { planned, links: yield* planLinks(store, planned) };
 }
 
-const kindOf = (path: string, files: ReadonlySet<string>, folders: ReadonlySet<string>): string =>
-  (folders.has(path) ? 'folder' : files.has(path) ? 'file' : 'nothing');
-
-/** Every folder holding one of `files`, the root included as ''. */
-function foldersOf(files: ReadonlySet<string>): Set<string> {
-  const folders = new Set<string>(['']);
-  for (const file of files) {
-    for (let at = file.indexOf('/'); at !== -1; at = file.indexOf('/', at + 1)) folders.add(file.slice(0, at));
-  }
-  return folders;
-}
+/** A spelling of a path that a filesystem which folds case or accents would take for the same. */
+const folded = (path: string): string => path.normalize('NFC').toLowerCase();
 
 /**
- * The target of every link, each one checked to be relative and to end at a file or directory of
- * this same tree.
+ * The target of every link, each one checked to be relative and to stay inside this tree. A link to
+ * something that is not there (renamed or removed since, say) is harmless: nothing is written after
+ * the links are made, and the check's mount is read-only.
  */
-function planLinks(
-  store: string, planned: readonly MaterializedFile[], before: readonly TreeEntry[],
-): Map<string, string> {
+function* planLinks(
+  store: string, planned: readonly MaterializedFile[],
+): Generator<number, Map<string, string>, undefined> {
   const links = new Map<string, string>();
   const linked = planned.filter((f) => f.mode === SYMLINK_MODE);
   if (linked.length === 0) return links;
@@ -269,9 +265,14 @@ function planLinks(
       `${path} is a symbolic link that ${why}; whoever maintains the project needs to make it a relative link `
       + 'to something inside the project, or remove it, and set the room to that starting commit');
   };
+  if (linked.length > MAX_LINKS) {
+    throw new MaterializationError('too_many_links',
+      `the project holds ${linked.length} symbolic links and at most ${MAX_LINKS} can be checked; `
+      + 'whoever maintains the project needs to remove some and set the room to that starting commit');
+  }
   const oversize = linked.find((f) => f.size > MAX_LINK_BYTES);
   if (oversize !== undefined) refuse(oversize.path, 'has a target too long to be a path');
-  for (const _ of gitBatchBlobs(store, linked, (index, bytes) => {
+  yield* gitBatchBlobs(store, linked, (index, bytes) => {
     const { path } = linked[index] as MaterializedFile;
     const target = bytes?.toString('utf8') ?? '';
     if (target === '' || target.includes('\0') || !Buffer.from(target, 'utf8').equals(bytes as Buffer)) {
@@ -279,41 +280,39 @@ function planLinks(
     }
     if (target.startsWith('/')) refuse(path, 'points at an absolute path');
     links.set(path, target);
-  })) { /* drained: links are few */ }
+  });
 
-  const files = new Set(planned.map((f) => f.path));
-  const directories = foldersOf(files);
-  // To tell a link the saved changes broke from one that was broken in the starting commit.
-  const filesBefore = new Set(before.map((e) => e.path as string));
-  const directoriesBefore = foldersOf(filesBefore);
+  const spelled = new Map([...links.keys()].map((path) => [folded(path), path]));
+  let steps = 0;
   // Resolved the way the kernel does it: `..` applies to where a link led, not to how it is spelled.
+  // A part that is no link is taken as an ordinary folder, whether or not it exists.
   for (const [path, target] of links) {
     const at = path.split('/').slice(0, -1);
-    const pending = target.split('/');
+    const pending = target.split('/').toReversed(); // the next part is the last
     let hops = 0;
     while (pending.length > 0) {
-      const segment = pending.shift() as string;
+      if ((steps += 1) > MAX_LINK_STEPS) {
+        throw new MaterializationError('links_too_tangled',
+          `the project's symbolic links lead through one another too much to be checked (reached at ${path}); `
+          + 'whoever maintains the project needs to simplify them and set the room to that starting commit');
+      }
+      if (steps % STEPS_BETWEEN_YIELDS === 0) yield steps;
+      const segment = pending.pop() as string;
       if (segment === '' || segment === '.') continue;
       if (segment === '..') {
         if (at.pop() === undefined) refuse(path, 'leaves the project');
         continue;
       }
-      const next = [...at, segment].join('/');
+      const next = at.length === 0 ? segment : `${at.join('/')}/${segment}`;
       const through = links.get(next);
       if (through !== undefined) {
         if ((hops += 1) > MAX_LINK_HOPS) refuse(path, 'goes round in a loop');
-        pending.unshift(...through.split('/'));
-      } else if (directories.has(next) || (files.has(next) && pending.length === 0)) {
-        at.push(segment);
-      } else {
-        const was = kindOf(next, filesBefore, directoriesBefore);
-        if (was !== 'nothing' && was !== kindOf(next, files, directories)) {
-          throw new MaterializationError('unsafe_symlink',
-            `${path} is a symbolic link to ${JSON.stringify(target)}, and a saved change removed or renamed what it `
-            + `points at (${next}); the participant needs to put it back, or delete the link and what uses it`);
-        }
-        refuse(path, `points at ${JSON.stringify(target)}, which is not in the project`);
+        pending.push(...through.split('/').toReversed());
+        continue;
       }
+      const alias = spelled.get(folded(next));
+      if (alias !== undefined) refuse(path, `spells the link ${alias} in another way`);
+      at.push(segment);
     }
     const end = at.join('/');
     if (end === '' || path.startsWith(`${end}/`)) refuse(path, 'points at a folder that contains it, which is a loop');

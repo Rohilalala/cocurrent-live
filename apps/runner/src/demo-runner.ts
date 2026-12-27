@@ -322,6 +322,13 @@ export function demoFixtureDigest(files: readonly { path: string; sha256: string
   }), 'utf8'));
 }
 
+/**
+ * File names and other people's text with every control and direction character written out, so
+ * none of it acts on the page or terminal that shows a reason.
+ */
+const visible = (text: string): string => text.replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu,
+  (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
+
 /** An error as its author worded it, Git's included. FOR THE LOGS ONLY: it can name server folders. */
 const ownWords = (error: unknown): string =>
   `${String(error)} ${(error as { detail?: { stderr?: string } })?.detail?.stderr ?? ''}`.trim();
@@ -438,11 +445,12 @@ function dockerCreateArgv(options: {
  * an AbortController scheduled by the caller could never fire and an embedding
  * HTTP server would stall. Every docker invocation here is asynchronous.
  */
-function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20): Promise<{
+function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20, giveUp?: AbortSignal): Promise<{
   status: number | null; stdout: Buffer; stderr: Buffer; timedOut: boolean; truncated: boolean;
 }> {
   return new Promise((resolve) => {
     const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    giveUp?.addEventListener('abort', () => { child.kill('SIGKILL'); }, { once: true });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let retainedBytes = 0;
@@ -553,6 +561,8 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   const containerId = created.stdout.toString('utf8').trim();
   if (created.status !== 0 || containerId.length === 0) {
     signal?.removeEventListener('abort', markAborted);
+    // A CLI that was cut off may have left the daemon to create it all the same.
+    await docker(['rm', '-f', plan.createArgv[plan.createArgv.indexOf('--name') + 1] as string], 15_000);
     return {
       started: false, exitCode: null, stdout: '', stderr: created.stderr.toString('utf8').slice(0, 2000),
       termination: 'create_failed', truncated: false, containerId: null, cleanupFailed: false,
@@ -560,21 +570,30 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   }
 
   let termination: string | null = null;
-  /** Stop the CONTAINER: TERM, one bounded grace, then kill only if still up. */
-  const stopContainer = async (reason: string): Promise<void> => {
-    if (termination !== null) return;
-    termination = reason;
-    await docker(['stop', '--time', String(Math.ceil(plan.graceMs / 1000)), containerId], 8000);
-    const running = (await docker(['inspect', '-f', '{{.State.Running}}', containerId], 8000))
-      .stdout.toString('utf8').trim();
-    if (running === 'true') await docker(['kill', containerId], 8000);
+  let ending: Promise<void> | null = null;
+  const attach = new AbortController();
+  /**
+   * End the container, whatever state it is in: TERM, one bounded grace, then REMOVAL. Stopping
+   * alone does nothing to one that is created and about to start, which would then run its whole
+   * time limit; a removed one cannot start.
+   */
+  const end = (reason: string): Promise<void> => {
+    if (ending === null) {
+      termination = reason;
+      ending = (async () => {
+        await docker(['stop', '--time', String(Math.ceil(plan.graceMs / 1000)), containerId], 8000);
+        await docker(['rm', '-f', containerId], 15_000);
+        attach.abort(); // nothing is left to attach to
+      })();
+    }
+    return ending;
   };
 
   // The abort may have landed while `create` was in flight. The container now
-  // exists, so it is stopped and removed rather than left behind.
+  // exists, so it is removed rather than left behind.
   if (aborted) {
     signal?.removeEventListener('abort', markAborted);
-    await stopContainer('cancelled');
+    await end('cancelled');
     const removedEarly = await docker(['rm', '-f', containerId], 15_000);
     return {
       started: false, exitCode: null, stdout: '', stderr: '', termination: 'cancelled',
@@ -582,13 +601,14 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
     };
   }
 
-  const onAbort = (): void => { void stopContainer('cancelled'); };
+  const onAbort = (): void => { void end('cancelled'); };
   signal?.addEventListener('abort', onAbort, { once: true });
 
-  const attached = await docker(['start', '-a', containerId], plan.timeoutMs, plan.maxOutputBytes);
+  const attached = await docker(['start', '-a', containerId], plan.timeoutMs, plan.maxOutputBytes, attach.signal);
   signal?.removeEventListener('abort', onAbort);
   signal?.removeEventListener('abort', markAborted);
-  if (attached.timedOut) await stopContainer('timeout');
+  if (attached.timedOut) void end('timeout');
+  await ending;
 
   // `State.ExitCode` also reads 0 for a container that never started or is still running (the
   // attach can end early when the daemon drops it), so only an exited one has a verdict.
@@ -600,7 +620,8 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
     ? Number.parseInt(rawExit ?? '', 10) : null;
 
   const removed = await docker(['rm', '-f', containerId], 15_000);
-  const cleanupFailed = removed.status !== 0 || rawRunning === undefined;
+  // A container we removed ourselves cannot be inspected any more.
+  const cleanupFailed = removed.status !== 0 || (ending === null && rawRunning === undefined);
 
   const truncated = attached.truncated;
   return {
@@ -667,7 +688,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   // THE REASON REACHES THE CUSTOMER and never holds a path of this server, so it takes no words from
   // Git, Node or Docker. Those go to `detail`, which is kept in the logs for the operator.
   const refuse = (status: DemoStatus, setupReason: string, detail = ''): DemoRunResult =>
-    ({ candidateDigest, attemptId, status, checks: [], logs: publicLogs(detail, '', 1 << 16), setupReason });
+    ({ candidateDigest, attemptId, status, checks: [], logs: publicLogs(detail, '', 1 << 16),
+      setupReason: visible(setupReason) });
 
   for (const [label, value] of [['work folder (privateRoot)', privateRoot], ['trusted files folder (trustedRoot)', trustedRoot],
     ['starting repository (baselineRepository)', baselineRepository]] as const) {
@@ -690,8 +712,13 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   // The SUPPLIED profile must be the one the job pins. Recomputing a digest over
   // whatever profile arrived only proves the pair is self-consistent, so the
   // job's own pinned digest is what the recomputation must equal.
-  if (!SHA256_HEX.test(String(job.checkProfileDigest))
-      || demoCheckProfileDigest(profile) !== String(job.checkProfileDigest)) {
+  let supplied: string;
+  try {
+    supplied = demoCheckProfileDigest(profile);
+  } catch {
+    return refuse('setup_required', operator('holds a value that is not a whole number or text where one belongs'));
+  }
+  if (supplied !== String(job.checkProfileDigest)) {
     return refuse('setup_required', "the server's check is not the one approved for this room; "
       + 'the operator needs to configure the approved one, or the approver needs to approve the new one');
   }
@@ -805,6 +832,10 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       // Only the admission rules' own words: a Node or Git error names folders of this server. Node's
       // TypeErrors carry a `code`, the rules' do not.
       const rule = error instanceof AdmissionError || (error instanceof TypeError && !('code' in error));
+      if (error instanceof AdmissionError && error.code === 'unstorable_start') {
+        return refuse('setup_required', `${error.message}; whoever maintains the project needs to rename it and set `
+          + 'the room to that starting commit');
+      }
       return refuse('setup_required', `the saved change of session ${String(manifest.sessionId)} was not accepted `
         + (rule ? `(${(error as Error).message}); its participant needs to fix it and save again`
           : 'because the server could not store it; the operator needs to look at the server'), ownWords(error));
@@ -824,7 +855,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     // A conflict has NO runnable tree, so nothing is materialized or executed.
     return {
       candidateDigest, attemptId, status: 'conflict', checks: [],
-      logs: publicLogs(assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n'),
+      logs: publicLogs(visible(assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n')),
         '', Number((profile.limits as Record<string, unknown>).maxOutputBytes)),
     };
   }

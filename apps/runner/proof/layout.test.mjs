@@ -253,6 +253,21 @@ describe('milestone 2 case 3: renames, expressed as existing delete/upsert entri
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
+  test('a rename by one and an edit by another is a conflict, never an edit moved elsewhere', () => {
+    const s = scenario();
+    try {
+      const store = runner(s.scratch, s.baseCommit, s.a);
+      const edited = Buffer.from(`${LEGACY}// edited\n`);
+      const result = assemble(store, [
+        admit(store, s.scratch, 'session.a', s.baseCommit, renameTo('src/renamed.ts'), blobsOf(legacy)),
+        admit(store, s.scratch, 'session.b', s.baseCommit, [up('src/legacy.ts', edited)], blobsOf(edited)),
+      ]);
+      assert.equal(result.status, 'conflict');
+      assert.equal(result.tree, undefined);
+      assert.deepEqual(result.conflicts, ['src/legacy.ts', 'src/renamed.ts']);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
   test('an identical rename by both participants deduplicates into one clean tree', () => {
     const s = scenario();
     try {
