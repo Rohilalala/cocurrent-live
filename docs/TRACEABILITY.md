@@ -46,9 +46,9 @@ Merged without a ticket number: live conflict engine (#11, #28), device hygiene 
 | R04 Approved context before coding | #16, #38 | Native delivery proof (CC-012, CC-017) |
 | R05 Atomic scope conflicts | #19, #21 | Beta defect repair (CC-034) |
 | R06 Saved-file capture | #13, #23, #37, #42, #45, #52 | Real watcher fixtures on partner repositories |
-| R07 Verification in production path | #24 | Operator route for room pins; a provisioned staging environment (CC-013) |
+| R07 Verification in production path | #24; CC-012 runner: any safely shaped check on a project of up to 50,000 files and 1 GiB, with a starting harness, not only the demo check | A command that builds the check file for an operator; operator route for room pins; a provisioned staging environment (CC-013) |
 | R08 Verdict binding | #19, #24, #42 | Load on the target host (CC-023) |
-| R09 Isolation | #12, #13, #23 | Separate worker (D07) |
+| R09 Isolation | #12, #13, #23; CC-012 runner: the same container for any check, abuse cases against the starting harness | Separate worker (D07); a host kernel with Yama for customers' code; candidate code loaded into the judging process can still change that verdict |
 | R10 Replay and failure | #19, #21, #66 | Game day (CC-037) |
 | R11 Handoff and departure | #19, #21, #66 | Closed: D10 decided |
 | R12 Truthful states | #24 (room view fix), #31 (dashboard refresh), #42, #68 | Onboarding and status paths (CC-022); screen reader check |

@@ -55,6 +55,10 @@ Known limits of the content scan, deliberately not handled yet:
 ## Test isolation
 The runner control process is trusted and may need access to Docker to launch jobs; compromise of that control boundary can endanger the host. The job container must never mount Docker's socket, host home, credentials, other project volumes or broad host paths. Run non-root, read-only root filesystem where possible, writable tmpfs/work area only, disabled network, dropped capabilities, no-new-privileges, PID/CPU/memory/time/log limits. Dependency installation occurs separately in an operator-controlled image build. Do not run user source directly in the API process or runner control process.
 
+The job container is the same for every check, whatever the operator's check file asks: no network, user 1000:1000, read-only root filesystem and mounts, all capabilities dropped, no new privileges, `--pull never`, no image healthcheck, no Docker log of its output, and an image that declares a `VOLUME` is refused (it would be a writable disk). Its writable places are `/tmp` (the scratch limit of the check), `/dev/shm` (Docker's 64 MiB) and `/dev/mqueue`; all are held in memory, and what is written to `/dev/shm` or `/tmp` is charged to the container's memory limit.
+
+A symbolic link is recreated in the candidate only when the starting commit holds the very same one, it is relative, and it ends at a file or folder of the project; links are created after every file, so the host never writes or reads through one. A saved change cannot add, move or retarget a link. Submodules are refused. A refusal's reason reaches customers and holds no path of the server; Git's, Node's and Docker's own words go to the run log.
+
 Docker on WSL2 is a useful pilot isolation boundary but not a sufficient promise for untrusted public submissions. The operator keeps the host private, patched and dedicated during the demo. Remote access uses a private tunnel/VPN or LAN plus TLS; no public router port forwarding is required.
 
 ## Approval and untrusted content
@@ -89,7 +93,9 @@ Room work never holds the last two connections, so requests that take no room lo
 | Abuse | Test | Positive control in it |
 |---|---|---|
 | Path traversal, hostile path spellings | `apps/server/test/abuse-matrix.integration.ts` | A legitimate path is admitted |
-| Symlinks and other non-file modes | same; `apps/runner/src/materialize-*.test.mjs` | 100644 and 100755 are admitted |
+| Symlinks and other non-file modes | same; `apps/runner/src/materialize-*.test.mjs` | 100644 and 100755 are admitted; a relative link of the starting commit is recreated |
+| A server path in a refusal reason | `apps/runner/src/refusal-reasons.test.mjs` | The same path is in the run log |
+| A check file that loosens isolation or passes a ceiling | `apps/runner/src/check-gate.test.mjs` | A customer check at every ceiling is accepted |
 | Oversized blobs, overlays, manifests | `abuse-matrix.integration.ts` | The exact limit is admitted |
 | Deep, poisoned, malformed JSON | same | The server keeps serving |
 | Stalled requests | `apps/server/test/abuse-deadline.e2e.ts` | A gap, asserted: see the file |
@@ -100,9 +106,12 @@ Room work never holds the last two connections, so requests that take no room lo
 | Credential canaries | `abuse-matrix.integration.ts`, `credential-gate.integration.ts` | The canary is sent and searched for |
 | A candidate that exits 0 or patches globals | `packages/analysis/test/trusted-check.test.ts`, `apps/runner/src/abuse-checks.docker.mjs` | The compatible candidate passes |
 | A container that never ran or did not end | `apps/runner/src/demo-runner.test.mjs` | An exited container decides by its code |
-| Signals, writes outside `/tmp`, the harness's memory, survivors, floods, fork bombs, endless loops | `apps/runner/src/abuse-checks.docker.mjs` (container job) | Each attack says what it managed |
+| Signals, writes to the read-only trusted files, candidate and image (`/tmp`, `/dev/shm` and `/dev/mqueue` do take files), the harness's memory, survivors, floods, fork bombs, endless loops | `apps/runner/src/abuse-checks.docker.mjs` (container job) | Each attack says what it managed |
+| Against the starting harness: exit 0 early, a forged result, replaced tests or configuration, leftovers between commands (files, shared memory, processes, a swapped work folder), floods | `apps/runner/src/check-harness.docker.mjs` (container job) | The working candidate passes |
 
-The harness's memory row rests on the host kernel: the candidate runs as the harness's own user, and only the kernel's ptrace restriction keeps it out of the parent's memory.
+The harness's memory row rests on the host kernel: the candidate runs as the harness's own user, and only the kernel's ptrace restriction (Yama `ptrace_scope` 1 or higher) keeps it out of the parent's memory. A kernel without Yama does not: Docker Desktop's on macOS (6.12 linuxkit, measured) lets a candidate open the harness's memory, and that test fails there. Run customers' checks on a Linux host that has it (`cat /proc/sys/kernel/yama/ptrace_scope`).
+
+What no harness can stop: code a command loads into the process that judges it (a source file a test imports) can replace the assertions, write its own report or leave with 0. Where participants may be hostile, the trusted check must run their code in a child process and judge its answers from outside, as the account check does.
 
 ## Trusted check entrypoint invariant
 Resolve profile commands from the immutable acceptance harness root (for example /checks in the runner image), using its trusted package.json, lockfile, compiler/test configuration and scripts. Candidate source is mounted separately at /candidate and is the subject under test. Never resolve `pnpm test:integration` from a participant-editable package.json: changing that script to `true` must not manufacture a pass. The harness explicitly imports/compiles the candidate source through reviewed paths and keeps its expected assertions read-only. A candidate lockfile/dependency change requires a new approved image/profile before verification. RUN-02 must include a negative case which tampers with candidate package scripts and test configuration while the trusted failing assertion still fails.
