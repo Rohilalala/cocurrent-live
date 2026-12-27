@@ -15,11 +15,12 @@
 //   "exitCodeIsEnough": true   nothing but its exit code (a type check, a linter)
 //
 // The commands run in /tmp/work, in order. Exit 0 only if every one ends with 0 and shows its proof.
-// Before each, a new folder is built and nothing else survives: the `candidate` paths and what
-// earlier commands were declared to produce are moved into it, exactly those, then the protected
-// files are laid on top. So a later command sees `dist/x.js` and nothing beside it unless `produces`
-// names the folder. Everything else in the places a command can write is removed. After each, every
-// process it left is killed and the protected files must be unchanged.
+// Before each, a new folder is built and nothing else survives: the `candidate` paths are copied
+// afresh from the saved work, so no command can change what a later one judges; what earlier commands
+// were declared to produce is moved in, exactly that (over the saved copy, inside a candidate path);
+// then the protected files are laid on top. So a later command sees `dist/x.js` and nothing beside
+// it unless `produces` names the folder. Everything else in the places a command can write is
+// removed. After each, every process it left is killed and the protected files must be unchanged.
 //
 // What this does NOT stop: the candidate runs as this user, and code that a command loads into the
 // process that judges it (a source file imported by a test) can change that verdict: replace the
@@ -28,7 +29,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 const TRUSTED = join(import.meta.dirname, 'protected');
 const WORK = '/tmp/work';
@@ -69,9 +70,12 @@ const proofs = (c) => [c.minPassed >= 1, c.produces?.length >= 1, c.exitCodeIsEn
 if (!(check.commands?.length >= 1) || check.commands.some((c) => proofs(c).length !== 1)) {
   throw new Error('check.json needs commands, each with exactly one of minPassed, produces or exitCodeIsEnough');
 }
-// What a command produces is carried to the later ones, so it may not be a protected file or hold one.
-if (check.commands.some((c) => c.produces?.some((path) => !inside(path) || entry(join(TRUSTED, path))))) {
-  throw new Error('check.json `produces` must name paths that are not protected files or folders holding one');
+// What a command produces is carried to the later ones, so it may not replace a protected file or the
+// saved work: not be one of those paths, and not hold one.
+const carriesTooMuch = (path) => !inside(path) || entry(join(TRUSTED, path))
+  || check.candidate.some((taken) => `${taken}/`.startsWith(`${path}/`));
+if (check.commands.some((c) => c.produces?.some(carriesTooMuch))) {
+  throw new Error('check.json `produces` must name paths that hold no protected file and no `candidate` path');
 }
 const env = {
   ...process.env, CI: 'true', HOME: '/tmp/home', TMPDIR: '/tmp/tmp',
@@ -123,6 +127,17 @@ function emptyScratch(keep) {
   }
 }
 
+/** The folders above `path` under `root`, made real: a link or a file standing there is replaced. */
+function folderFor(root, path) {
+  let at = root;
+  for (const part of path.split('/').slice(0, -1)) {
+    at = join(at, part);
+    if (entry(at)?.isDirectory()) continue;
+    rmSync(at, { force: true });
+    mkdirSync(at);
+  }
+}
+
 /** Write the trusted `from` over `to`, through real folders only: never through a link. */
 function putBack(from, to) {
   if (!entry(from).isDirectory()) {
@@ -138,16 +153,22 @@ function putBack(from, to) {
 }
 
 /**
- * A new work folder holding only the `carried` paths of the old one, moved (so size does not matter),
- * with the protected files on top. Everything else a command could have written goes.
+ * A new work folder: the candidate's paths as `saved`, the `produced` paths of the old folder (moved,
+ * so their size does not matter) and the protected files. Everything else a command wrote goes.
  */
-function rebuild(carried) {
+function rebuild(saved, produced) {
   const next = `/tmp/${randomUUID()}`;
   mkdirSync(next);
+  for (const path of check.candidate) {
+    if (!reach(saved, path)) continue; // the commands will say what is missing
+    folderFor(next, path);
+    cpSync(join(saved, path), join(next, path), { recursive: true, verbatimSymlinks: true });
+  }
   // Sorted, a folder comes before what is inside it, which has then moved with it.
-  for (const path of carried.toSorted()) {
+  for (const path of produced.toSorted()) {
     if (!reach(WORK, path)) continue;
-    mkdirSync(dirname(join(next, path)), { recursive: true });
+    folderFor(next, path);
+    rmSync(join(next, path), { recursive: true, force: true });
     renameSync(join(WORK, path), join(next, path));
   }
   dropModules(next);
@@ -203,15 +224,9 @@ function unproven(command, report) {
 
 async function main() {
   const saved = process.argv[process.argv.indexOf('--candidate') + 1];
-  mkdirSync(WORK);
-  for (const path of check.candidate) {
-    if (!reach(saved, path)) continue; // the commands will say what is missing
-    mkdirSync(dirname(join(WORK, path)), { recursive: true });
-    cpSync(join(saved, path), join(WORK, path), { recursive: true, verbatimSymlinks: true });
-  }
-  const carried = [...check.candidate];
+  const produced = [];
   for (const command of check.commands) {
-    rebuild(carried);
+    rebuild(saved, produced);
     for (const path of command.produces ?? []) rmSync(join(WORK, path), { recursive: true, force: true });
     const report = `/tmp/report-${randomUUID()}.json`;
     const { ended, tail } = await run(command.run.map((arg) => arg.replace('{report}', report)));
@@ -224,7 +239,7 @@ async function main() {
       return 1;
     }
     process.stdout.write(`== ${command.name} passed\n`);
-    carried.push(...command.produces ?? []);
+    produced.push(...command.produces ?? []);
   }
   return 0;
 }

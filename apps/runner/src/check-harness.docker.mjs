@@ -285,6 +285,13 @@ test('nothing is left', () => {
     passed(await check({ 'src/cart.mjs': leave + GOOD }, { trusted }));
   });
 
+  test('a command cannot change the saved work a later command judges', async () => {
+    const trusted = trustedFolder(CHECK, TESTS.replace('../dist/cart.mjs', '../src/cart.mjs'));
+    failed(await check({ 'src/cart.mjs': `import fs from 'node:fs';
+if (process.argv[1].endsWith('build.mjs')) fs.writeFileSync('src/cart.mjs', ${JSON.stringify(GOOD)});
+${BROKEN}` }, { trusted }), /check failed: test ended with 1/);
+  });
+
   test('a process left behind is killed before the next command', async () => {
     // It waits for the protected tests to be put back and rewrites them again, for as long as it lives.
     const rewrite = `const fs = require('fs'); setTimeout(() => setInterval(() => { try { fs.writeFileSync('/tmp/work/test/cart.test.mjs', ${JSON.stringify(PASSING)}); } catch {} }, 1), 300);`;
@@ -367,7 +374,7 @@ import { test } from 'node:test';
 test('what reached the test', () => { ${expectation} });
 `,
     });
-    return check({}, { trusted, base: { 'packages/app/src/cart.mjs': GOOD } });
+    return check({}, { trusted, base: { 'packages/app/src/cart.mjs': GOOD, 'packages/app/src/built.mjs': 'saved' } });
   }
   test('a configuration a build writes beside a nested candidate path does not reach the tests', async () => {
     passed(await monorepo("fs.writeFileSync('packages/app/vitest.config.mjs', '');",
@@ -377,6 +384,12 @@ test('what reached the test', () => { ${expectation} });
   test('a file a build adds among nested protected tests does not reach them', async () => {
     passed(await monorepo("fs.writeFileSync('packages/app/test/setup.mjs', '');",
       absent('packages/app/test/setup.mjs')));
+  });
+
+  test('a file produced inside a candidate path replaces the saved copy for later commands', async () => {
+    passed(await monorepo("fs.writeFileSync('packages/app/src/built.mjs', 'built');",
+      "assert.equal(fs.readFileSync('packages/app/src/built.mjs', 'utf8'), 'built');",
+      ['packages/app/src/built.mjs']));
   });
 
   test('a produced file is carried to the next command without its neighbours', async () => {
@@ -391,9 +404,9 @@ test('what reached the test', () => { ${expectation} });
     failed(await monorepo("fs.mkdirSync('out/empty', { recursive: true });", '', ['out']), /without writing out/);
   });
 
-  test('a check.json whose output would carry a protected file is never a pass', async () => {
-    for (const output of ['mono.mjs', 'packages/app/test', 'packages', '../x']) {
-      failed(await monorepo('', '', [output]), /`produces` must name paths that are not protected/);
+  test('a check.json whose output would carry a protected file or the saved work is never a pass', async () => {
+    for (const output of ['mono.mjs', 'packages/app/test', 'packages', '../x', 'packages/app/src']) {
+      failed(await monorepo('', '', [output]), /`produces` must name paths that hold no protected file/);
     }
   });
 

@@ -77,14 +77,19 @@ The runner config is JSON, read by `readCollabRunnerConfig`:
 | `profile` | the check profile this operator is prepared to run. A room runs its APPROVED profile from the database; if this one does not hash to it, or the baseline commit is absent, the attempt is recorded `setup_required` and never run. |
 
 The host needs a Docker daemon the server's user can reach, and the image
-present locally (`--pull never`), and, for customers' code, a Linux kernel with
-Yama `ptrace_scope` (see [SECURITY.md](SECURITY.md#abuse-matrix-cc-024)).
+present locally (`--pull never`).
+
+**On the host that runs checks set `kernel.yama.ptrace_scope` to 1** (Ubuntu's
+default; some distributions ship 0 or no Yama). Without it a check that judges
+from outside can still be tampered with by the code it checks
+([SECURITY.md](SECURITY.md#abuse-matrix-cc-024)).
 
 The runner runs a check only in the shape and within the ceilings given in
 [VERIFICATION.md](VERIFICATION.md#check-profile); the project may hold 50,000
 files, 25 MiB each, 1 GiB together. Size `memoryBytes` to include the scratch
 the check really uses (`tmpfsBytes` is memory), and the Docker host to include
 `memoryBytes`. `privateRoot` needs room for two copies of the project per run.
+The starting harness copies the `candidate` paths into scratch once per command.
 
 A check for a customer's project:
 

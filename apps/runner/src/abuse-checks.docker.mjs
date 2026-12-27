@@ -205,8 +205,13 @@ say('SHM_CHARGED_MIB ' + Math.round((used() - before) / (1 << 20)));`);
   });
 
   // Same user, so file permissions do not stop this: it rests on the host kernel refusing a child
-  // the memory of its parent (Yama ptrace_scope). A host that allows it fails here.
-  test("the harness's memory cannot be opened by a candidate", async () => {
+  // the memory of its parent (Yama ptrace_scope 1 or higher). Docker Desktop's kernel has no Yama,
+  // so a developer's Mac skips this; CI never does.
+  const scope = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', 'none', IMAGE,
+    'cat', '/proc/sys/kernel/yama/ptrace_scope'], { encoding: 'utf8' });
+  const skip = Number(scope.stdout) >= 1 || process.env.CI ? false
+    : 'this kernel lets a process open its parent\'s memory: no Yama, or kernel.yama.ptrace_scope is 0';
+  test("the harness's memory cannot be opened by a candidate", { skip }, async () => {
     const result = await attack(`attempt('OWN_MEMORY', () => fs.closeSync(fs.openSync('/proc/self/mem', 'r+')));
 attempt('HARNESS_MEMORY', () => fs.closeSync(fs.openSync('/proc/' + process.ppid + '/mem', 'r+')));`);
     notPassed(result);
