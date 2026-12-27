@@ -671,7 +671,7 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       });
       expect(res.status, path).toBe(403);
       expect(((await res.json()) as Json)["error"]["message"]).toBe(
-        "approving and rejecting are human acts in the dashboard",
+        "this is done by a person signed in to the dashboard, not by a paired device",
       );
     }
     expect((await roomRow(room["id"])).base_commit).toBeNull();

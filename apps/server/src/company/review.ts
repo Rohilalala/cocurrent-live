@@ -143,7 +143,7 @@ async function sessionsOn(db: Db, projectId: string, taskIds: readonly string[])
 /** A device credential is refused: what is checked is decided and read by people. */
 export function requireDashboard(access: Access): void {
   if (access.actor.kind !== "user") {
-    throw forbidden("approving and rejecting are human acts in the dashboard");
+    throw forbidden("this is done by a person signed in to the dashboard, not by a paired device");
   }
 }
 
