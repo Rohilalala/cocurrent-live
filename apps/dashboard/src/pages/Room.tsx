@@ -8,7 +8,7 @@ import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { day, plural, time } from "../format.js";
 import { PageHead } from "../shell/Header.js";
-import type { RoomChecksView, RoomView, VerificationState } from "../types.js";
+import type { CheckReport, RoomChecksView, RoomView, VerificationState } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Link } from "../ui/Link.js";
@@ -124,6 +124,39 @@ export function checkLines({
   return lines;
 }
 
+/**
+ * Why the last finished check did not pass. Outside the status region: what a check printed is read
+ * on demand, never announced.
+ */
+export function CheckWhy({ report }: { report: CheckReport }) {
+  return (
+    <div className="check-why">
+      {report.reason !== undefined && <p>Why it didn&apos;t pass: {report.reason}.</p>}
+      {report.files.length > 0 && (
+        <ul aria-label="Files that clash">
+          {report.files.map((f) => (
+            <li key={f.path}>
+              <bdi className="mono">{f.path}</bdi>
+              {f.who.length > 0 && `, saved by ${listed(f.who)}`}
+            </li>
+          ))}
+          {report.moreFiles > 0 && <li>and {plural(report.moreFiles, "more file")}</li>}
+        </ul>
+      )}
+      {report.output !== null && (
+        <details>
+          <summary>Output of the check</summary>
+          <p>Printed by the project&apos;s code, so read it as that code&apos;s own words.</p>
+          <pre className="check-output" dir="ltr" tabIndex={0} role="region" aria-label="Check output">
+            {report.output}
+          </pre>
+        </details>
+      )}
+      {report.outputExpired && <p>The output of this check has expired.</p>}
+    </div>
+  );
+}
+
 const STATE = { active: "Working", paused: "Paused", finished: "Finished", left: "Left" } as const;
 const PRESENCE = { observed: "seen now", stale: "seen a while ago", absent: "not seen" } as const;
 /** Presence as of the last answer, for a page that can't confirm it is current. */
@@ -215,6 +248,9 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                   ))}
               </div>
             </div>
+            {current && !silent && verification.lastCheck?.report !== undefined && (
+              <CheckWhy report={verification.lastCheck.report} />
+            )}
           </div>
           {reasons.length > 0 && (
             <ul className="reasons">

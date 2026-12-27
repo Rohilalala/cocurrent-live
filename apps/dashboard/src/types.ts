@@ -485,6 +485,16 @@ export type VerificationState =
   | "complete_passed"
   | "complete_failed";
 
+export interface CheckReport {
+  readonly reason?: string;
+  /** A conflict: the files that clash and whose saved work touches each. */
+  readonly files: readonly { readonly path: string; readonly who: readonly string[] }[];
+  readonly moreFiles: number;
+  /** What the check printed: text of the project's own code. */
+  readonly output: string | null;
+  readonly outputExpired: boolean;
+}
+
 export interface RoomView {
   readonly checks?: RoomChecksView;
   readonly room: {
@@ -542,6 +552,8 @@ export interface RoomView {
       readonly covers: readonly string[];
       /** Who is known to have saved since. */
       readonly newer: readonly string[];
+      /** Why it did not pass; absent for a pass and for a viewer. */
+      readonly report?: CheckReport;
     } | null;
     readonly findings: number;
     readonly coverage: readonly string[];
