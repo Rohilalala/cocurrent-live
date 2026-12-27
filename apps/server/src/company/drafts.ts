@@ -27,6 +27,7 @@ import {
   requireUuid,
   type PilotDeps,
 } from "../pilot/routes.js";
+import { onDisk, type Settle, type Storage } from "../pilot/storage.js";
 import { can, type Access, type Action } from "./access.js";
 import { projectAccess, specError } from "./routes.js";
 import { knowledgeStatus } from "./knowledge.js";
@@ -239,7 +240,11 @@ export function principalOf(access: Access): SpecPrincipal {
     : { kind: "user", userId: a.userId };
 }
 
-export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void {
+export function registerDraftRoutes(
+  app: FastifyInstance,
+  deps: PilotDeps,
+  storage: Storage,
+): void {
   const { pool } = deps;
 
   /**
@@ -475,9 +480,17 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         throw invalid(`a document is at most ${String(MAX_DOCUMENT_BYTES)} bytes`);
       if (!isSafePath(path)) throw invalid("path must be a relative repository path");
       const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
-      return ok(
-        reply,
-        await edit(access, req.params.draftId, version, async (graph, db) => {
+      // Documents are never removed, so they count against the company's storage (CC-027).
+      const take = await storage.admit(access.projectId, onDisk(bytes));
+      let settle: Settle | undefined;
+      let stored = false;
+      try {
+        const view = await edit(access, req.params.draftId, version, async (graph, db) => {
+          const held = await db.query(
+            "SELECT 1 FROM collab_spec_documents WHERE pilot_project_id = $1 AND sha256 = $2",
+            [access.projectId, sha256],
+          );
+          if (held.rowCount === 0) settle = take();
           // Content-addressed and immutable: the same text is the same row.
           await db.query(
             `INSERT INTO collab_spec_documents (pilot_project_id, sha256, content, byte_size, created_by)
@@ -489,8 +502,12 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
             ? graph.sources.map((s) => (s.id === sourceId ? entry : s))
             : [...graph.sources, entry];
           return [];
-        }),
-      );
+        });
+        stored = true;
+        return ok(reply, view);
+      } finally {
+        settle?.(stored);
+      }
     },
   );
 

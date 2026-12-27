@@ -24,6 +24,8 @@ export interface PilotConfig {
   readonly secureCookies: boolean;
   readonly allowedOrigins: readonly string[];
   readonly sessionTtlHours: number;
+  /** COCURRENT_COMPANY_STORAGE_BYTES; absent: the default (storage.ts). */
+  readonly companyStorageBytes?: number;
 }
 
 /* ----------------------------------------------------------------- cookies */

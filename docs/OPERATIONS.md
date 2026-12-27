@@ -74,6 +74,21 @@ Exercised locally (disposable PostgreSQL, no staging host): `COCURRENT_TEST_DATA
 
 The server answers 503 with `Retry-After` instead of 500 when no database connection is free in 5 s or a room's line is full, and caps each account's large requests (limits and reasons: docs/SECURITY.md, "Load limits"). Companions re-send by themselves. Occasional ones need nothing; a steady stream means something holds room locks or connections for seconds: look for long transactions in `pg_stat_activity`.
 
+## Storage
+A new save or upload answers 507 in two cases (docs/SECURITY.md "Storage limits"): the company is at its limit (`COMPANY_STORAGE_FULL`), or the data volume has less than 2 GiB free (`SERVER_STORAGE_FULL`, every company). Nothing is lost: companions send the save again by themselves once there is room, and the rooms concerned show that work as left out meanwhile. Uploads by hand are tried again by the person.
+
+See it coming: `cocurrent_data_volume_free_bytes` (alert `CocurrentDiskLow` under 4 GiB) and `cocurrent_company_storage_fullest_ratio` (the fullest company's share; no company is named). Which company, and how much: the operator console lists used and limit per company; a company admin sees their own in Company settings.
+
+What to do:
+1. **Expiry** frees old blobs and snapshots ("Operator expiry" below). Run the plan first. The running server notices within seconds of the next refused write; no restart. A lower `--days` frees more.
+2. **Deletion** of a project or company the customer no longer wants ("Operator deletion"). The bytes go at the purge, 30 days after the mark; until then they still count.
+3. **Raise the limit**: set `COCURRENT_COMPANY_STORAGE_BYTES` and restart the pilot. Check `df` on the data volume first: the limits of all companies together may exceed the disk, and only the 2 GiB floor protects the database then.
+4. **Disk low but no company near its limit**: the space went elsewhere on the volume or on the host (database, WAL, backups, logs, images). `docker system df`, `du` on the volumes.
+
+The 2 GiB floor assumes the database is on the same volume, as in both Compose files. It covers PostgreSQL's write-ahead log (up to 1 GB by default) with room to delete and vacuum. If the database is on another disk, watch that disk separately: nothing here measures it.
+
+Counting costs one `lstat` per stored blob: 0.3 s for 50,000 files on a laptop SSD (warm cache), off the event loop, on the first upload after a start and again only when a company is at its limit.
+
 ## Operator export
 `apps/server/dist/export-cli.js` writes one project's, company's or person's data to a new directory (CC-021). There is no route or dashboard button. **The output holds customer source and personal data in the clear: keep it on an encrypted disk, hand it over on a private channel and delete it after use.** Run it in a one-off container, which goes through the entrypoint (a bare `exec` does not, and has no database URL), with a host directory that uid 1000 can write and nobody else can read:
 
@@ -113,7 +128,7 @@ It works while the pilot runs, in small batches under each room's lock, and two 
 - **After restoring a backup, run it again**: the restore brings back what had expired.
 
 ## Recovery and backup
-Before migrations take a PostgreSQL backup plus a reference-consistent blob backup. Test restore into a separate namespace, never overwrite the only copy. API startup checks migration version; runner waits for a healthy DB and profile. An API restart replays outbox; a worker restart retries leased jobs idempotently. On disk pressure refuse new snapshots with an actionable error and preserve referenced data. Cleanup defaults to dry-run; no automatic destructive pruning in pilot setup.
+Before migrations take a PostgreSQL backup plus a reference-consistent blob backup. Test restore into a separate namespace, never overwrite the only copy. API startup checks migration version; runner waits for a healthy DB and profile. An API restart replays outbox; a worker restart retries leased jobs idempotently. On disk pressure new bytes are refused and referenced data is kept ("Storage"). Cleanup defaults to dry-run; no automatic destructive pruning in pilot setup.
 
 ## Networking and local developer ports
 Runtime IPC uses per-worktree sockets, so two companions need not collide on a TCP port. For development servers use reserved ports: Aditya 4310/5433; Aditya Jee 4320/5434 if running an isolated stack; Satyam 4330/5435; Priyanshu 4340/5436; Aayush 4350/5437. Every Compose stack uses a unique project name cc-<agent>, including on the shared laptop. Named volumes must inherit that project namespace. Do not reuse another worktree's .env or DB just because it is reachable.

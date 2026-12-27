@@ -40,6 +40,7 @@ import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js"
 import { registerProjectRoutes } from "./project-routes.js";
 import { RETRY_AFTER_SECONDS, capHeavyRequests } from "./inflight.js";
 import { databaseBusy } from "../pool.js";
+import { STORAGE_RETRY_AFTER_SECONDS, createStorage, type Storage } from "./storage.js";
 import { registerCollabOperations } from "../collab/operations.js";
 import type { JoinPolicy } from "../collab/participants.js";
 import { registerCollabDelivery } from "../collab/delivery.js";
@@ -74,6 +75,8 @@ export interface PilotDeps {
     /** Room verification (M4). Absent: every room reports setup_required. */
     readonly verification?: CollabVerification;
   };
+  /** What each company stores (storage.ts). pilot-serve-cli hands one in for /metrics. */
+  readonly storage?: Storage;
   /** Large requests in flight by member (inflight.ts); a test hands one in to read the counts. */
   readonly heavyHeld?: Map<string, number>;
 }
@@ -137,6 +140,9 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
           err = new PilotError("RATE_LIMITED", busy, ["SERVER_BUSY"], 503) as never;
         }
         if (err instanceof PilotError) {
+          if (err.status === 507) {
+            void reply.header("retry-after", String(STORAGE_RETRY_AFTER_SECONDS));
+          }
           return reply.code(err.status).send({
             ok: false,
             error: {
@@ -199,17 +205,25 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       // CC-021: before every handler, the child scopes' routes included.
       scope.addHook("preHandler", refuseCredentials(deps.pool));
 
+      const storage =
+        deps.storage ??
+        createStorage({
+          pool: deps.pool,
+          dataDir: deps.config.dataDir,
+          limitBytes: deps.config.companyStorageBytes,
+        });
+
       registerAuthRoutes(scope, deps);
       registerAdminRoutes(scope, deps);
       registerPairingRoutes(scope, deps);
-      registerProjectRoutes(scope, deps);
+      registerProjectRoutes(scope, deps, storage);
       registerCompanyRoutes(scope, deps);
-      registerDraftRoutes(scope, deps);
+      registerDraftRoutes(scope, deps, storage);
       registerApproverRoutes(scope, deps);
       registerMemberRoutes(scope, deps);
       registerTeamRoutes(scope, deps);
-      registerSettingsRoutes(scope, deps);
-      registerOperatorRoutes(scope, deps);
+      registerSettingsRoutes(scope, deps, storage);
+      registerOperatorRoutes(scope, deps, storage);
       registerKnowledgeImport(scope, deps);
       registerReviewRoutes(scope, deps);
       registerThreadRoutes(scope, deps);
@@ -225,6 +239,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerCollabTransport(scope, {
         pool: deps.pool,
         blobRoot: join(deps.config.dataDir, "collab"),
+        storage,
         verification: deps.collab?.verification,
       });
       registerCheckpointRoutes(scope, deps.pool);
