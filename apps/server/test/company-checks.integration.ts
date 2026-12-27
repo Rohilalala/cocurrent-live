@@ -1087,14 +1087,40 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       "CHECKS_UNREACHABLE",
     );
     expect(JSON.stringify(seen)).not.toMatch(/no check is configured/);
-    const opened = await as("pm", "POST", `${P()}/rooms`, { title: "quiet" }, silent);
-    expect(opened.data["checks"]).toEqual({ pinned: null, reason: "unreachable" });
+    // The project has an approved check: no room opens without it, from the page or a session.
+    const rooms = async () =>
+      (await pool.query("SELECT 1 FROM collab_rooms WHERE pilot_project_id = $1", [project]))
+        .rowCount;
+    const before = await rooms();
+    const quiet = await as("pm", "POST", `${P()}/rooms`, { title: "quiet" }, silent);
+    expect(refused(quiet)).toEqual([409, "CHECKS_UNREACHABLE"]);
+    expect(quiet.error?.["message"]).toContain("try again in a moment");
+    const laptop = await device(pool, project, users.pm, "quiet-laptop");
+    const session = await fetch(`${silent.origin}/pilot/v1${P()}/rooms`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${laptop.secret}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: "quiet" }),
+    });
+    expect(session.status).toBe(409);
+    expect(await rooms()).toBe(before);
+    // A project that never approved one opens as before.
+    const theirs = await as("approver", "POST", `/projects/${other}/rooms`, { title: "B" }, silent);
+    expect(theirs.data["checks"]).toEqual({ pinned: null, reason: "unreachable" });
     // The service dies between the cached configuration and the harness text: still not an error.
     up = true;
     const dying = await serve({ ...checks, harness: async () => notAnswering() });
     expect((await as("approver", "GET", `${P()}/checks`, undefined, dying)).data["state"]).toBe(
       "unreachable",
     );
+  });
+
+  test("a checks file that was not taken is a note: it blocks nothing", async () => {
+    const at = await serve({ ...checks, note: () => "the checks file was not taken" });
+    const shown = await view(at);
+    expect(shown["note"]).toBe("the checks file was not taken");
+    expect(shown["canApprove"]).toBe(true);
+    expect((await approve(undefined, at)).status).toBe(200);
+    expect((await view(at))["state"]).toBe("approved");
   });
 
   test("one project's approval is no approval for another", async () => {

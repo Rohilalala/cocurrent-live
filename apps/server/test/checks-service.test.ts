@@ -10,13 +10,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { request } from "node:http";
-import { join } from "node:path";
+import { createServer, type Socket } from "node:net";
+import { dirname, join } from "node:path";
 import { checkProfileDigest, type CheckProfile, type RunnerJob } from "@cocurrent/contracts";
 import { afterEach, describe, expect, test } from "vitest";
 import { checkProfileViolation, demoFixtureDigest } from "../../runner/src/demo-runner.ts";
 import { main } from "../src/checks-serve-cli.js";
 import {
+  MAX_WAITING,
   createChecksService,
+  places,
   removeLeftovers,
   type ChecksServiceOptions,
   type RunnerModule,
@@ -416,9 +419,12 @@ describe("what the service says about its checks", () => {
     const kept = await config();
     expect(kept.projects).toHaveLength(2);
     expect(kept.problem).toMatch(/cannot be used/);
-    expect((await send(s.socket, `/projects/${PROJECT}/problems`)).body).toEqual([
-      { code: "CHECK_UNAVAILABLE", detail: kept.problem },
-    ]);
+    // It stops no run, so it is no problem of the entry: it is told apart.
+    expect((await send(s.socket, `/projects/${PROJECT}/problems`)).body).toEqual([]);
+    const web = remoteChecks(s.socket);
+    cleanups.push(() => web.close());
+    await web.refresh();
+    expect(web.note()).toBe(kept.problem);
     writeFileSync(s.checksFile, JSON.stringify([op.entry]));
     expect(await config()).toMatchObject({
       problem: null,
@@ -429,11 +435,20 @@ describe("what the service says about its checks", () => {
   test("it waits, visibly, while the work folder has no room for the project twice and the reserve", async () => {
     const op = operator(folder());
     let free = 2 * 1024 ** 3;
-    const s = await started([op.entry], { freeBytes: async () => free, retryMs: 10 });
+    let logged = "";
+    const s = await started([op.entry], {
+      freeBytes: async () => free,
+      retryMs: 10,
+      logging: { logger: { stream: { write: (line: string) => void (logged += line) } } },
+    });
     const waiting = async () => (await send(s.socket, "/config")).body.projects[0].waiting;
     const answer = send(s.socket, RUN, runBody(op));
     await until("it says it waits", async () => (await waiting()) !== null);
-    expect(await waiting()).toMatch(/waiting for free space.*person who runs the server/);
+    // The server's numbers are for whoever reads its log, not for a page.
+    expect(await waiting()).toBe(
+      "the check is waiting for free space on the server; the person who runs the server frees space",
+    );
+    expect(logged).toMatch(/it needs [\d.]+ GiB and [\d.]+ GiB is free/);
     expect(s.runs).toEqual([]);
     // Two bytes per byte of the project (`a\n`) above the reserve.
     free += 3;
@@ -691,5 +706,189 @@ describe("the checks file itself", () => {
     ]) {
       expect(() => readChecksFile(listFile(dir, list))).not.toThrow();
     }
+  });
+});
+
+/** The entry with more trusted files, listed and pinned as an operator would. */
+function listing(
+  op: ReturnType<typeof operator>,
+  files: Record<string, string>,
+  over: Record<string, unknown> = {},
+): CheckEntry {
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(op.trustedRoot, path)), { recursive: true });
+    writeFileSync(join(op.trustedRoot, path), content);
+  }
+  const trustedInventory = [
+    ...op.entry.trustedInventory,
+    ...Object.entries(files).map(([path, content]) => ({ path, sha256: sha(content) })),
+  ];
+  const profile = { ...op.entry.profile, fixtureDigest: demoFixtureDigest(trustedInventory) };
+  return { ...op.entry, trustedInventory, profile: { ...profile, ...over } as CheckProfile };
+}
+
+describe("what would be refused on every run is refused before it can be approved", () => {
+  const pnpm = { executable: "pnpm", argv: ["typecheck"], cwd: ".", acceptanceIds: ["ac.cart"] };
+  const harness = (op: ReturnType<typeof operator>, path: string) => {
+    const [command] = op.entry.profile.commands;
+    return listing(
+      op,
+      {},
+      {
+        commands: [{ ...command, argv: [path, "--candidate", "/candidate"] }],
+      },
+    );
+  };
+  const cases: [string, (op: ReturnType<typeof operator>) => CheckEntry, RegExp][] = [
+    [
+      "two commands",
+      (op) =>
+        listing(
+          op,
+          {},
+          {
+            commands: ["a", "b"].map((checkId) => ({ checkId, ...pnpm })),
+            limits: {
+              timeoutSeconds: 10,
+              memoryMiB: 128,
+              cpus: 1,
+              pids: 16,
+              maxLogBytes: 1024,
+              network: "none",
+            },
+          },
+        ),
+      /exactly one command/,
+    ],
+    ["a harness not listed", (op) => harness(op, "/checks/other.mjs"), /not one of the trusted/],
+    [
+      "a harness written otherwise",
+      (op) => harness(op, "/checks//harness.mjs"),
+      /not one of the trusted/,
+    ],
+    [
+      "an image that reads as an option",
+      (op) => ({ ...op.entry, imageRef: `-x@${IMAGE}` }),
+      /imageRef/,
+    ],
+    ["a check.json that is not JSON", (op) => listing(op, { "check.json": "{" }), /not JSON/],
+    ["Check.json", (op) => listing(op, { "Check.json": "{}" }), /other letters/],
+    ["Protected/", (op) => listing(op, { "Protected/a": "a" }), /other letters/],
+  ];
+
+  test.each(cases)("%s: not at a start, not by a reload", async (_, broken, words) => {
+    const root = folder();
+    const good = operator(root);
+    const bad = broken(operator(root, OTHER, "profile.bad"));
+    await expect(started([good.entry, bad])).rejects.toThrow(words);
+    const s = await started([good.entry]);
+    writeFileSync(s.checksFile, JSON.stringify([good.entry, bad]));
+    const config = (await send(s.socket, "/config")).body;
+    expect(config.problem).toMatch(/cannot be used/);
+    expect(config.projects).toHaveLength(1);
+  });
+});
+
+describe("the queue, and a service that hangs", () => {
+  test("a place handed out in the tick its request leaves is not lost", async () => {
+    const turns = places(1);
+    const first = await turns.take(new AbortController().signal);
+    const gone = new AbortController();
+    const second = turns.take(gone.signal);
+    first!();
+    gone.abort();
+    (await second)?.();
+    expect(await turns.take(new AbortController().signal)).not.toBeNull();
+    expect(await turns.take(AbortSignal.abort())).toBeNull();
+  });
+
+  test("a request whose sender had already gone runs nothing", async () => {
+    const root = folder();
+    const op = operator(root);
+    const checksFile = join(root, "checks.json");
+    writeFileSync(checksFile, JSON.stringify([op.entry]));
+    mkdirSync(join(root, "data"));
+    const fake = standIn();
+    const service = await createChecksService({
+      checksFile,
+      dataDir: join(root, "data"),
+      runner: fake.module,
+    });
+    let arrived = false;
+    let gone = false;
+    // Held until the sender is gone: its "close" has fired before the route listens for it.
+    service.app.addHook("preHandler", async (req) => {
+      arrived = true;
+      await new Promise<void>((resolve) => req.raw.socket.once("close", () => resolve()));
+      gone = true;
+    });
+    await service.listen(join(root, "s"));
+    cleanups.push(() => service.close());
+    const abort = new AbortController();
+    const sent = send(join(root, "s"), RUN, runBody(op), abort.signal).catch(() => null);
+    await until("the request arrives", () => arrived);
+    abort.abort();
+    await sent;
+    await until("the service sees it gone", () => gone);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(fake.runs).toEqual([]);
+  });
+
+  test("stopping ends a running and a waiting request at once", async () => {
+    const op = operator(folder());
+    const s = await started([op.entry]);
+    s.holdRuns();
+    const running = send(s.socket, RUN, runBody(op, "attempt.1")).catch(() => "ended");
+    await until("it runs", () => s.runs.length === 1);
+    const waiting = send(s.socket, RUN, runBody(op, "attempt.2")).catch(() => "ended");
+    await new Promise((r) => setTimeout(r, 100));
+    const stopped = await Promise.race([
+      s.service.close().then(() => "stopped"),
+      new Promise((r) => setTimeout(() => r("hung"), 2_000)),
+    ]);
+    expect(stopped).toBe("stopped");
+    expect(await Promise.all([running, waiting])).toEqual(["ended", "ended"]);
+    expect(s.runs).toHaveLength(1);
+  });
+
+  test("only so many wait; one more is told to come back", async () => {
+    const op = operator(folder());
+    const s = await started([op.entry]);
+    s.holdRuns();
+    const held = Array.from({ length: 1 + MAX_WAITING }, (_, i) =>
+      send(s.socket, RUN, runBody(op, `attempt.${String(i)}`)).catch(() => null),
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await send(s.socket, RUN, runBody(op, "attempt.more"))).status).toBe(503);
+    await s.close();
+    await Promise.all(held);
+  });
+
+  test("a run is given up when the service has stopped answering, and not before", async () => {
+    const root = folder();
+    const op = operator(root);
+    const snapshots = [{ manifest: { files: [] } }];
+    const input = { job: job(op), attemptId: "attempt.1", snapshots, profile: {} };
+    const sockets: Socket[] = [];
+    const silent = createServer((socket) => sockets.push(socket));
+    await new Promise<void>((resolve) => silent.listen(join(root, "silent"), resolve));
+    cleanups.push(() => {
+      for (const socket of sockets) socket.destroy();
+      silent.close();
+    });
+    const hung = remoteChecks(join(root, "silent"), { pollMs: 20, giveUpMs: 200 });
+    cleanups.push(() => hung.close());
+    const from = Date.now();
+    await expect(hung.run(PROJECT, input)).rejects.toThrow(/not reachable/);
+    expect(Date.now() - from).toBeGreaterThanOrEqual(190);
+    // One that keeps answering keeps its run for as long as it takes.
+    const s = await started([op.entry], {}, root);
+    s.holdRuns();
+    const web = remoteChecks(s.socket, { pollMs: 20, giveUpMs: 200 });
+    cleanups.push(() => web.close());
+    const run = web.run(PROJECT, input);
+    await new Promise((r) => setTimeout(r, 500));
+    s.release();
+    expect(await run).toMatchObject({ status: "passed" });
   });
 });

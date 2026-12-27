@@ -17,6 +17,11 @@ export const POLL_MS = 3_000;
  * as current was confirmed at most this long ago. Under the dashboard's own 30 s.
  */
 export const GRACE_MS = 10_000;
+/**
+ * A run is given up when the service has not answered for this long: one that accepts and then
+ * hangs would keep the run, and the lane's place, for ever. No result; the work stays pending.
+ */
+export const GIVE_UP_MS = 60_000;
 
 /** A question or a run that got no answer. */
 export class ChecksUnreachable extends PilotError {
@@ -104,6 +109,7 @@ export function remoteChecks(
     readonly onReachable?: (reachable: boolean) => void;
     readonly pollMs?: number;
     readonly graceMs?: number;
+    readonly giveUpMs?: number;
     readonly now?: () => number;
   } = {},
 ): RemoteChecks {
@@ -166,6 +172,7 @@ export function remoteChecks(
       if (timer !== null) clearTimeout(timer);
     },
     concurrency: () => config?.concurrency ?? 1,
+    note: () => (reachable() ? (config?.problem ?? null) : null),
     waiting: (project) => (reachable() ? (entry(project)?.waiting ?? null) : null),
     configured: (project) => (reachable() ? entry(project) : undefined),
     dockerReady: async () => (await get<{ docker: boolean }>("/ready")).docker,
@@ -173,13 +180,17 @@ export function remoteChecks(
     problems: (project) => get(`${of(project)}/problems`),
     commits: (project) => get(`${of(project)}/commits`),
     commit: async (project, commit) =>
-      (await get<{ found: Awaited<ReturnType<RoomChecks["commit"]>> }>(
-        `${of(project)}/commit/${encodeURIComponent(commit)}`,
-      )).found,
+      (
+        await get<{ found: Awaited<ReturnType<RoomChecks["commit"]>> }>(
+          `${of(project)}/commit/${encodeURIComponent(commit)}`,
+        )
+      ).found,
     find: async (project, commit) =>
-      (await get<{ found: Awaited<ReturnType<RoomChecks["find"]>> }>(
-        `${of(project)}/commits/${encodeURIComponent(commit)}`,
-      )).found,
+      (
+        await get<{ found: Awaited<ReturnType<RoomChecks["find"]>> }>(
+          `${of(project)}/commits/${encodeURIComponent(commit)}`,
+        )
+      ).found,
 
     async run(project, input: RunInput) {
       const cancelled = {
@@ -190,6 +201,12 @@ export function remoteChecks(
         logs: "",
       };
       if (isAborted(input.signal)) return cancelled;
+      // Counted from the run's start or the service's last answer, whichever is later.
+      const lost = new AbortController();
+      const since = now();
+      const watch = setInterval(() => {
+        if (now() - Math.max(answered, since) >= (o.giveUpMs ?? GIVE_UP_MS)) lost.abort();
+      }, o.pollMs ?? POLL_MS);
       let answer: Answer;
       try {
         answer = await ask(socketPath, `${of(project)}/run`, {
@@ -202,12 +219,15 @@ export function remoteChecks(
               manifest: s.manifest,
             })),
           },
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
+          signal:
+            input.signal === undefined ? lost.signal : AbortSignal.any([input.signal, lost.signal]),
         });
       } catch {
         // We gave it up: closing the connection stops the container.
         if (isAborted(input.signal)) return cancelled;
         throw new ChecksUnreachable();
+      } finally {
+        clearInterval(watch);
       }
       // A lost run, not a result: nothing is recorded and the work stays pending. So is a
       // "cancelled" that this side did not ask for.

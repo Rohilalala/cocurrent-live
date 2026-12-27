@@ -559,6 +559,8 @@ export interface CheckView {
   /** The reader is the project's approver. */
   readonly youApprove: boolean;
   readonly canApprove: boolean;
+  /** Something the person who runs the server has to put right that stops nothing, or null. */
+  readonly note: string | null;
   /** The newest approval of this project's check: the configured one, or what it was before. */
   readonly approval: { readonly by: string | null; readonly at: string } | null;
   readonly check: {

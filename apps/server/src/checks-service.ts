@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { readdir, realpath, rm, unlink, lstat, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, {
@@ -39,6 +39,7 @@ export interface RunnerModule {
     profile: unknown,
     imageRef: string,
     inventory: CheckEntry["trustedInventory"],
+    checkFile?: Buffer,
   ) => string | null;
   readonly imageViolation: (
     platform: string,
@@ -59,13 +60,69 @@ export interface ChecksServiceOptions {
   readonly retryMs?: number;
 }
 
+/** Runs that may wait for a place; one more is told to come back. */
+export const MAX_WAITING = 16;
+
+/**
+ * `concurrency` places, first come first served. A run gets a release, or null when its request
+ * went away before its turn. A release is never lost: whoever is handed a place releases it, even if
+ * the request went away in the same tick.
+ * ponytail: the order-of-checks change brings `Turns`; use it here once it is final.
+ */
+export function places(concurrency: number) {
+  const queue: (() => void)[] = [];
+  let taken = 0;
+  const release = () => {
+    const next = queue.shift();
+    if (next === undefined) taken -= 1;
+    else next();
+  };
+  return {
+    full: () => queue.length >= MAX_WAITING,
+    take(signal: AbortSignal): Promise<(() => void) | null> {
+      if (signal.aborted) return Promise.resolve(null);
+      if (taken < concurrency) {
+        taken += 1;
+        return Promise.resolve(release);
+      }
+      return new Promise((resolve) => {
+        const go = () => {
+          signal.removeEventListener("abort", leave);
+          resolve(release);
+        };
+        const leave = () => {
+          queue.splice(queue.indexOf(go), 1);
+          resolve(null);
+        };
+        queue.push(go);
+        signal.addEventListener("abort", leave, { once: true });
+      });
+    },
+  };
+}
+
 /** The label every container of this installation carries. Its checks file's path names it. */
 export const checksLabel = (checksFile: string): string =>
   `io.cocurrent.checks=${createHash("sha256").update(checksFile).digest("hex").slice(0, 16)}`;
 
 /** The runner's gate on one entry: null, or what to change. The only place it is called. */
 const gate = (entry: CheckEntry, runner: RunnerModule): string | null =>
-  runner.checkProfileViolation(entry.profile, entry.imageRef, entry.trustedInventory);
+  runner.checkProfileViolation(
+    entry.profile,
+    entry.imageRef,
+    entry.trustedInventory,
+    checkJson(entry.trustedRoot),
+  );
+
+/** The trusted folder's `check.json`; nothing for what is not an ordinary file (the gate says so). */
+function checkJson(trustedRoot: string): Buffer | undefined {
+  const at = join(trustedRoot, "check.json");
+  try {
+    return lstatSync(at).isFile() ? readFileSync(at) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Every entry the gate refuses, one line each; [] for a file that can be run. */
 function refusals(entries: readonly CheckEntry[], runner: RunnerModule): string[] {
@@ -223,8 +280,8 @@ export async function createChecksService(o: ChecksServiceOptions) {
       waits,
       containerLabel: label,
       inspect: (entry) => inspect(entry, o.runner),
-      onWait: (pilotProjectId) =>
-        app.log.warn({ pilotProjectId }, "a check is waiting for free space"),
+      onWait: (pilotProjectId, detail) =>
+        app.log.warn({ pilotProjectId }, `a check is waiting for free space: ${detail}`),
       ...(o.freeBytes === undefined ? {} : { freeBytes: o.freeBytes }),
       ...(o.retryMs === undefined ? {} : { retryMs: o.retryMs }),
     });
@@ -283,14 +340,8 @@ export async function createChecksService(o: ChecksServiceOptions) {
   type Of = { Params: { project: string; commit: string } };
   // Plain functions that return a promise: Fastify awaits it and answers 500 if it rejects.
   app.get<Of>("/projects/:project/harness", (req) => current().harness(req.params.project));
-  /** The entry's problems, and the file's own while a change to it cannot be taken. */
-  const problemsOf = async (project: string): Promise<CheckProblem[]> => {
-    const found = await current().problems(project);
-    return fileProblem === null
-      ? found
-      : [...found, { code: "CHECK_UNAVAILABLE", detail: fileProblem }];
-  };
-  app.get<Of>("/projects/:project/problems", (req) => problemsOf(req.params.project));
+  // The entry's own. A changed file that was not taken stops no run, so it is told apart (/config).
+  app.get<Of>("/projects/:project/problems", (req) => current().problems(req.params.project));
   app.get<Of>("/projects/:project/commits", (req) => current().commits(req.params.project));
   app.get<Of>("/projects/:project/commit/:commit", async (req, reply) =>
     reply.send({ found: await current().commit(req.params.project, req.params.commit) }),
@@ -303,35 +354,8 @@ export async function createChecksService(o: ChecksServiceOptions) {
 
   /** Every run in hand: how to stop it, and when its container and folder are gone. */
   const running = new Map<AbortController, Promise<unknown>>();
-  const queue: (() => void)[] = [];
-  let taken = 0;
+  const turns = places(concurrency);
   let closing = false;
-
-  /** One of `concurrency` places; null when the request went away while it waited. */
-  async function place(signal: AbortSignal): Promise<(() => void) | null> {
-    if (taken >= concurrency) {
-      await new Promise<void>((resolve) => {
-        const go = () => {
-          signal.removeEventListener("abort", leave);
-          resolve();
-        };
-        const leave = () => {
-          queue.splice(queue.indexOf(go), 1);
-          resolve();
-        };
-        queue.push(go);
-        signal.addEventListener("abort", leave, { once: true });
-      });
-      if (signal.aborted) return null;
-    } else {
-      taken += 1;
-    }
-    return () => {
-      const next = queue.shift();
-      if (next === undefined) taken -= 1;
-      else next();
-    };
-  }
 
   app.post<{ Params: { project: string } }>(
     "/projects/:project/run",
@@ -342,6 +366,8 @@ export async function createChecksService(o: ChecksServiceOptions) {
       reply.raw.once("close", () => {
         if (!reply.raw.writableFinished) controller.abort();
       });
+      // It may have gone while the request was still being read, before anyone listened.
+      if (reply.raw.destroyed || closing) controller.abort();
       const run = handle(req.params.project, req.body as RunBody, controller.signal, reply);
       running.set(
         controller,
@@ -361,12 +387,20 @@ export async function createChecksService(o: ChecksServiceOptions) {
     signal: AbortSignal,
     reply: FastifyReply,
   ) {
+    if (turns.full()) return reply.code(503).send({ error: "too many runs are waiting" });
     let release: (() => void) | null = null;
     try {
-      release = await place(signal);
+      release = await turns.take(signal);
       const dir = await blobsFolder(o.dataDir, job.projectId);
       if (dir === null) return reply.code(409).send({ error: "the room's folder leads elsewhere" });
-      if (release === null || signal.aborted) return reply.hijack();
+      // No answer is coming: the connection is ended, so that stopping does not wait for the
+      // other side to hang up.
+      const drop = () => {
+        reply.hijack();
+        reply.raw.destroy();
+        return reply;
+      };
+      if (release === null || signal.aborted) return drop();
       const now = current();
       const configured = now.configured(project);
       const result = await now.run(project, {
@@ -379,11 +413,7 @@ export async function createChecksService(o: ChecksServiceOptions) {
       });
       // A run stopped because this service stops is not the work's result: the web server must
       // see a lost connection and keep the work waiting.
-      if (closing) {
-        reply.hijack();
-        reply.raw.destroy();
-        return reply;
-      }
+      if (closing) return drop();
       return reply.send(result);
     } finally {
       release?.();

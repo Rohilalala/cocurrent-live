@@ -243,6 +243,16 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         start.configured,
         deps.collab?.verification?.checks?.reachable() ?? true,
       );
+      // A project that has approved a check gets a checked room or none: opened now it would be
+      // unchecked with nothing saying so.
+      if (approval.state === "unreachable" && approval.latest !== null) {
+        throw new PilotError(
+          "CONFLICT",
+          "the checks service is not reachable, so the room would open without its check; " +
+            "try again in a moment",
+          ["CHECKS_UNREACHABLE"],
+        );
+      }
       const pins =
         approval.profileId === null || start.commit === null
           ? null

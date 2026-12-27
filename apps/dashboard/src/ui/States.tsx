@@ -112,7 +112,7 @@ export function problem(error: ApiError): string {
     case "ROOM_CLOSED":
       return "This room is closed.";
     case "CHECKS_UNREACHABLE":
-      return "The server's checks service isn't reachable. The person who runs the server starts it again.";
+      return "The server's checks service isn't reachable. Try again in a moment; if it stays so, the person who runs the server starts it again.";
     case "CHECKS_NOT_CONFIGURED":
       return "No check is configured for this project.";
     case "CHECK_NOT_APPROVED":

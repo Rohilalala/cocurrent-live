@@ -34,6 +34,7 @@ const view = (over: Partial<CheckView> = {}): CheckView => ({
   approver: "Priya",
   youApprove: false,
   canApprove: false,
+  note: null,
   approval: null,
   check: {
     digest: "d".repeat(64),
@@ -90,6 +91,14 @@ describe("the Checks page", () => {
     );
     const check = { ...view().check!, problems: ["x"] };
     expect(detail({ youApprove: true, check })).toContain("until what is listed below");
+  });
+
+  test("a note is shown and changes neither the state nor what it says", () => {
+    const approval = { by: "Priya", at: "2026-12-01T00:00:00Z" };
+    const page = detail({ state: "approved", approval, note: "the checks file was not taken" });
+    expect(page).toContain("the checks file was not taken.");
+    expect(page).toContain("Rooms opened from now on are checked with it.");
+    expect(page).not.toContain("can't run");
   });
 
   test("says the limits in words, and leaves none out", () => {
@@ -201,7 +210,9 @@ describe("the Checks page", () => {
     }
     const one = { ...unseen, files: unseen.files.slice(1) };
     expect(detail({ check: one })).toContain("You approve it by name and hash.");
-    expect(detail({ state: "approved", check: one })).toContain("It was approved by name and hash.");
+    expect(detail({ state: "approved", check: one })).toContain(
+      "It was approved by name and hash.",
+    );
   });
 
   test("loading and failing are states of their own", () => {

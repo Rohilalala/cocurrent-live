@@ -132,6 +132,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
       state: approval.state,
       approver: approver?.name ?? null,
       youApprove: can(access, "approval.decide"),
+      note: checks?.note() ?? null,
       canApprove:
         can(access, "approval.decide") &&
         check !== null &&

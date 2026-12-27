@@ -100,6 +100,8 @@ export interface RoomChecks {
   reachable(): boolean;
   /** How many runs the service does at once. */
   concurrency(): number;
+  /** Something the operator has to put right that blocks no approval and no run, or null. */
+  note(): string | null;
   /** Why a run of this project is waiting instead of running, or null. */
   waiting(pilotProjectId: string): string | null;
   /** Looked at now: the files, the folders and the image. [] when the check can run. */
@@ -130,6 +132,8 @@ export const COMMITS_LISTED = 20;
 const SHOWN_FILE_BYTES = 64 * 1024;
 const SHOWN_TOTAL_BYTES = 512 * 1024;
 export const COMMITS_REMEMBERED = 1_000;
+/** Harness files known by hash to be clean: as many as a trusted folder may well hold. */
+const CLEAN_REMEMBERED = 50_000;
 
 /**
  * Other people's text (commit subjects, harness files, titles) with every control and direction
@@ -417,6 +421,10 @@ async function sizeOf(repository: string, commit: string): Promise<number> {
   return total;
 }
 
+/** What people read while a run waits for space. */
+const WAITING_FOR_SPACE =
+  "the check is waiting for free space on the server; the person who runs the server frees space";
+
 const gib = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 
 const freeBytesOf = async (folder: string): Promise<number> => {
@@ -433,7 +441,8 @@ export interface RoomChecksOptions {
   /** Test seams: the free bytes of the work folder's volume, and how often a short one is re-read. */
   readonly freeBytes?: (folder: string) => Promise<number>;
   readonly retryMs?: number;
-  readonly onWait?: (pilotProjectId: string, reason: string) => void;
+  /** A run starts to wait; `detail` holds the server's own numbers, for its log only. */
+  readonly onWait?: (pilotProjectId: string, detail: string) => void;
   /** Where the waits are kept, so that they outlive a re-read of the checks file. */
   readonly waits?: Map<string, string>;
 }
@@ -467,11 +476,10 @@ export function createRoomChecks(
       for (;;) {
         const free = await (options.freeBytes ?? freeBytesOf)(entry.privateRoot);
         if (free >= needed) return;
-        const reason =
-          `the check is waiting for free space on the server: it needs ${gib(needed)} and ${gib(free)} is free; ` +
-          "the person who runs the server frees space";
-        if (!waiting.has(pilotProjectId)) options.onWait?.(pilotProjectId, reason);
-        waiting.set(pilotProjectId, reason);
+        if (!waiting.has(pilotProjectId)) {
+          options.onWait?.(pilotProjectId, `it needs ${gib(needed)} and ${gib(free)} is free`);
+          waiting.set(pilotProjectId, WAITING_FOR_SPACE);
+        }
         await delay(options.retryMs ?? 5_000, undefined, { signal: input.signal });
       }
     } finally {
@@ -481,8 +489,8 @@ export function createRoomChecks(
 
   const clean = new Set<string>();
   const remember = (sha256: string) => {
-    // ponytail: forgets everything at once; a folder has a handful of files.
-    if (clean.size >= COMMITS_REMEMBERED) clean.clear();
+    // ponytail: forgets everything at once; only past the files of every configured folder.
+    if (clean.size >= CLEAN_REMEMBERED) clean.clear();
     clean.add(sha256);
   };
   // Commits already read, oldest first out. A commit's hash, subject and time never change, and a
@@ -504,6 +512,7 @@ export function createRoomChecks(
   return {
     reachable: () => true,
     concurrency: () => options.concurrency ?? 1,
+    note: () => null,
     waiting: (pilotProjectId) => waiting.get(pilotProjectId) ?? null,
 
     async problems(pilotProjectId) {

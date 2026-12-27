@@ -230,7 +230,10 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
               </div>
             </div>
           </div>
-          {check !== null && <Unseen files={check.files} approved={state === "approved"} pad="pad-all " />}
+          {view.note !== null && <p className="pad-all hint break">{view.note}.</p>}
+          {check !== null && (
+            <Unseen files={check.files} approved={state === "approved"} pad="pad-all " />
+          )}
           {view.canApprove && (
             <div className="card-foot end">
               <button className="btn-dark caps" type="button" onClick={onApprove}>
