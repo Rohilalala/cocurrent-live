@@ -145,6 +145,7 @@ async function prepare(baseline, changes = { 'src/a.ts': 'export const a = 2;\n'
     return { path: rel, operation: 'upsert', sha256: sha256Hex(bytes), size: bytes.byteLength, mode: '100644' };
   });
   files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+  over.tamper?.(blobsDir);
   const ids = { projectId: 'proj.shop', epochId: 'epoch.1' };
   const manifest = {
     protocolVersion: '0.2.0', ...ids, sessionId: 'session.a', baseCommit: source.baseCommit,
@@ -298,6 +299,33 @@ describe('what an accepted check gets', () => {
     setImmediate(() => { turned = true; });
     await importBaselineInterruptible(store, source.repoPath, source.baseCommit, source.baseCommit, {});
     assert.ok(turned, 'nothing else could run while git fetched');
+  });
+});
+
+describe('the saved files folder is written by another process', () => {
+  // The web server writes it; the checks service reads it. A link or a pipe put where a saved file
+  // belongs must neither read something else nor hold this process for ever.
+  for (const [what, plant] of [
+    ['a link', (at, dir) => { writeFileSync(path.join(dir, 'elsewhere'), 'export const a = 2;\n'); symlinkSync(path.join(dir, 'elsewhere'), at); }],
+    ['a pipe', (at) => execFileSync('mkfifo', [at])],
+    ['a file over 1 MiB', (at) => writeFileSync(at, 'x'.repeat((1 << 20) + 1))],
+  ]) {
+    test(`${what} where a saved file belongs is refused`, { timeout: 20_000 }, async () => {
+      const content = 'export const a = 2;\n';
+      const { result, plan } = await prepare(BASE, { 'src/a.ts': content }, { tamper: (blobsDir) => {
+        const at = path.join(blobsDir, sha256Hex(Buffer.from(content)));
+        rmSync(at);
+        plant(at, blobsDir);
+      } });
+      assert.equal(result.status, 'setup_required', result.logs);
+      assert.match(result.setupReason, /incomplete/);
+      assert.equal(plan, null);
+    });
+  }
+
+  test('the container carries the label its owner gave', async () => {
+    const { plan } = await prepare(BASE, undefined, { options: { containerLabel: 'io.cocurrent.checks=abc' } });
+    assert.equal(plan.createArgv[plan.createArgv.indexOf('--label') + 1], 'io.cocurrent.checks=abc');
   });
 });
 

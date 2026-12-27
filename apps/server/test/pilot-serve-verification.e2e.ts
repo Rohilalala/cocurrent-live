@@ -1,10 +1,11 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { checksLabel } from "../src/checks-service.js";
 import { OWNERSHIP_LOCK_NAMESPACE, projectLockKey } from "../src/ownership.js";
 import { createPool } from "../src/pool.js";
 import {
@@ -28,10 +29,10 @@ import {
 } from "./support/e2e-harness.js";
 
 /**
- * CC-005: the SHIPPED entry point (`apps/server/dist/pilot-serve-cli.js`, spawned as an operator
- * would run it, configured only through its environment) verifies a room with the real constrained
- * Docker runner (`runDemoCandidate`, imported by the entry point itself). FIRST-TWO-WEEKS' week-2
- * exit, in order: a cross-participant failing change fails; the repair passes exactly; a further
+ * CC-005 and D07: the SHIPPED entry points, the web server (`pilot-serve-cli.js`) and the checks
+ * service (`checks-serve-cli.js`), spawned as an operator would run them and configured only through
+ * their environments, verify a room with the real constrained Docker runner. Each process is also
+ * killed in the middle of a run. FIRST-TWO-WEEKS' week-2 exit, in order: a cross-participant failing change fails; the repair passes exactly; a further
  * edit makes that pass non-current; a participant with nothing saved makes the room incomplete.
  * A SIGTERM between the failure and the repair proves the drain and the restart.
  *
@@ -45,6 +46,7 @@ import {
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
 const SERVE = join(ROOT, "apps/server/dist/pilot-serve-cli.js");
+const SERVICE = join(ROOT, "apps/server/dist/checks-serve-cli.js");
 const PASSWORD = "correct horse battery staple";
 
 const checks = (v: Record<string, any>) => v.candidate.checks;
@@ -68,6 +70,30 @@ function freePort(): Promise<number> {
     });
   });
 }
+
+/** Spawn the built checks service; resolves once it listens. */
+function startService(env: Record<string, string>): Promise<ChildProcess> {
+  const child = spawn(process.execPath, [SERVICE], {
+    env: { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "", ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  let err = "";
+  child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (err += chunk));
+  return new Promise((resolve, reject) => {
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
+      out += chunk;
+      if (out.includes("checks service listening")) resolve(child);
+    });
+    child.once("exit", (code) => reject(new Error(`service exited ${String(code)}: ${err}${out}`)));
+  });
+}
+
+const killed = (child: ChildProcess) =>
+  new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.kill("SIGKILL");
+  });
 
 /** Spawn the built entry point; resolves once it says it listens, rejects if it exits first. */
 function serve(port: number, env: Record<string, string>): Promise<Served> {
@@ -121,11 +147,26 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
   let server: Served | null = null;
   const evidence: Record<string, unknown>[] = [];
 
+  let service: ChildProcess | null = null;
+  let socket = "";
+  const serviceEnv = () => ({
+    COCURRENT_CHECKS_FILE: operator.configFile,
+    COCURRENT_CHECKS_SOCKET: socket,
+    COCURRENT_PILOT_DATA_DIR: dataDir,
+  });
   const env = () => ({
     COCURRENT_PILOT_DATA_DIR: dataDir,
     COCURRENT_OPERATOR_PORT: String(operatorPort),
-    COCURRENT_COLLAB_RUNNER_CONFIG: operator.configFile,
+    COCURRENT_CHECKS_SOCKET: socket,
   });
+  /** The check containers of this installation that are running now. */
+  const containers = () =>
+    execFileSync("docker", ["ps", "-q", "--filter", `label=${checksLabel(operator.configFile)}`], {
+      encoding: "utf8",
+    })
+      .split("\n")
+      .filter((id) => id !== "");
+  const folders = () => readdirSync(operator.config.privateRoot);
 
   beforeAll(async () => {
     const created = createPool(DATABASE_URL);
@@ -134,6 +175,9 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     fx = await seedM4(pool);
     operator = buildOperator("", fx.project, "profile.cc012");
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc005-data-")));
+    // Short: a Unix socket's path has about 100 bytes.
+    socket = join(realpathSync(mkdtempSync("/tmp/cc-d07-")), "s");
+    service = await startService(serviceEnv());
     port = await freePort();
     operatorPort = await freePort();
   });
@@ -143,12 +187,16 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       server.child.kill("SIGTERM");
       await server.exited();
     }
+    if (service !== null && service.exitCode === null) {
+      service.kill("SIGTERM");
+      await new Promise((resolve) => service!.once("exit", resolve));
+    }
     const out = process.env["COCURRENT_CC005_EVIDENCE"];
     if (out !== undefined) writeFileSync(out, JSON.stringify(evidence, null, 2));
     await pool?.end();
   });
 
-  test("without a runner config or the explicit opt-out it exits 2; opted out it is not ready", async () => {
+  test("without the service's socket or the explicit opt-out it exits 2; opted out it is not ready", async () => {
     const outcome = await serve(port, { COCURRENT_PILOT_DATA_DIR: dataDir }).then(
       async (s) => {
         s.child.kill("SIGTERM");
@@ -157,7 +205,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       },
       (e: Error) => e.message,
     );
-    expect(outcome).toMatch(/exited 2 before listening: .*COCURRENT_COLLAB_RUNNER_CONFIG/s);
+    expect(outcome).toMatch(/exited 2 before listening: .*COCURRENT_CHECKS_SOCKET/s);
 
     // The explicit opt-out serves, and is never reported ready.
     const off = await serve(port, {
@@ -472,6 +520,74 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     );
     evidence.push({ step: "ownership recovered", candidate: recovered.candidate });
 
+    // Kill each process in the middle of a run. The candidate takes seconds to load, so that a
+    // container is there to be seen.
+    const slow = (note: string) =>
+      `await new Promise((r) => setTimeout(r, 1500));\n${PRODUCER_OK}// ${note}\n`;
+    const running = async (what: string) => {
+      for (let i = 0; i < 300; i += 1) {
+        if (containers().length > 0) return;
+        await sleep(100);
+      }
+      throw new Error(`${what}: no container`);
+    };
+    const results = async () =>
+      Number(
+        (
+          await pool.query<{ n: string }>(
+            "SELECT count(*) AS n FROM attempt_results r JOIN attempts a USING (attempt_id) WHERE a.project_id = $1",
+            [room.ws],
+          )
+        ).rows[0]!.n,
+      );
+
+    // The service dies: no result is recorded, its container runs on until it is back, and no
+    // pass is shown as current meanwhile.
+    let before = await results();
+    await save(producer, "src/producer.ts", slow("the service dies"));
+    await running("before the service is killed");
+    await killed(service!);
+    expect(containers()).toHaveLength(1);
+    const silent = await until(
+      "the room says the service is gone",
+      (v) => v.reasons.some((r: { code: string }) => r.code === "CHECKS_UNREACHABLE"),
+    );
+    expect(silent.state).toBe("pending");
+    expect(await results()).toBe(before);
+    expect((await fetch(`${server!.origin}/readyz`)).status).toBe(503);
+    expect(await (await fetch(`http://127.0.0.1:${String(operatorPort)}/metrics`)).text()).toContain(
+      "cocurrent_checks_service_up 0",
+    );
+    service = await startService(serviceEnv());
+    // At its start it removed what it had left, and the web server ran the waiting work again.
+    const resumed = await until(
+      "verified after the service came back",
+      (v) => v.state === "complete_passed" && v.candidate?.currency === "current",
+    );
+    expect(await results()).toBe(before + 1);
+    expect(containers()).toEqual([]);
+    expect(folders()).toEqual([]);
+    evidence.push({ step: "service killed", candidate: resumed.candidate });
+
+    // The web server dies: the service sees its connection close and takes the run down.
+    before = await results();
+    await save(producer, "src/producer.ts", slow("the web server dies"));
+    await running("before the web server is killed");
+    await killed(server!.child);
+    for (let i = 0; i < 50 && (containers().length > 0 || folders().length > 0); i += 1) {
+      await sleep(100);
+    }
+    expect([containers(), folders()]).toEqual([[], []]);
+    expect(await results()).toBe(before);
+    server = await serve(port, env());
+    const rerun = await until(
+      "verified after the web server came back",
+      (v) => v.state === "complete_passed" && v.candidate?.attemptId !== resumed.candidate.attemptId,
+    );
+    expect(await results()).toBe(before + 1);
+    expect([containers(), folders()]).toEqual([[], []]);
+    evidence.push({ step: "web server killed", candidate: rerun.candidate });
+
     // 5. A third participant joins and has saved nothing: the room is incomplete, not passed.
     const third = await member(pool, fx.project, "frontend", "cc005-third");
     await enter(third, "task.ui", ["docs/ui-notes.md"]);
@@ -485,7 +601,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     expect(incomplete.required).toHaveLength(3);
     evidence.push({ step: "incomplete", candidate: incomplete.candidate });
 
-    // Every result came from the real runner inside the shipped process.
+    // Every result came from the real runner inside the shipped service.
     const runs = await pool.query<{ status: string }>(
       `SELECT r.status FROM attempt_results r JOIN attempts a USING (attempt_id)
         WHERE a.project_id = $1 ORDER BY a.ordinal`,
