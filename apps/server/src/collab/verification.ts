@@ -1231,8 +1231,12 @@ async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttem
     excluded: { sessionId: string; reason: ExclusionReason }[] | null;
   }>(
     `SELECT a.attempt_id, a.ordinal::text, a.created_at, a.candidate_digest, j.job,
-            r.status, r.recorded_at, r.result, r.projection, s.selection_digest, s.included,
-            s.excluded
+            r.status, r.recorded_at,
+            -- Old rows' logs are never read; a check's output only for the newest finished one.
+            r.result - 'logs' - CASE WHEN a.ordinal = (SELECT max(f.ordinal) FROM attempt_results f
+                                                        WHERE f.project_id = $1)
+                                     THEN '' ELSE 'output' END AS result,
+            r.projection, s.selection_digest, s.included, s.excluded
        FROM attempts a
        JOIN runner_jobs j ON j.attempt_id = a.attempt_id
        LEFT JOIN attempt_results r ON r.attempt_id = a.attempt_id

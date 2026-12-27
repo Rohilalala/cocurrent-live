@@ -212,6 +212,7 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
         " reset",
         " team share",
         " runner log",
+        " check output",
         " check argv",
         "-roles-name.txt",
         " roles upload bytes",
@@ -279,7 +280,7 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
         pilot_notes: 2,
       });
       // With nothing to remove, a row is not counted.
-      await pool.query("UPDATE attempt_results SET result = result - 'logs'");
+      await pool.query("UPDATE attempt_results SET result = result - 'logs' - 'output'");
       const again = await run("project", north.project);
       expect(again.manifest.heldBack).not.toHaveProperty("attempt_results");
     } finally {
