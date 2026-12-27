@@ -246,9 +246,6 @@ function* planEntries(
   return { planned, links: yield* planLinks(store, planned) };
 }
 
-const kindOf = (path: string, files: ReadonlySet<string>, folders: ReadonlySet<string>): string =>
-  (folders.has(path) ? 'folder' : files.has(path) ? 'file' : 'nothing');
-
 /** A spelling of a path that a filesystem which folds case or accents would take for the same. */
 const folded = (path: string): string => path.normalize('NFC').toLowerCase();
 
