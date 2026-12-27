@@ -73,6 +73,7 @@ export interface Operator {
 export function buildOperator(
   note = "",
   pilotProjectId = "00000000-0000-4000-8000-000000000000",
+  profileId?: string,
 ): Operator {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cc-m4-operator-")));
   const trustedRoot = join(root, "trusted");
@@ -118,7 +119,8 @@ export function buildOperator(
         trustedInventory,
         privateRoot: join(root, "private"),
         imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
-        profile: DEMO_PROFILE,
+        // Another profileId is another digest: a check nobody has approved yet.
+      profile: profileId === undefined ? DEMO_PROFILE : { ...DEMO_PROFILE, profileId },
       },
     ]),
   );
