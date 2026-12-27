@@ -479,15 +479,15 @@ journey() { # <phase>: every FAIL line of the client is one failed check
   grep -q '^PASS ' <<<"$out" || fail "the $1 phase reported nothing"
 }
 
-if project=$(client project) && project=$(tail -1 <<<"$project") && [ "${#project}" = 36 ]; then
+if shop=$(client project) && shop=$(tail -1 <<<"$shop") && [ "${#shop}" = 36 ]; then
   pass "admin, company, project, members, approver and approved context, through /pilot/v1"
 else
-  fail "setting up the project: $project"
+  fail "setting up the project: $shop"
 fi
 if check_image=$(docker run --rm --network none --user 1000:1000 -e HOME=/tmp \
   -v "$tmp/context/checks-rehearsal-operator.mjs:/operator.mjs:ro" \
   -v "$COCURRENT_CHECKS_DIR:$COCURRENT_CHECKS_DIR" --entrypoint node "$COCURRENT_IMAGE" \
-  /operator.mjs "$COCURRENT_CHECKS_DIR" "$COCURRENT_CHECKS_WORK_DIR" "$project" 2>/dev/null) &&
+  /operator.mjs "$COCURRENT_CHECKS_DIR" "$COCURRENT_CHECKS_WORK_DIR" "$shop") &&
   docker pull --quiet "$check_image" >/dev/null; then
   pass "the operator writes the check for the project (harness from the image) and loads its image"
 else
@@ -515,7 +515,7 @@ fi
 
 env_names=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$checks_id" | cut -d= -f1)
 if [ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$checks_id")" = none ] &&
-  [ "$(docker exec "$checks_id" sh -c 'ls /sys/class/net | tr "\n" " "')" = "lo " ] &&
+  [ -z "$(docker exec "$checks_id" tail -n +2 /proc/net/route)" ] &&
   ! grep -q DATABASE <<<"$env_names" && ! docker exec "$checks_id" test -e /run/secrets/postgres_password &&
   hardened "$checks_id" 0000000000000000 && [ "$(docker exec "$checks_id" id -u)" = 1000 ] &&
   ! docker exec "$checks_id" sh -c 'touch /var/lib/cocurrent/pilot/x || touch "$COCURRENT_CHECKS_FILE"' 2>/dev/null; then

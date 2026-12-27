@@ -90,10 +90,13 @@ async function project() {
           NODE("req.discount", "requirement", "Large carts get ten percent off"),
           NODE("task.api", "task", "Price a cart"),
           NODE("task.ui", "task", "Print the receipt"),
+          NODE("cmp.shop", "component", "The shop"),
         ],
         edges: [
           { id: "e1", source: "task.api", target: "req.discount", type: "implements" },
           { id: "e2", source: "task.ui", target: "req.discount", type: "implements" },
+          { id: "e3", source: "task.api", target: "cmp.shop", type: "affects" },
+          { id: "e4", source: "task.ui", target: "cmp.shop", type: "affects" },
         ],
       },
     },
