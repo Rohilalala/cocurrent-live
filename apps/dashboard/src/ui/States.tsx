@@ -111,6 +111,8 @@ export function problem(error: ApiError): string {
       return "This room already has its checks. Open a new room to start from another commit.";
     case "ROOM_CLOSED":
       return "This room is closed.";
+    case "CHECKS_UNREACHABLE":
+      return "The server's checks service isn't reachable. The person who runs the server starts it again.";
     case "CHECKS_NOT_CONFIGURED":
       return "No check is configured for this project.";
     case "CHECK_NOT_APPROVED":

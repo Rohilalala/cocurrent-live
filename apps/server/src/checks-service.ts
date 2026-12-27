@@ -78,7 +78,7 @@ export function loadChecks(checksFile: string, runner: RunnerModule): CheckEntry
 }
 
 /** What only this process can look at, asked when a page or an approval asks. */
-async function inspect(entry: CheckEntry, runner: RunnerModule): Promise<CheckProblem[]> {
+export async function inspect(entry: CheckEntry, runner: RunnerModule): Promise<CheckProblem[]> {
   const problems: CheckProblem[] = [];
   const why = runner.checkProfileViolation(entry.profile, entry.imageRef, entry.trustedInventory);
   if (why !== null) {

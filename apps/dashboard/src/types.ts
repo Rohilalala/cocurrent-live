@@ -542,7 +542,8 @@ export interface RoomView {
   readonly canRelease: boolean;
 }
 
-export type CheckState = "not_configured" | "not_approved" | "approved" | "changed";
+export type CheckState =
+  "unreachable" | "not_configured" | "not_approved" | "approved" | "changed";
 
 export interface CheckFile {
   readonly path: string;
@@ -575,6 +576,8 @@ export interface CheckView {
     readonly limits: Readonly<Record<string, number | string>>;
     readonly files: readonly CheckFile[];
     readonly problems: readonly string[];
+    /** Why a run is waiting on the server, or null. */
+    readonly waiting: string | null;
   } | null;
 }
 

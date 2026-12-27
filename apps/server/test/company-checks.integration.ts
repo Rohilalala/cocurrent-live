@@ -6,7 +6,10 @@ import { join } from "node:path";
 import type { Pool } from "pg";
 import { canonicalHash, checkProfileDigest, type CheckProfile } from "@cocurrent/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { ChecksUnreachable } from "../src/collab/checks-client.js";
 import { createRoomChecks, type CheckEntry, type RoomChecks } from "../src/collab/checks.js";
+import { inspect, type RunnerModule } from "../src/checks-service.js";
+import { checkProfileViolation, unlistedEntries } from "../../runner/src/demo-runner.ts";
 import { CollabVerification } from "../src/collab/verification.js";
 import { approveSpecProposal, proposeSpec, specProjectId } from "../src/collab/spec.js";
 import { createPool } from "../src/pool.js";
@@ -97,7 +100,13 @@ function operatorFor(
       version: "demo-trusted-inventory-1",
       files: inventory.toSorted((a, b) => (a.path < b.path ? -1 : 1)),
     }),
-    commands: [{ ...(DEMO_PROFILE as any).commands[0], acceptanceIds }],
+    commands: [
+      {
+        ...(DEMO_PROFILE as any).commands[0],
+        argv: ["/checks/harness/run-check.mjs", "--candidate", "/candidate"],
+        acceptanceIds,
+      },
+    ],
   } as CheckProfile;
   return {
     root,
@@ -144,16 +153,21 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
   const users = { approver: "", pm: "", engineer: "", viewer: "", outsider: "" };
   const cookies = new Map<string, string>();
 
-  const checksOf = (entries: CheckEntry[]) =>
-    createRoomChecks(entries, async (input) => {
-      runs.push(input);
-      return {
-        candidateDigest: "",
-        attemptId: input.attemptId,
-        status: "passed",
-        checks: [],
-      };
+  /** As the checks service builds it, with the container stood in for. */
+  const checksOf = (entries: CheckEntry[]) => {
+    const runner: RunnerModule = {
+      checkProfileViolation,
+      unlistedEntries,
+      imageViolation: async () => null,
+      runDemoCandidate: async (input) => {
+        runs.push(input);
+        return { candidateDigest: "", attemptId: input.attemptId, status: "passed", checks: [] };
+      },
+    };
+    return createRoomChecks(entries, runner.runDemoCandidate, {
+      inspect: (entry) => inspect(entry, runner),
     });
+  };
 
   const serve = async (with_: RoomChecks | undefined) => {
     const verification =
@@ -803,6 +817,46 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     expect(runs).toEqual([]);
     expect(await checks.run(project, input)).toMatchObject({ status: "passed" });
     expect(runs).toHaveLength(1);
+  });
+
+  test("a silent checks service is its own state, never no check configured", async () => {
+    await approve();
+    const room = (await openRoom({}, await serve(undefined))).data;
+    let up = false;
+    const gone = () => {
+      throw new ChecksUnreachable();
+    };
+    const silent = await serve({
+      ...checks,
+      reachable: () => up,
+      configured: (id) => (up ? checks.configured(id) : undefined),
+      harness: async (id) => (up ? checks.harness(id) : gone()),
+      commits: async (id) => (up ? checks.commits(id) : gone()),
+      find: async (id, commit) => (up ? checks.find(id, commit) : gone()),
+      problems: async (id) => (up ? checks.problems(id) : gone()),
+    });
+    const page = () => as("approver", "GET", `${P()}/checks`, undefined, silent);
+    expect((await page()).data).toMatchObject({
+      state: "unreachable",
+      check: null,
+      canApprove: false,
+    });
+    expect(refused(await approve(undefined, silent))).toEqual([409, "CHECKS_UNREACHABLE"]);
+    expect(refused(await pin(room["id"], {}, silent))).toEqual([409, "CHECKS_UNREACHABLE"]);
+    const seen = (await as("pm", "GET", `${P()}/rooms/${room["id"]}`, undefined, silent)).data;
+    expect(seen["checks"]["state"]).toBe("unreachable");
+    expect(seen["verification"]["reasons"].map((r: Json) => r["code"])).toContain(
+      "CHECKS_UNREACHABLE",
+    );
+    expect(JSON.stringify(seen)).not.toMatch(/no check is configured/);
+    const opened = await as("pm", "POST", `${P()}/rooms`, { title: "quiet" }, silent);
+    expect(opened.data["checks"]).toEqual({ pinned: null, reason: "unreachable" });
+    // The service dies between the cached configuration and the harness text: still not an error.
+    up = true;
+    const dying = await serve({ ...checks, harness: async () => gone() });
+    expect((await as("approver", "GET", `${P()}/checks`, undefined, dying)).data["state"]).toBe(
+      "unreachable",
+    );
   });
 
   test("one project's approval is no approval for another", async () => {

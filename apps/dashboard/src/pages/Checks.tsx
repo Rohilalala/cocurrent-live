@@ -11,6 +11,7 @@ import { SectionHead } from "../ui/Section.js";
 import { Empty, ErrorState, Loading, problem } from "../ui/States.js";
 
 const STATES: Record<CheckState, { word: string; dot: DotColor }> = {
+  unreachable: { word: "Checks service not reachable", dot: "grey" },
   not_configured: { word: "No check configured", dot: "grey" },
   not_approved: { word: "Configured, not approved", dot: "yellow" },
   approved: { word: "Approved", dot: "green" },
@@ -24,6 +25,8 @@ export function whyUnchecked(state: CheckState, approver: string | null): string
       ? "A company admin appoints an approver, who then approves it on the Checks page."
       : `The approver, ${isolate(approver)}, approves it on the Checks page.`;
   switch (state) {
+    case "unreachable":
+      return "The server's checks service isn't reachable, so nothing can be checked or confirmed now. The person who runs the server starts it again.";
     case "not_configured":
       return "No check is configured for this project. The person who runs the server adds one to its checks file.";
     case "not_approved":
@@ -129,6 +132,7 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
             </div>
           )}
         </div>
+        {check !== null && check.waiting !== null && <p className="pad">{check.waiting}.</p>}
         {check !== null && check.problems.length > 0 && (
           <>
             <p className="pad">
@@ -148,7 +152,9 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
       {check === null ? (
         <div className="card">
           <Empty icon={TestTube01Icon} title="Nothing to show">
-            When the server is configured with a check for this project, what it runs appears here.
+            {state === "unreachable"
+              ? "What the check runs appears here when the checks service answers again."
+              : "When the server is configured with a check for this project, what it runs appears here."}
           </Empty>
         </div>
       ) : (

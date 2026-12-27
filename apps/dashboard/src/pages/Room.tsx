@@ -72,6 +72,12 @@ export function verdict(
   };
 }
 
+const UNREACHABLE = {
+  word: "Checks service not reachable",
+  text: "Nothing can be checked or confirmed now. The person who runs the server starts it again.",
+  dot: "grey",
+} as const;
+
 const STATE = { active: "Working", paused: "Paused", finished: "Finished", left: "Left" } as const;
 const PRESENCE = { observed: "seen now", stale: "seen a while ago", absent: "not seen" } as const;
 /** Presence as of the last answer, for a page that can't confirm it is current. */
@@ -103,7 +109,11 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
   const { room, participants, plan, handoffs, verification, canClose, canRelease, checks } =
     load.data;
   const { current } = load;
-  const v = verdict(verification.state, current);
+  // A silent checks service is its own headline: nothing was taken away, nothing can be confirmed.
+  // A failure that was recorded stays one.
+  const silent =
+    current && checks?.state === "unreachable" && verification.state !== "complete_failed";
+  const v = silent ? UNREACHABLE : verdict(verification.state, current);
   // Setup reasons name server configuration; the headline already says checks aren't set up.
   const reasons = verification.reasons.filter((r) => r.code !== "SETUP_REQUIRED");
   const nameOf = (participantId: string) =>
@@ -138,7 +148,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                 <div className="status">
                   <Dot color={v.dot} />
                   <span className="word">{v.word}</span>
-                  {current && verification.candidate !== null && (
+                  {current && !silent && verification.candidate !== null && (
                     <span className="meta">
                       latest run {verification.candidate.status}
                       {verification.candidate.excluded > 0 &&
@@ -410,7 +420,7 @@ function CheckedAgainst({
                 </>
               )}
             </dl>
-            {pinned.check !== null && !pinned.check.configured && !closed && (
+            {pinned.check !== null && !pinned.check.configured && !closed && state !== "unreachable" && (
               <p className="pad-all hint">
                 The server is no longer configured with this check, so new work here isn't checked.
                 Open a new room.

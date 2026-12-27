@@ -173,6 +173,8 @@ describe.skipIf(DATABASE_URL === "")("the overview's room verdicts", () => {
     const standIn = {
       checks: {
         configured: () => ({ digest: fx.profileDigest }),
+        reachable: () => true,
+        waiting: () => null,
         find: async () => null,
       },
       admitted: () => undefined,
