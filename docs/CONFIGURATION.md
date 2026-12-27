@@ -54,21 +54,33 @@ and its `dist/` is served as it is on disk, under the server's CSP header
 (same-origin scripts, styles, fonts and requests only). Nothing may be inlined
 into the build: an inline style or script is blocked.
 
-## Room verification (`pilot-serve-cli.js`)
+## Room verification: the web server and the checks service
 
-The shipped entry point verifies collaboration rooms with the real constrained
-runner (`apps/runner/src/demo-runner.ts`, run by Node's type stripping) on the
-same host, through `CollabVerification`. It refuses to start (exit 2, before
-touching the database) unless exactly one of these is set:
+Two processes (D07). The web server (`pilot-serve-cli.js`) asks; the **checks service**
+(`checks-serve-cli.js`, the same image) runs. Only the service reads the checks file, the harness
+folders and the starting repositories, and only it talks to Docker. It has no database and needs no
+network. They meet on a Unix socket in a folder both can reach. The web server cannot run a check by
+itself, in development either.
 
-| variable | meaning |
+The web server refuses to start (exit 2, before touching the database) unless exactly one of these
+is set; an empty value counts as unset.
+
+| variable (web server) | meaning |
 |---|---|
-| `COCURRENT_COLLAB_RUNNER_CONFIG` | absolute path to the operator's trusted runner config (below). Room verification on. |
+| `COCURRENT_CHECKS_SOCKET` | absolute path of the checks service's socket. Room verification on. The service need not be up yet. |
 | `COCURRENT_COLLAB_VERIFICATION` | exactly `off`: serve without room verification. Every room reports `setup_required` and `/readyz` answers 503. Any other value, or both variables at once, exits 2. |
 
-The file is a JSON **list, one entry per project**, read by `readChecksFile` at start-up. An
-empty list is accepted: a project's id exists only once the project does. A change needs a
-restart.
+| variable (checks service) | meaning |
+|---|---|
+| `COCURRENT_CHECKS_FILE` | **required.** Absolute path of the checks file (below). |
+| `COCURRENT_CHECKS_SOCKET` | **required.** Absolute path the service listens on (mode 0660); the web server's value. |
+| `COCURRENT_PILOT_DATA_DIR` | **required.** The web server's data directory. The service reads saved files from `collab/<room>/blobs` in it and writes nothing there. |
+| `COCURRENT_CHECKS_CONCURRENT` | how many checks run at once, 1 (default) to 16. |
+| `COCURRENT_RELEASE_ID` | as for the web server: in every log line. |
+
+The checks file is a JSON **list, one entry per project**. An empty list is accepted: a project's
+id exists only once the project does. The service reads the file again when it changes, without a
+restart (write it beside and rename it, so that half a file is never read).
 
 | field | meaning |
 |---|---|
@@ -81,21 +93,26 @@ restart.
 | `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
 | `profile` | the check profile this operator is prepared to run. No two entries may hash to one digest (give each its own `profileId`). |
 
-Start-up exits 2 with the reason for: a file that is not such a list, two entries for one project
-or with one digest, a branch that is not a full name, a relative or missing directory, an image
-without a digest, an empty or malformed inventory, or a profile that does not match the schema.
+The service exits 2 at start with every reason for: a file that is not such a list, two entries for
+one project or with one digest, a branch that is not a full name, a relative or missing directory,
+an empty or malformed inventory, a profile that does not match the schema, or any entry the runner's
+gate refuses ([VERIFICATION.md](VERIFICATION.md#check-profile)). A **changed** file that fails any
+of this is not taken: the one before it stays in use, the Checks page says so and the service's log
+says why. What goes wrong while it runs is a problem of that entry, shown on the Checks page and
+refusing approval: a harness file that differs or is missing, an unlisted file, a starting
+repository that is gone, an image that is not loaded, is for another platform or declares a volume.
 
 **Nothing is verified until the project's approver approves the check** on the dashboard's Checks
 page (with their password, bound to the digest shown). The page shows the harness files' text;
 they are **readable by every member of the project**, so keep secrets out of them. Approval is
-refused while a file does not match its recorded hash, the inventory is not the set the profile's
-`fixtureDigest` names, or the image is not the profile's. A room is given its check and starting
+refused while the entry has a problem (above). A room is given its check and starting
 commit when it is opened, or once later from its page; both are permanent. A run uses the
 project's own entry, and only while it hashes to the digest the room was set up with: change the
 entry and rooms already set up report `setup_required` (open new ones after approving).
 
-The host needs a Docker daemon the server's user can reach, and the image
-present locally (`--pull never`).
+The service's host needs a Docker daemon it can reach, and the check image present locally
+(`--pull never`). **The Docker socket is the same as root on that host**: the service is the only
+process that gets it.
 
 **On the host that runs checks set `kernel.yama.ptrace_scope` to 1** (Ubuntu's
 default; some distributions ship 0 or no Yama). Without it a check that judges
@@ -106,7 +123,8 @@ The runner runs a check only in the shape and within the ceilings given in
 [VERIFICATION.md](VERIFICATION.md#check-profile); the project may hold 50,000
 files, 25 MiB each, 1 GiB together. Size `memoryBytes` to include the scratch
 the check really uses (`tmpfsBytes` is memory), and the Docker host to include
-`memoryBytes`. `privateRoot` needs room for two copies of the project per run.
+`memoryBytes`. Before a run the service wants two copies of the project and 2 GiB free on the
+volume of `privateRoot`; with less the run waits, and the room and the Checks page say so.
 The starting harness copies the `candidate` paths into scratch once per command.
 
 A check for a customer's project:

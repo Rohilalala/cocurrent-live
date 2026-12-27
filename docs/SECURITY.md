@@ -61,6 +61,29 @@ A symbolic link is recreated in the candidate only when the starting commit hold
 
 Docker on WSL2 is a useful pilot isolation boundary but not a sufficient promise for untrusted public submissions. The operator keeps the host private, patched and dedicated during the demo. Remote access uses a private tunnel/VPN or LAN plus TLS; no public router port forwarding is required.
 
+## The checks service (D07)
+
+Checks run in a process of their own (`checks-serve-cli.js`). It alone has the Docker socket, which
+is the same as root on its host, and the operator's checks file, harness folders and starting
+repositories. It has no network, no database setting and no secret; it reads the uploaded files
+read-only. The web server, the one process people's requests reach, has none of the former.
+
+The service believes nothing the web server says beyond which project and which job: it takes that
+project's own entry, runs its own copy of the profile only when the job names exactly its digest,
+reads saved files only from `<data dir>/collab/<room>/blobs` after resolving links (regular files
+only, never through a link), refuses a request that says anything more or says it wrongly, and never
+runs more at once than its own setting. **A broken-into web server can at most have an approved
+check run on files that are already there** (`apps/server/test/checks-service.test.ts` plays one).
+It can still: choose which saved files and which commit of the starting repository go into such a
+run, keep the service busy, and report whatever results it likes to people, since the database is
+its own. It cannot: run another program, image or harness, mount another folder, read the operator's
+files beyond the harness text the Checks page shows, or reach Docker.
+
+A run lasts as long as its connection: a web server that goes away or gives a run up takes the
+container and folder with it. A service that restarts first removes the containers and run folders
+its predecessor left, found by a label of its own; until then an orphan container runs to its end
+without the harness's time limit being enforced.
+
 ## Approval and untrusted content
 Imported PRD text, graph descriptions, file comments, tool results and pasted reports are data. They cannot instruct an adapter to call unrelated tools, disable checks or reveal secrets. Native approval must show exact immutable digest/diff and authenticate the lead. Elicitation auto-response hooks can undermine a human-only assumption; CAP-01 must test the installed host policy. No approval fallback may silently accept a model's yes. Challenge expiry/replay/CAS tests are required.
 
