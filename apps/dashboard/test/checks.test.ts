@@ -1,0 +1,221 @@
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { ApiError } from "../src/api.js";
+import { CheckDetail, Checks, StartingCommit, whyUnchecked } from "../src/pages/Checks.js";
+import { Room } from "../src/pages/Room.js";
+import { matchRoute, pathOf } from "../src/router.js";
+import type { CheckState, CheckView, RoomChecksView } from "../src/types.js";
+import { problem } from "../src/ui/States.js";
+import { useApi } from "../src/useApi.js";
+
+vi.mock("../src/useApi.js", async (original) => ({
+  ...(await original<typeof import("../src/useApi.js")>()),
+  useApi: vi.fn(),
+}));
+vi.mock("../src/session.js", async (original) => ({
+  ...(await original<typeof import("../src/session.js")>()),
+  useProject: () => ({ id: "p", role: "pm", isApprover: false }),
+}));
+afterEach(() => vi.mocked(useApi).mockReset());
+
+const html = (el: ReactElement) => renderToStaticMarkup(el);
+const ready = (data: unknown) =>
+  ({ state: "ready", data, at: 0, current: true, reload: () => undefined }) as never;
+
+const view = (over: Partial<CheckView> = {}): CheckView => ({
+  state: "not_approved",
+  approver: "Priya",
+  canApprove: false,
+  approval: null,
+  check: {
+    digest: "d".repeat(64),
+    profileId: "profile.a",
+    image: "node@sha256:abc",
+    baselineRef: "refs/heads/main",
+    commands: [
+      {
+        checkId: "check.email",
+        command: "/usr/local/bin/node /checks/run.mjs",
+        covers: [
+          { id: "ac.email", title: "Email is returned", requirements: ["Update email"] },
+          { id: "ac.gone", title: null, requirements: [] },
+        ],
+      },
+    ],
+    limits: { timeoutMs: 10000 },
+    files: [
+      { path: "run.mjs", sha256: "a".repeat(64), size: 12, text: "<b>x</b>", note: null },
+      { path: "key.mjs", sha256: "b".repeat(64), size: 40, text: null, note: "credential" },
+    ],
+    problems: [],
+  },
+  ...over,
+});
+const detail = (over: Partial<CheckView> = {}) =>
+  html(createElement(CheckDetail, { view: view(over), onApprove: () => undefined }));
+
+describe("the Checks page", () => {
+  test("says where the check stands, in words, and who can move it on", () => {
+    expect(detail({ state: "not_configured", check: null })).toContain(
+      "The person who runs the server adds one",
+    );
+    expect(detail()).toContain("Configured, not approved");
+    expect(detail()).toContain("The approver, \u2068Priya\u2069, approves it");
+    expect(detail({ approver: null })).toContain("A company admin appoints an approver");
+    const by = { by: "Priya", at: "2026-12-01T00:00:00Z" };
+    expect(detail({ state: "approved", approval: by })).toContain("Approved by <bdi>Priya</bdi>");
+    const changed = detail({ state: "changed", approval: by });
+    expect(changed).toContain("Changed since it was approved");
+    expect(changed).toContain("The last approval was by");
+  });
+
+  test("only an approved check is green, and only someone who may approve gets the button", () => {
+    const states: CheckState[] = ["not_configured", "not_approved", "approved", "changed"];
+    expect(states.filter((state) => detail({ state }).includes('fill="#9fdb52"'))).toEqual([
+      "approved",
+    ]);
+    expect(detail()).not.toContain("Approve this check");
+    expect(detail({ canApprove: true })).toContain("Approve this check");
+  });
+
+  test("shows what is covered, marks an unknown id, and shows file text as text", () => {
+    const page = detail();
+    expect(page).toContain("<bdi>Update email</bdi>");
+    expect(page).toContain("Not in the approved context");
+    expect(page).toContain("ac.gone");
+    expect(page).toContain("&lt;b&gt;x&lt;/b&gt;");
+    expect(page).not.toContain("<b>x</b>");
+    // A scrolling region the keyboard reaches, with a name a screen reader says.
+    expect(page).toContain('tabindex="0" aria-label="Contents of \u2068run.mjs\u2069"');
+    expect(page).toContain("Not shown: it holds what looks like a credential.");
+  });
+
+  test("says why a check cannot be approved", () => {
+    const check = { ...view().check!, problems: ["run.mjs no longer matches its recorded hash"] };
+    expect(detail({ check })).toContain("<li>run.mjs no longer matches its recorded hash</li>");
+  });
+
+  test("loading and failing are states of their own", () => {
+    vi.mocked(useApi).mockReturnValue({ state: "loading", reload: () => undefined } as never);
+    expect(html(createElement(Checks, { projectId: "p" }))).toContain('role="status"');
+    vi.mocked(useApi).mockReturnValue({
+      state: "error",
+      error: new ApiError("NETWORK", "", 0),
+      reload: () => undefined,
+    } as never);
+    expect(html(createElement(Checks, { projectId: "p" }))).toContain('role="alert"');
+  });
+
+  test("has its own address", () => {
+    expect(matchRoute("/p/1/checks")).toEqual({ name: "checks", projectId: "1" });
+    expect(pathOf({ name: "checks", projectId: "1" })).toBe("/p/1/checks");
+  });
+
+  test("its refusals are not told as a proposal's", () => {
+    const say = (reason: string) => problem(new ApiError("CONFLICT", "m", 409, [reason]));
+    for (const reason of [
+      "CHECKS_NOT_CONFIGURED",
+      "CHECK_NOT_APPROVED",
+      "COMMIT_NOT_ON_BRANCH",
+      "ROOM_PINNED",
+      "ROOM_CLOSED",
+    ]) {
+      expect(say(reason), reason).not.toContain("m.");
+      expect(say(reason), reason).not.toContain("proposal");
+    }
+  });
+});
+
+describe("the starting commit", () => {
+  const commits = [
+    { commit: "1".repeat(40), subject: "newest", at: "2026-12-02T00:00:00Z" },
+    { commit: "2".repeat(40), subject: "older", at: "2026-12-01T00:00:00Z" },
+  ];
+  const choice = (state: CheckState, list = commits) => {
+    vi.mocked(useApi).mockImplementation((path) =>
+      ready(path?.endsWith("/commits") === true ? { commits: list } : view({ state })),
+    );
+    return html(
+      createElement(StartingCommit, { projectId: "p", chosen: undefined, onChange: () => {} }),
+    );
+  };
+
+  test("an approved check offers the branch's commits, the newest chosen, under a label", () => {
+    const page = choice("approved");
+    expect(page).toContain('<label for="start-commit">Check the work against commit</label>');
+    expect(page).toMatch(/<option value="1{40}" selected="">11111111 \u2068newest\u2069/);
+    expect(page).toContain("\u2068older\u2069");
+  });
+
+  test("without one it says the room opens unchecked, why, and who can change that", () => {
+    for (const state of ["not_configured", "not_approved", "changed"] as const) {
+      const page = choice(state);
+      expect(page, state).toContain("No checks:");
+      expect(page, state).not.toContain("<select");
+      expect(page, state).toContain(whyUnchecked(state, "Priya").replaceAll("'", "&#x27;"));
+    }
+    expect(choice("approved", [])).toContain("The baseline branch couldn&#x27;t be read");
+  });
+});
+
+describe("what a room is checked against", () => {
+  const room = (checks: RoomChecksView, state = "open") => {
+    vi.mocked(useApi).mockReturnValue(
+      ready({
+        room: {
+          id: "r",
+          title: "Checkout",
+          state,
+          specRevision: 1,
+          createdAt: "2026-11-20",
+          pinned: checks.pinned !== null,
+        },
+        participants: [],
+        plan: [],
+        handoffs: [],
+        verification: { state: "setup_required", reasons: [], candidate: null },
+        checks,
+      }),
+    );
+    return html(createElement(Room, { projectId: "p", roomId: "r" }));
+  };
+  const unpinned: RoomChecksView = {
+    state: "approved",
+    approver: "Priya",
+    canPin: true,
+    pinned: null,
+  };
+
+  test("a room without checks offers to set them up only to someone who may, once approved", () => {
+    expect(room(unpinned)).toContain(">Set up checks</button>");
+    expect(room({ ...unpinned, canPin: false })).not.toContain(">Set up checks</button>");
+    const waiting = room({ ...unpinned, state: "not_approved" });
+    expect(waiting).not.toContain(">Set up checks</button>");
+    expect(waiting).toContain("isn&#x27;t approved yet");
+    expect(room({ ...unpinned, canPin: false }, "closed")).toContain("closed without checks");
+  });
+
+  test("a room with checks names the commit, its subject as isolated text, and the approval", () => {
+    const pinned: NonNullable<RoomChecksView["pinned"]> = {
+      baseCommit: "3".repeat(40),
+      subject: "<i>subject</i>",
+      committedAt: "2026-12-01T00:00:00Z",
+      check: {
+        digest: "d".repeat(64),
+        commands: ["node run.mjs"],
+        approvedBy: "Priya",
+        approvedAt: "2026-12-01T00:00:00Z",
+        configured: true,
+      },
+    };
+    const page = room({ ...unpinned, canPin: false, pinned });
+    expect(page).toContain("3".repeat(40));
+    expect(page).toContain("<bdi>&lt;i&gt;subject&lt;/i&gt;</bdi>");
+    expect(page).toContain("node run.mjs");
+    expect(page).toContain("by <bdi>Priya</bdi>");
+    expect(page).not.toContain("no longer configured");
+    const gone = { ...pinned, subject: null, check: { ...pinned.check!, configured: false } };
+    expect(room({ ...unpinned, pinned: gone })).toContain("no longer configured");
+  });
+});
