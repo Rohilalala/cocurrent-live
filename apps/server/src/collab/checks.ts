@@ -1,16 +1,17 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
-import { lstat, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, sep } from "node:path";
 import {
   candidateDigest,
+  canonicalHash,
   checkProfileDigest,
+  findCredentials,
   validateCheckProfile,
   type CheckProfile,
   type RunnerJob,
 } from "@cocurrent/contracts";
-import { holdsCredential } from "../pilot/credential-gate.js";
 
 /**
  * The operator's checks: `COCURRENT_COLLAB_RUNNER_CONFIG` and everything it points at (the trusted
@@ -47,13 +48,15 @@ export interface HarnessFile {
   readonly size: number | null;
   /** Null when not shown; `note` says why. */
   readonly text: string | null;
-  readonly note: "mismatch" | "missing" | "credential" | "too_large" | "binary" | null;
+  readonly note:
+    "mismatch" | "missing" | "unreadable" | "credential" | "too_large" | "binary" | null;
 }
 
 export interface BranchCommit {
   readonly commit: string;
   readonly subject: string;
-  readonly at: string;
+  /** Null when the commit's date is not one a calendar has. */
+  readonly at: string | null;
 }
 
 /** The runner entry point (apps/runner `runDemoCandidate`). */
@@ -80,8 +83,11 @@ export interface RunInput {
 
 export interface RoomChecks {
   configured(pilotProjectId: string): ConfiguredCheck | undefined;
-  /** The harness files, each re-hashed against the inventory as it is read. */
-  harness(pilotProjectId: string): Promise<HarnessFile[]>;
+  /**
+   * The harness files, each re-hashed against the inventory as it is read, and what is wrong with
+   * the folder as a whole (it may hold only what is listed), or null.
+   */
+  harness(pilotProjectId: string): Promise<{ files: HarnessFile[]; folder: string | null }>;
   /** The newest commits of the project's baseline branch, newest first; [] when unreadable. */
   commits(pilotProjectId: string): Promise<BranchCommit[]>;
   /** A commit by full hash, from memory once seen: its hash, subject and time never change. */
@@ -170,21 +176,66 @@ function readEntry(value: unknown): CheckEntry {
     throw new TypeError("runner config imageRef must be pinned by digest (name@sha256:…)");
   }
   const inventory = raw["trustedInventory"];
-  if (
-    !Array.isArray(inventory) ||
-    inventory.length === 0 ||
-    !inventory.every((f: unknown) => {
-      const file = f as { path?: unknown; sha256?: unknown } | null;
-      return typeof file?.path === "string" && typeof file.sha256 === "string";
-    })
-  ) {
+  if (!Array.isArray(inventory) || inventory.length === 0) {
     throw new TypeError("runner config trustedInventory must list the trusted files");
   }
+  checkInventory(inventory);
   if (!validateCheckProfile(raw["profile"]).ok) {
     throw new TypeError("runner config profile is not a valid check profile");
   }
+  // What the runner would refuse on every run is refused here, before anyone can approve it.
+  const profile = raw["profile"] as CheckProfile;
+  if (raw["imageRef"].split("@")[1] !== profile.runnerImageDigest) {
+    throw new TypeError("runner config imageRef is not the image the profile names");
+  }
+  if (fixtureDigest(inventory as CheckEntry["trustedInventory"]) !== profile.fixtureDigest) {
+    throw new TypeError(
+      "runner config trustedInventory is not the set of files the profile's fixtureDigest names",
+    );
+  }
   return { ...(raw as unknown as CheckEntry), pilotProjectId: project.toLowerCase() };
 }
+
+/** The path rules the runner's verifier applies (apps/runner `isSafeInventoryPath`). */
+function checkInventory(inventory: readonly unknown[]): void {
+  const seen = new Set<string>();
+  for (const value of inventory) {
+    const file = value as { path?: unknown; sha256?: unknown } | null;
+    if (typeof file?.path !== "string" || typeof file.sha256 !== "string") {
+      throw new TypeError("runner config trustedInventory must list the trusted files");
+    }
+    const { path, sha256 } = file;
+    if (
+      /^[a-zA-Z]:|^\/|[\0\\]/.test(path) ||
+      path.split("/").some((part) => part === "" || part === "." || part === "..")
+    ) {
+      throw new TypeError(
+        `runner config trustedInventory path ${visible(path)} must be a plain path under trustedRoot`,
+      );
+    }
+    if (seen.has(path)) {
+      throw new TypeError(`runner config trustedInventory lists ${visible(path)} twice`);
+    }
+    seen.add(path);
+    if (!/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new TypeError(`runner config trustedInventory sha256 of ${visible(path)} is not one`);
+    }
+  }
+}
+
+/**
+ * The trusted files' aggregate the profile pins (apps/runner `demoFixtureDigest`).
+ * ponytail: a copy. The runner exports one gate, `checkProfileViolation(profile, imageRef,
+ * inventory)`, that covers this and the image comparison in `readEntry`; the change that moves the
+ * checks into their own process wires it and deletes both.
+ */
+const fixtureDigest = (files: CheckEntry["trustedInventory"]) =>
+  canonicalHash({
+    version: "demo-trusted-inventory-1",
+    files: files
+      .toSorted((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
+      .map((f) => ({ path: f.path, sha256: f.sha256 })),
+  });
 
 interface GitAnswer {
   readonly code: number | null;
@@ -204,6 +255,10 @@ function git(repository: string, args: readonly string[]): Promise<GitAnswer> {
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
           GIT_TERMINAL_PROMPT: "0",
+          // A partial clone would start the repository's own `uploadpack` program to fetch a
+          // missing object, and a grafts file can give a commit parents it does not have.
+          GIT_NO_LAZY_FETCH: "1",
+          GIT_GRAFT_FILE: "/dev/null",
         },
         timeout: 10_000,
         maxBuffer: 1 << 20,
@@ -236,10 +291,12 @@ async function log(repository: string, rev: string, count: number): Promise<Bran
     .filter((line) => line !== "")
     .map((line) => {
       const [commit = "", seconds = "", subject = ""] = line.split("\0");
+      // Anyone who can push writes the date: an impossible one is no date, never a failure.
+      const date = new Date(seconds === "" ? Number.NaN : Number(seconds) * 1000);
       return {
         commit,
         subject: readable(subject.trimEnd()),
-        at: new Date(Number(seconds) * 1000).toISOString(),
+        at: Number.isNaN(date.getTime()) ? null : date.toISOString(),
       };
     });
 }
@@ -257,26 +314,96 @@ async function sha256Of(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-/** A regular file inside the trusted root, or null: never a link, never anything outside. */
+/**
+ * A regular file inside the trusted root reached through no link, or why not. Every component is
+ * checked, as the runner's verifier does.
+ */
 async function trustedFile(
   root: string,
   path: string,
-): Promise<{ at: string; size: number } | null> {
+): Promise<{ at: string; size: number } | "missing" | "unreadable"> {
   try {
-    const at = join(root, path);
-    const stat = await lstat(at);
-    if (!stat.isFile()) return null;
-    if (!(await realpath(at)).startsWith((await realpath(root)) + sep)) return null;
+    let at = root;
+    let stat = await lstat(at);
+    for (const part of path.split("/")) {
+      at = join(at, part);
+      stat = await lstat(at);
+      if (stat.isSymbolicLink()) return "missing";
+    }
+    if (!stat.isFile()) return "missing";
+    if (!(await realpath(at)).startsWith((await realpath(root)) + sep)) return "missing";
     return { at, size: stat.size };
-  } catch {
-    return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "unreadable";
   }
+}
+
+const SCAN_PIECE_BYTES = 1 << 20;
+/** Longer than any credential the rules know, so one cut by a piece's end is whole in the next. */
+const SCAN_OVERLAP_BYTES = 64 * 1024;
+
+const holdsBlocking = (bytes: Buffer) => findCredentials(bytes).some((f) => f.block);
+
+/** Hash a file of any size and look for a credential in it, a piece at a time. */
+async function scan(path: string): Promise<{ sha256: string; credential: boolean }> {
+  const hash = createHash("sha256");
+  let tail = Buffer.alloc(0);
+  let credential = false;
+  for await (const chunk of createReadStream(path, { highWaterMark: SCAN_PIECE_BYTES })) {
+    hash.update(chunk as Buffer);
+    if (credential) continue;
+    const piece = Buffer.concat([tail, chunk as Buffer]);
+    credential = holdsBlocking(piece);
+    tail = piece.subarray(-SCAN_OVERLAP_BYTES);
+  }
+  return { sha256: hash.digest("hex"), credential };
+}
+
+const UNLISTED_NAMED = 5;
+
+/**
+ * The whole folder is mounted into the check, so it may hold only what is listed: a file, a link or
+ * anything else that is not would run without having been approved (the runner's
+ * `unlistedEntries` refuses the run by the same rule).
+ */
+async function folderProblem(
+  root: string,
+  inventory: CheckEntry["trustedInventory"],
+): Promise<string | null> {
+  const listed = new Set(inventory.map((file) => file.path));
+  const named: string[] = [];
+  let count = 0;
+  const walk = async (folder: string): Promise<void> => {
+    for (const entry of await readdir(join(root, folder), { withFileTypes: true })) {
+      const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
+      if (entry.isDirectory()) await walk(path);
+      else if (!listed.has(path)) {
+        count += 1;
+        if (named.length < UNLISTED_NAMED) named.push(visible(path));
+      }
+    }
+  };
+  try {
+    await walk("");
+  } catch {
+    return "the trusted check folder on the server cannot be read in full; the operator needs to look at it";
+  }
+  if (count === 0) return null;
+  const all = count > named.length ? ` (${String(count)} in all)` : "";
+  return `the trusted check folder on the server holds what is not on the approved list: ${named.join(", ")}${all}; the operator needs to remove it, or add it to the list and have the check approved again`;
 }
 
 export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRunner): RoomChecks {
   const byProject = new Map(
     entries.map((e) => [e.pilotProjectId, { entry: e, digest: checkProfileDigest(e.profile) }]),
   );
+  const clean = new Set<string>();
+  const remember = (sha256: string) => {
+    // ponytail: forgets everything at once; a folder has a handful of files.
+    if (clean.size >= COMMITS_REMEMBERED) clean.clear();
+    clean.add(sha256);
+  };
   // Commits already read, oldest first out. A commit's hash, subject and time never change, and a
   // room page asks for its own every few seconds. One that was not found is asked again.
   const readCommits = new Map<string, BranchCommit>();
@@ -309,48 +436,54 @@ export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRun
 
     async harness(pilotProjectId) {
       const entry = byProject.get(pilotProjectId)?.entry;
-      if (entry === undefined) return [];
-      const out: HarnessFile[] = [];
+      if (entry === undefined) return { files: [], folder: null };
+      const files: HarnessFile[] = [];
       let shown = 0;
       for (const { path, sha256 } of entry.trustedInventory) {
         const base = { path, sha256 };
         const file = await trustedFile(entry.trustedRoot, path);
-        if (file === null) {
-          out.push({ ...base, size: null, text: null, note: "missing" });
+        if (typeof file === "string") {
+          files.push({ ...base, size: null, text: null, note: file });
           continue;
         }
-        const size = file.size;
-        const fits = size <= SHOWN_FILE_BYTES && shown + size <= SHOWN_TOTAL_BYTES;
-        // Hashed from the very bytes that are shown.
-        const bytes = fits ? await readFile(file.at) : null;
-        const actual =
-          bytes === null
-            ? await sha256Of(file.at)
-            : createHash("sha256").update(bytes).digest("hex");
-        if (actual !== sha256) {
-          out.push({ ...base, size, text: null, note: "mismatch" });
-          continue;
-        }
-        if (bytes === null) {
-          out.push({ ...base, size, text: null, note: "too_large" });
-          continue;
-        }
-        let text: string | null = null;
+        const { size } = file;
+        const withheld = (note: HarnessFile["note"]) =>
+          files.push({ ...base, size, text: null, note });
         try {
-          text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          // A small file is shown from the very bytes that are hashed and scanned.
+          const bytes = size <= SHOWN_FILE_BYTES ? await readFile(file.at) : null;
+          let actual =
+            bytes === null
+              ? await sha256Of(file.at)
+              : createHash("sha256").update(bytes).digest("hex");
+          // What was read through once and found clean is known by its hash: no second scan.
+          let credential = false;
+          if (!clean.has(actual)) {
+            if (bytes === null) ({ sha256: actual, credential } = await scan(file.at));
+            else credential = holdsBlocking(bytes);
+            if (!credential) remember(actual);
+          }
+          if (actual !== sha256) withheld("mismatch");
+          else if (credential) withheld("credential");
+          else if (bytes === null || shown + size > SHOWN_TOTAL_BYTES) withheld("too_large");
+          else {
+            let text: string | null = null;
+            try {
+              text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+            } catch {
+              text = null;
+            }
+            if (text === null || text.includes("\0")) withheld("binary");
+            else {
+              shown += size;
+              files.push({ ...base, size, text: visible(text), note: null });
+            }
+          }
         } catch {
-          text = null;
-        }
-        if (text === null || text.includes("\0")) {
-          out.push({ ...base, size, text: null, note: "binary" });
-        } else if (holdsCredential(text)) {
-          out.push({ ...base, size, text: null, note: "credential" });
-        } else {
-          shown += size;
-          out.push({ ...base, size, text: visible(text), note: null });
+          withheld("unreadable");
         }
       }
-      return out;
+      return { files, folder: await folderProblem(entry.trustedRoot, entry.trustedInventory) };
     },
 
     async commits(pilotProjectId) {

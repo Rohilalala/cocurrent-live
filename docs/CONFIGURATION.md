@@ -83,13 +83,17 @@ restart.
 
 Start-up exits 2 with the reason for: a file that is not such a list, two entries for one project
 or with one digest, a branch that is not a full name, a relative or missing directory, an image
-without a digest, an empty or malformed inventory, or a profile that does not match the schema.
+without a digest, an empty or malformed inventory (a path that is not plain, such as `./x`, or one
+listed twice), a profile that does not match the schema, an image that is not the one the profile
+names, or a file list that is not the profile's `fixtureDigest`.
+
+The harness folder may hold **only what is listed**: anything else in it blocks approval.
 
 **Nothing is verified until the project's approver approves the check** on the dashboard's Checks
 page (with their password, bound to the digest shown). The page shows the harness files' text;
 they are **readable by every member of the project**, so keep secrets out of them. Approval is
-refused while a file does not match its recorded hash, the inventory is not the set the profile's
-`fixtureDigest` names, or the image is not the profile's. A room is given its check and starting
+refused while a listed file is missing, changed, unreadable, reached through a link or holds what
+looks like a credential. A binary file or one too large to show is approved by name and hash. A room is given its check and starting
 commit when it is opened, or once later from its page; both are permanent. A run uses the
 project's own entry, and only while it hashes to the digest the room was set up with: change the
 entry and rooms already set up report `setup_required` (open new ones after approving).

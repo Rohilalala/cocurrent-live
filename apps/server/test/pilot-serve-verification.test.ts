@@ -1,12 +1,23 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { canonicalHash } from "@cocurrent/contracts";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/pilot-serve-cli.js";
 import { createPool } from "../src/pool.js";
 import { DEMO_PROFILE } from "./support/m4-fixture.js";
 
 vi.mock("../src/pool.js", { spy: true });
+
+const made: string[] = [];
+const folder = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 /**
  * CC-005: the shipped entry point refuses to start without an explicit verification decision.
@@ -38,7 +49,7 @@ afterEach(() => {
 });
 
 async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
-  const dir = mkdtempSync(join(tmpdir(), "cc005-serve-"));
+  const dir = folder("cc005-serve-");
   process.env.COCURRENT_DATABASE_URL = "postgresql://nobody:nothing@127.0.0.1:1/none";
   process.env.COCURRENT_PILOT_ENABLED = "1";
   process.env.COCURRENT_PILOT_DATA_DIR = dir;
@@ -62,16 +73,23 @@ async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const OTHER_PROJECT = "22222222-2222-4222-8222-222222222222";
 
+const INVENTORY = [{ path: "x", sha256: "0".repeat(64) }];
+const profileFor = (files: { path: string; sha256: string }[], profileId?: string) => ({
+  ...DEMO_PROFILE,
+  ...(profileId === undefined ? {} : { profileId }),
+  fixtureDigest: canonicalHash({ version: "demo-trusted-inventory-1", files }),
+});
+
 function entry(dir: string, overrides: Record<string, unknown> = {}) {
   return {
     pilotProjectId: PROJECT,
     baselineRef: "refs/heads/main",
     baselineRepository: dir,
     trustedRoot: dir,
-    trustedInventory: [{ path: "x", sha256: "0".repeat(64) }],
+    trustedInventory: INVENTORY,
     privateRoot: join(dir, "private"),
     imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
-    profile: DEMO_PROFILE,
+    profile: profileFor(INVENTORY),
     ...overrides,
   };
 }
@@ -103,7 +121,7 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
   });
 
   it("refuses both at once rather than guessing which was meant", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cc005-cfg-"));
+    const dir = folder("cc005-cfg-");
     const { code, stderr } = await start({
       COCURRENT_COLLAB_RUNNER_CONFIG: configFile(dir, {}),
       COCURRENT_COLLAB_VERIFICATION: "off",
@@ -113,7 +131,7 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
   });
 
   it("refuses an unreadable, malformed or unpinned runner config", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cc005-cfg-"));
+    const dir = folder("cc005-cfg-");
     const malformed = join(dir, "malformed.json");
     writeFileSync(malformed, "{");
     for (const [path, pattern] of [
@@ -129,7 +147,7 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
   });
 
   it("refuses a runner config naming a baseline or trusted root that does not exist", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cc005-cfg-"));
+    const dir = folder("cc005-cfg-");
     for (const key of ["baselineRepository", "trustedRoot"]) {
       const { code, stderr } = await start({
         COCURRENT_COLLAB_RUNNER_CONFIG: configFile(dir, { [key]: join(dir, "missing") }),
@@ -140,9 +158,9 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
   });
 
   it("refuses a checks file that is not a list of one entry per project and per check", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cc012-cfg-"));
+    const dir = folder("cc012-cfg-");
     const second = { pilotProjectId: OTHER_PROJECT };
-    const otherProfile = { ...DEMO_PROFILE, profileId: "profile.other" };
+    const otherProfile = profileFor(INVENTORY, "profile.other");
     for (const [path, pattern] of [
       [listFile(dir, entry(dir)), /must be a list/],
       [
@@ -157,6 +175,18 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
       [configFile(dir, { trustedInventory: [{ path: 1 }] }), /trustedInventory/],
       [configFile(dir, { profile: { profileId: "x" } }), /not a valid check profile/],
       [configFile(dir, { privateRoot: "relative" }), /privateRoot/],
+      // The paths the runner's verifier refuses, then what its gate refuses on every run.
+      ...["./x", "a//b", "a/../b", "/x", "a\\b", "c:x", ""].map((bad) => {
+        const files = [{ path: bad, sha256: "0".repeat(64) }];
+        return [
+          configFile(dir, { trustedInventory: files, profile: profileFor(files) }),
+          /must be a plain path/,
+        ] as const;
+      }),
+      [configFile(dir, { trustedInventory: [...INVENTORY, ...INVENTORY] }), /lists x twice/],
+      [configFile(dir, { trustedInventory: [{ path: "x", sha256: "AB" }] }), /sha256 of x/],
+      [configFile(dir, { imageRef: `node@sha256:${"b".repeat(64)}` }), /image the profile names/],
+      [configFile(dir, { profile: DEMO_PROFILE }), /fixtureDigest/],
       ...[
         undefined,
         "main",

@@ -1112,6 +1112,22 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
   });
 
   describe("check profiles", () => {
+    test("a disabled lead approves neither a specification nor a check", async () => {
+      const proposal = await propose(X);
+      await pool.query("UPDATE pilot_users SET disabled_at = now() WHERE id = $1", [ids.lead]);
+      try {
+        await expect(approve(X, proposal)).rejects.toMatchObject({ code: "FORBIDDEN" });
+        await expect(
+          approveConfiguredCheck(pool, user(ids.lead), {
+            pilotProjectId: X,
+            profile: EXAMPLE_PROFILE as never,
+          }),
+        ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      } finally {
+        await pool.query("UPDATE pilot_users SET disabled_at = NULL WHERE id = $1", [ids.lead]);
+      }
+    });
+
     test("only the designated lead approves a valid profile; its digest is recomputed and bound", async () => {
       const input = { pilotProjectId: X, profile: EXAMPLE_PROFILE as never };
       await expect(
