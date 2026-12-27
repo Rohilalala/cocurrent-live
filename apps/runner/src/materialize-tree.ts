@@ -506,11 +506,10 @@ function* materializeSteps(options: MaterializeOptions): Generator<number, Mater
   const { store, tree, destinationParent, destinationName, limits, baseline } = options;
 
   if (typeof store !== 'string' || !isAbsolute(store)) {
-    throw new MaterializationError('store_not_absolute', `private store must be an absolute path: ${String(store)}`);
+    throw new MaterializationError('store_not_absolute', 'private store must be an absolute path');
   }
   if (typeof destinationParent !== 'string' || !isAbsolute(destinationParent)) {
-    throw new MaterializationError('parent_not_absolute',
-      `destination parent must be an absolute path: ${String(destinationParent)}`);
+    throw new MaterializationError('parent_not_absolute', 'destination parent must be an absolute path');
   }
   if (typeof destinationName !== 'string' || destinationName.length === 0
       || destinationName.includes('/') || destinationName.includes(sep)
@@ -553,11 +552,11 @@ function* materializeSteps(options: MaterializeOptions): Generator<number, Mater
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EEXIST') {
-      throw new MaterializationError('destination_exists',
-        `destination already exists and will not be overwritten: ${join(destinationParent, destinationName)}`);
+      throw new MaterializationError('destination_exists', 'the candidate folder already exists and will not be '
+        + 'overwritten; the operator needs to clear the work folder');
     }
     throw new MaterializationError('destination_unusable',
-      `cannot create destination: ${code ?? String(error)}`);
+      `the server could not make the candidate folder (${code ?? 'unknown error'}); the operator needs to look at the server`);
   }
 
   let totalBytes = 0;
@@ -581,8 +580,10 @@ function* materializeSteps(options: MaterializeOptions): Generator<number, Mater
     // An error code and not the error's words, which name paths on the server.
     const detail = error instanceof MaterializationError ? error.message
       : `${(error as NodeJS.ErrnoException).code ?? 'unknown error'}; the operator needs to look at the server`;
-    throw new MaterializationError('materialization_failed',
+    const failure = new MaterializationError('materialization_failed',
       `the project's files could not be written on the server: ${detail}`, destination);
+    failure.cause = error;
+    throw failure;
   }
 
   return { tree, destination, files: planned, fileCount: planned.length, totalBytes };

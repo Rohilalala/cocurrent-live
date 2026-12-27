@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint } from '../proof/assembly.mjs';
+import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint, AdmissionError } from '../proof/assembly.mjs';
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { isSafeInventoryPath, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
@@ -255,7 +255,8 @@ export function checkProfileViolation(
   const paths = new Set<string>();
   for (const file of inventory) {
     if (!isSafeInventoryPath(file?.path) || !SHA256_HEX.test(String(file.sha256)) || paths.has(file.path)) {
-      return `the check's list of trusted files has a bad or repeated entry (${JSON.stringify(file?.path ?? null)}); `
+      // Not the entry itself: a bad one can be a path of the server.
+      return `the check's list of trusted files has a bad or repeated entry (number ${paths.size + 1}); `
         + 'the operator needs to rebuild the list';
     }
     paths.add(file.path);
@@ -317,6 +318,10 @@ export function demoFixtureDigest(files: readonly { path: string; sha256: string
   }), 'utf8'));
 }
 
+/** An error as its author worded it, Git's included. FOR THE LOGS ONLY: it can name server folders. */
+const ownWords = (error: unknown): string =>
+  `${String(error)} ${(error as { detail?: { stderr?: string } })?.detail?.stderr ?? ''}`.trim();
+
 /** The largest project a check accepts. */
 const TREE_LIMITS = Object.freeze({ maxFiles: 50_000, maxFileBytes: 25 << 20, maxTotalBytes: 1 << 30 });
 
@@ -343,7 +348,7 @@ function* loadBlobsSteps(
     try {
       bytes = readFileSync(join(blobsDir, digest));
     } catch {
-      throw new DemoRunnerError('blob_missing', `blob ${digest} for ${String(entry.path)} is not in ${blobsDir}`);
+      throw new DemoRunnerError('blob_missing', `blob ${digest} for ${String(entry.path)} is not on the server`);
     }
     if (sha256Hex(bytes) !== digest) {
       throw new DemoRunnerError('blob_digest_mismatch', `blob ${digest} content does not hash to its name`);
@@ -481,7 +486,10 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
       // A declared volume is a writable disk inside an otherwise read-only container.
       ?? (volumes === 'null' || volumes === '{}' ? null
         : 'the check image declares a volume, which would be writable; the operator needs to build it without VOLUME');
-  if (runtimeViolation) return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: runtimeViolation };
+  if (runtimeViolation) {
+    return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: runtimeViolation,
+      stdout: `${daemon.stderr.toString('utf8')}${image.stderr.toString('utf8')}`.slice(0, 2000) };
+  }
   // Cancellation is observed from the very first instant, not only once the
   // container exists. An abort can land while the candidate is still being
   // assembled, or while `docker create` is in flight; in both cases a listener
@@ -610,8 +618,10 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
 
   // Attempt identity is supplied and preserved verbatim; it is never minted here.
   const candidateDigest = demoCandidateDigest(job);
-  const refuse = (status: DemoStatus, setupReason: string): DemoRunResult =>
-    ({ candidateDigest, attemptId, status, checks: [], logs: '', setupReason });
+  // THE REASON REACHES THE CUSTOMER and never holds a path of this server, so it takes no words from
+  // Git, Node or Docker. Those go to `detail`, which is kept in the logs for the operator.
+  const refuse = (status: DemoStatus, setupReason: string, detail = ''): DemoRunResult =>
+    ({ candidateDigest, attemptId, status, checks: [], logs: publicLogs(detail, '', 1 << 16), setupReason });
 
   for (const [label, value] of [['work folder (privateRoot)', privateRoot], ['trusted files folder (trustedRoot)', trustedRoot],
     ['starting repository (baselineRepository)', baselineRepository]] as const) {
@@ -655,7 +665,8 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     return refuse('setup_required',
       'the trusted check files on the server are not the approved ones: '
       + `${verification.observations.slice(0, 5).map((o) => `${o.path} (${o.problem})`).join(', ')}; `
-      + 'the operator needs to restore them');
+      + 'the operator needs to restore them',
+      `${trustedRoot}: ${verification.observations.map((o) => `${o.path}: ${o.detail}`).join('\n')}`);
   }
 
   // ---- private assembly, from the job's pinned baseline -----------------
@@ -668,10 +679,11 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   try {
     await importBaselineInterruptible(store, baselineRepository, job.baseCommit, job.baseCommit,
       { projectId: String(job.projectId), epochId: String(job.epochId) }, signal);
-  } catch {
+  } catch (error) {
     if (isAborted(signal)) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
     return refuse('setup_required', "the room's starting commit could not be read from the server's starting "
-      + 'repository; the operator needs to check that it holds that commit');
+      + 'repository; the operator needs to check that it holds that commit',
+      `${baselineRepository}: ${ownWords(error)}`);
   }
 
   // EXACT BIJECTION between the job's selected participant tuples and the
@@ -719,8 +731,9 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       blobs = await loadBlobsInterruptible(manifest, snapshot.blobsDir, signal);
     } catch (error) {
       if (error instanceof PreparationCancelledError) throw error;
+      const why = error instanceof DemoRunnerError ? error.message : 'the list of saved files cannot be read';
       return refuse('setup_required', `the saved files of session ${String(manifest.sessionId)} are incomplete `
-        + `(${(error as Error).message}); its participant needs to save again`);
+        + `(${why}); its participant needs to save again`, `${snapshot.blobsDir}: ${ownWords(error)}`);
     }
     try {
       // Yields INSIDE the participant, so a large snapshot no longer admits
@@ -731,8 +744,12 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       ));
     } catch (error) {
       if (error instanceof PreparationCancelledError) throw error;
+      // Only the admission rules' own words: a Node or Git error names folders of this server. Node's
+      // TypeErrors carry a `code`, the rules' do not.
+      const rule = error instanceof AdmissionError || (error instanceof TypeError && !('code' in error));
       return refuse('setup_required', `the saved change of session ${String(manifest.sessionId)} was not accepted `
-        + `(${(error as Error).message}); its participant needs to fix it and save again`);
+        + (rule ? `(${(error as Error).message}); its participant needs to fix it and save again`
+          : 'because the server could not store it; the operator needs to look at the server'), ownWords(error));
     }
     await stageBoundary(signal, 'admission');
   }
@@ -768,8 +785,10 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     if (error instanceof PreparationCancelledError) {
       return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
     }
+    const partial = error instanceof MaterializationError ? error.partialDirectory : null;
     return refuse('setup_required', error instanceof MaterializationError ? error.message
-      : "the project's files could not be read on the server; the operator needs to look at the server");
+      : "the project's files could not be read on the server; the operator needs to look at the server",
+      `${partial ?? join(privateRoot, `candidate-${attemptId}`)}: ${ownWords((error as Error).cause ?? error)}`);
   }
 
   if (isAborted(signal)) {
