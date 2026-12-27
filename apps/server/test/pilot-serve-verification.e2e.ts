@@ -89,6 +89,10 @@ function startService(env: Record<string, string>): Promise<ChildProcess> {
   });
 }
 
+/** A producer that takes a while to load, so that its container is there to be seen. */
+const slow = (note: string) =>
+  `await new Promise((r) => setTimeout(r, 1500));\n${PRODUCER_OK}// ${note}\n`;
+
 const killed = (child: ChildProcess) =>
   new Promise<void>((resolve) => {
     child.once("exit", () => resolve());
@@ -148,16 +152,16 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
   const evidence: Record<string, unknown>[] = [];
 
   let service: ChildProcess | null = null;
-  let socket = "";
+  let socketPath = "";
   const serviceEnv = () => ({
     COCURRENT_CHECKS_FILE: operator.configFile,
-    COCURRENT_CHECKS_SOCKET: socket,
+    COCURRENT_CHECKS_SOCKET: socketPath,
     COCURRENT_PILOT_DATA_DIR: dataDir,
   });
   const env = () => ({
     COCURRENT_PILOT_DATA_DIR: dataDir,
     COCURRENT_OPERATOR_PORT: String(operatorPort),
-    COCURRENT_CHECKS_SOCKET: socket,
+    COCURRENT_CHECKS_SOCKET: socketPath,
   });
   /** The check containers of this installation that are running now. */
   const containers = () =>
@@ -176,7 +180,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     operator = buildOperator("", fx.project, "profile.cc012");
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc005-data-")));
     // Short: a Unix socket's path has about 100 bytes.
-    socket = join(realpathSync(mkdtempSync("/tmp/cc-d07-")), "s");
+    socketPath = join(realpathSync(mkdtempSync("/tmp/cc-d07-")), "s");
     service = await startService(serviceEnv());
     port = await freePort();
     operatorPort = await freePort();
@@ -520,10 +524,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     );
     evidence.push({ step: "ownership recovered", candidate: recovered.candidate });
 
-    // Kill each process in the middle of a run. The candidate takes seconds to load, so that a
-    // container is there to be seen.
-    const slow = (note: string) =>
-      `await new Promise((r) => setTimeout(r, 1500));\n${PRODUCER_OK}// ${note}\n`;
+    // Kill each process in the middle of a run.
     const running = async (what: string) => {
       for (let i = 0; i < 300; i += 1) {
         if (containers().length > 0) return;
