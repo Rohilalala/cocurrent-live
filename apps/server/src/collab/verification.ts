@@ -767,7 +767,9 @@ export class RoomSelectionSource implements SelectionSource {
       audience: { kind: "all" },
       subjectRef: `candidate:${result.attemptId}`,
       revision: toSeq(bumped.rows[0]?.revision),
-      summary: `A verification result was recorded for ${of}: ${result.status}`.slice(0, 240),
+      summary: (`A verification result was recorded for ${of}: ${result.status}` +
+        (result.status === "passed" ? "" : "; status tells why")
+      ).slice(0, 240),
       payload: { attemptId: result.attemptId, status: result.status },
     });
   }
@@ -1455,6 +1457,45 @@ function cannotFinish(
   return null;
 }
 
+type CheckReport = NonNullable<NonNullable<RoomVerification["lastCompleted"]>["report"]>;
+
+/** What is said of a result that holds no words of its own (one stored before they were kept). */
+const NOT_PASSED: Record<string, string> = {
+  failed: "the check did not pass",
+  conflict: "the saved work cannot be combined",
+  incomplete: "the check did not cover everything",
+  cancelled: "it was stopped before it finished",
+  setup_required: "the check could not be run",
+};
+
+/** Why the finished check `last` did not pass, from its stored result; null when it did. */
+function reportOf(last: StoredAttempt): CheckReport | null {
+  const status = candidateStatus(last.status as string, last.excluded);
+  if (status === "passed") return null;
+  const result = last.result ?? {};
+  const words = (key: string) =>
+    typeof result[key] === "string" && result[key] !== "" ? (result[key] as string) : null;
+  const clashes = (result["clashes"] ?? []) as { path: string; sessions: string[] }[];
+  const more = Number(result["moreClashes"] ?? 0);
+  const output = words("output");
+  return {
+    reason:
+      words("reason") ??
+      words("setupReason") ??
+      (result["status"] === "passed"
+        ? "it passed, but required work was left out"
+        : (NOT_PASSED[status] ?? "the check did not pass")),
+    ...(clashes.length > 0 && {
+      files: clashes.map((c) => ({ path: c.path, sessionIds: c.sessions })),
+    }),
+    ...(more > 0 && { moreFiles: more }),
+    ...(output !== null && { output }),
+    // Only a check that ran printed anything.
+    ...(result["outputExpired"] === true &&
+      checksOf(result).length > 0 && { outputExpired: true }),
+  };
+}
+
 export interface RoomVerificationView {
   readonly verification: RoomVerification;
   readonly candidate: Candidate | null;
@@ -1628,6 +1669,7 @@ export async function roomVerificationView(
   }
 
   const last = lastCompleted(attempts);
+  const report = last === null ? null : reportOf(last);
   const covered = new Map(last?.included.map((c) => [c.sessionId, c]) ?? []);
   /** Saved after what `last` covered: said only when it is known, never for being away. */
   const savedSince = (p: ParticipantFacts) => {
@@ -1661,6 +1703,7 @@ export async function roomVerificationView(
             newer: fresh.facts
               .filter((p) => fresh.required.includes(p.sessionId) && savedSince(p))
               .map((p) => p.sessionId),
+            ...(report !== null && { report }),
           },
     ...(sessionId !== undefined && {
       finishCandidateId:

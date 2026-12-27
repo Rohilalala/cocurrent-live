@@ -479,15 +479,28 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       const names = (ids: readonly string[]) => [
         ...new Set(ids.map((id) => listed.get(byParticipant.get(id) ?? "")?.name ?? "A session")),
       ];
-      return last === null
-        ? null
-        : {
-            status: last.status,
-            at: last.recordedAt,
-            current: last.currency === "current",
-            covers: names(last.covers),
-            newer: names(last.newer),
-          };
+      if (last === null) return null;
+      const { report } = last;
+      return {
+        status: last.status,
+        at: last.recordedAt,
+        current: last.currency === "current",
+        covers: names(last.covers),
+        newer: names(last.newer),
+        ...(report !== undefined &&
+          can(access, "check.output") && {
+            report: {
+              reason: report.reason,
+              files: (report.files ?? []).map((f) => ({
+                path: f.path,
+                who: names(f.sessionIds),
+              })),
+              moreFiles: report.moreFiles ?? 0,
+              output: report.output ?? null,
+              outputExpired: report.outputExpired === true,
+            },
+          }),
+      };
     };
     const checks = await roomChecksView(deps, access, room);
     return ok(reply, {

@@ -270,6 +270,12 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
           delete v?.lastCompleted;
           delete v?.finishCandidateId;
         }
+        // And why that check did not pass, with what it printed.
+        if (operation === "status" && !features.includes("check-output")) {
+          const data = outcome.data as DataStatus;
+          delete data.verification?.lastCompleted?.report;
+          delete data.checkOutputNotice;
+        }
         if (operation === "status" && !announced) {
           const data = outcome.data as DataStatus;
           for (const p of data.room?.participants ?? []) delete p.companion?.captureBlocked;
