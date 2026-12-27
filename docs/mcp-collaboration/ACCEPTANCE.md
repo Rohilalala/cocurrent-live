@@ -444,6 +444,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** attempt and result rows, service log lines.
 - **NOT_RUN when:** Docker unavailable.
 - **M7 (`ccc592b`):** passes with Docker (`collab-m7.e2e.ts`), using a separate server process (`test/support/collab-server-child.mjs`, a LABELLED TEST COMPOSITION: no production entry point wires collaboration verification). SIGTERM arrives while the runner holds the attempt: exit 0 after `sigterm`, `draining`, `runner_end cancelled` and `stopped`; no stored result; the ownership lock released. Restarted on the same port and data directory, a new backend holds ownership, the same attempt runs again and passes (two runner starts, one stored result), and the room is `complete_passed`. A contradictory second result through `DemoRuntime.recordResult` is `RESULT_ALREADY_RECORDED`; an exact replay is `replayed: true`. Found and fixed in `d394c8d`: shutdown had stored `cancelled` as the attempt's result, so the restart never ran it again.
+- **2026-12-27 (changed rule):** an interrupted run is re-run after the restart only while it still holds the newest work; if newer work was saved before the shutdown, the restarted server checks that instead. `collab-m7.e2e.ts` A37 stops the server during the check of both saves.
 
 ### A38 — Companion disconnect and reconnect
 - **Inputs:** block `P2`'s companion from the server for 60 s while `P2` saves twice; restore.
