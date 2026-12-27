@@ -466,6 +466,15 @@ const cancelledBeforeStart = (): ContainerOutcome => ({
   truncated: false, containerId: null, cleanupFailed: false,
 });
 
+/** Whether an image's configuration, as JSON, declares a volume. Unreadable counts as declaring one. */
+function declaresVolume(config: string): boolean {
+  try {
+    return Object.keys((JSON.parse(config) as { Volumes?: object | null } | null)?.Volumes ?? {}).length > 0;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Run one container to completion under a deadline, an output cap and an
  * optional mid-run cancellation.
@@ -477,15 +486,17 @@ const cancelledBeforeStart = (): ContainerOutcome => ({
  */
 async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<ContainerOutcome> {
   const daemon = await docker(['info', '--format', '{{.OSType}}/{{.Architecture}}']);
-  const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config.Volumes}}',
+  // The whole of .Config: an image with no volume may not have the key at all.
+  const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config}}',
     plan.imageRef]);
-  const [imagePlatform = '', volumes = ''] = image.stdout.toString('utf8').trim().split(/ (.*)/s);
+  const [imagePlatform = '', config = ''] = image.stdout.toString('utf8').trim().split(/ (.*)/s);
   const runtimeViolation = daemon.status !== 0 || image.status !== 0
     ? 'Docker or the check image is not available on the server; the operator needs to start Docker and load the image'
     : demoRuntimeViolation(plan.platform, daemon.stdout.toString('utf8'), imagePlatform)
       // A declared volume is a writable disk inside an otherwise read-only container.
-      ?? (volumes === 'null' || volumes === '{}' ? null
-        : 'the check image declares a volume, which would be writable; the operator needs to build it without VOLUME');
+      ?? (declaresVolume(config)
+        ? 'the check image declares a volume, which would be writable; the operator needs to build it without VOLUME'
+        : null);
   if (runtimeViolation) {
     return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: runtimeViolation,
       stdout: `${daemon.stderr.toString('utf8')}${image.stderr.toString('utf8')}`.slice(0, 2000) };
