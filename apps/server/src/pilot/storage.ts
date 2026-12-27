@@ -47,6 +47,12 @@ export class StorageFull extends PilotError {
   }
 }
 
+export const serverFull = (): StorageFull =>
+  new StorageFull(
+    "SERVER_STORAGE_FULL",
+    "the server's disk is nearly full, so nothing new is being stored; tell whoever runs the server",
+  );
+
 /** Ends one reservation: `true` when the bytes are now stored, `false` when they are not. */
 export type Settle = (stored: boolean) => void;
 
@@ -58,6 +64,8 @@ export interface Storage {
    * throws StorageFull. Call it only when bytes are about to be stored.
    */
   admit(projectId: string, bytes: number): Promise<() => Settle>;
+  /** Whether the data volume has less than the reserve free; a reading serves for a second. */
+  belowFloor(): Promise<boolean>;
   /** The company's stored bytes, counted again when the count is older than `maxAgeMs`. */
   used(organizationId: string, maxAgeMs: number): Promise<number>;
   /** For /metrics: never waits for a count. `fullest` is null until every company has one. */
@@ -210,9 +218,17 @@ export function createStorage(o: StorageOptions): Storage {
     return org;
   }
 
+  let reading: { at: number; free: Promise<number> } | undefined;
+
   return {
     limitBytes,
     used,
+    async belowFloor() {
+      if (reading === undefined || now() - reading.at >= 1_000) {
+        reading = { at: now(), free: freeBytes() };
+      }
+      return (await reading.free) < reserve;
+    },
     async admit(projectId, bytes) {
       const org = await companyOf(projectId);
       const before = storedByAll;
@@ -225,10 +241,7 @@ export function createStorage(o: StorageOptions): Storage {
       }
       return () => {
         if (free - (storedByAll - before) - heldByAll - bytes < reserve) {
-          throw new StorageFull(
-            "SERVER_STORAGE_FULL",
-            "the server's disk is nearly full, so nothing new is being stored; tell whoever runs the server",
-          );
+          throw serverFull();
         }
         if (full()) {
           throw new StorageFull(

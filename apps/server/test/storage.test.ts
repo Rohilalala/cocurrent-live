@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import { PILOT_KNOWLEDGE_LIMITS } from "@cocurrent/contracts";
+import { MAX_RECORD_FIELD_BYTES } from "../src/company/drafts.js";
 import { loadPilotConfig } from "../src/pilot/config.js";
 import { onDisk, size } from "../src/pilot/storage.js";
 
@@ -8,6 +10,11 @@ const load = (value?: string) =>
 describe("storage limits, offline", () => {
   test("everything stored takes whole disk blocks, at least one", () => {
     expect([0, 1, 4096, 4097].map(onDisk)).toEqual([4096, 4096, 4096, 8192]);
+  });
+
+  test("imported knowledge cannot carry a record text over the limit", () => {
+    // UTF-8 is at most 3 bytes for each UTF-16 unit the limit counts.
+    expect(PILOT_KNOWLEDGE_LIMITS.maxBodyChars * 3).toBeLessThanOrEqual(MAX_RECORD_FIELD_BYTES);
   });
 
   test("sizes are said the way the dashboard says them", () => {

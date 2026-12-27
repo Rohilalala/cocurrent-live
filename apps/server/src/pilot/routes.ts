@@ -40,7 +40,7 @@ import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js"
 import { registerProjectRoutes } from "./project-routes.js";
 import { RETRY_AFTER_SECONDS, capHeavyRequests } from "./inflight.js";
 import { databaseBusy } from "../pool.js";
-import { STORAGE_RETRY_AFTER_SECONDS, createStorage, type Storage } from "./storage.js";
+import { STORAGE_RETRY_AFTER_SECONDS, createStorage, serverFull, type Storage } from "./storage.js";
 import { registerCollabOperations } from "../collab/operations.js";
 import type { JoinPolicy } from "../collab/participants.js";
 import { registerCollabDelivery } from "../collab/delivery.js";
@@ -62,6 +62,40 @@ import { registerThreadRoutes } from "../company/threads.js";
 import { registerCompanyRoutes } from "../company/routes.js";
 import type { CollabVerification } from "../collab/verification.js";
 import { rollback } from "../pool.js";
+
+/**
+ * The writes still taken with the disk below its floor (storage.ts). Refusal is the default: a new
+ * route waits until it is listed here. Listed is only what frees space, keeps people in control, or
+ * keeps running work honest a few bytes at a time. Blob and snapshot posts check for themselves,
+ * since what is already stored must still pass.
+ */
+const KEPT_BELOW_FLOOR = new Set(
+  [
+    "POST /auth/login",
+    "POST /auth/logout",
+    "POST /participants/heartbeat",
+    "POST /rooms/:roomId/receipts",
+    "POST /operations/:operation",
+    "PUT /rooms/:roomId/blobs/:sha256",
+    "POST /rooms/:roomId/snapshots",
+    "POST /devices/:id/revoke",
+    "PATCH /companies/:companyId/members/:userId",
+    "DELETE /companies/:companyId/members/:userId",
+    "PATCH /projects/:projectId/members/:memberId",
+    "DELETE /projects/:projectId/members/:memberId",
+    "DELETE /companies/:companyId/teams/:teamId",
+    "DELETE /companies/:companyId/teams/:teamId/managers/:userId",
+    "DELETE /projects/:projectId/drafts/:draftId/records/:recordId",
+    "POST /projects/:projectId/rooms/:roomId/close",
+    "POST /projects/:projectId/rooms/:roomId/participants/:participantId/release",
+    "POST /operator/companies/:companyId/admins",
+    "POST /operator/users/:userId/password",
+    "POST /operator/users/:userId/sign-out",
+    "POST /operator/users/:userId/revoke-devices",
+    "POST /operator/users/:userId/disable",
+    "POST /operator/users/:userId/enable",
+  ].map((route) => route.replace(" ", " /pilot/v1")),
+);
 
 export interface PilotDeps {
   readonly pool: Pool;
@@ -199,12 +233,6 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
         }),
       );
 
-      // CC-024: one member's large requests are bounded, before their bodies are read.
-      capHeavyRequests(scope, deps.pool, deps.heavyHeld);
-
-      // CC-021: before every handler, the child scopes' routes included.
-      scope.addHook("preHandler", refuseCredentials(deps.pool));
-
       const storage =
         deps.storage ??
         createStorage({
@@ -212,6 +240,20 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
           dataDir: deps.config.dataDir,
           limitBytes: deps.config.companyStorageBytes,
         });
+
+      // CC-027: below the disk floor, before any body is read. Reads and unknown routes pass.
+      scope.addHook("onRequest", async (req) => {
+        const { method, routeOptions } = req;
+        if (method === "GET" || method === "HEAD" || routeOptions.url === undefined) return;
+        if (KEPT_BELOW_FLOOR.has(`${method} ${routeOptions.url}`)) return;
+        if (await storage.belowFloor()) throw serverFull();
+      });
+
+      // CC-024: one member's large requests are bounded, before their bodies are read.
+      capHeavyRequests(scope, deps.pool, deps.heavyHeld);
+
+      // CC-021: before every handler, the child scopes' routes included.
+      scope.addHook("preHandler", refuseCredentials(deps.pool));
 
       registerAuthRoutes(scope, deps);
       registerAdminRoutes(scope, deps);

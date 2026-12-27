@@ -1846,21 +1846,21 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps, storage: Stor
         try {
           await writeStoredFile(config.dataDir, storageName, upload.bytes);
           await pool.query(
-          `INSERT INTO pilot_files
-             (id, project_id, filename, media_type, byte_size, sha256, storage_name,
-              visibility, uploader_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'private', $8)`,
-          [
-            fileId,
-            projectId,
-            upload.filename,
-            upload.mediaType,
-            upload.bytes.byteLength,
-            upload.sha256,
-            storageName,
-            actor.userId,
-          ],
-        );
+            `INSERT INTO pilot_files
+               (id, project_id, filename, media_type, byte_size, sha256, storage_name,
+                visibility, uploader_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'private', $8)`,
+            [
+              fileId,
+              projectId,
+              upload.filename,
+              upload.mediaType,
+              upload.bytes.byteLength,
+              upload.sha256,
+              storageName,
+              actor.userId,
+            ],
+          );
           stored = true;
         } finally {
           settle(stored);

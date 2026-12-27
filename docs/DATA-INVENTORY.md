@@ -323,7 +323,7 @@ Room events, uploads, notes, messages, attempts, jobs and selections are never r
 | # | Gap (current code) | Store | Owner decision needed |
 |---|---|---|---|
 | G1 | Room blobs are collected only when an operator runs the expiry (CR-06; bounded by the company storage limit) | §3.2 | D1, D3 |
-| G2 | Uploaded files and their rows are never deleted (bounded by the company storage limit). Drafts, threads, notes and other written text have no aggregate limit (docs/SECURITY.md "Storage limits") | §3.1, `pilot_files` | D1, D2 |
+| G2 | Uploaded files and their rows are never deleted (bounded by the company storage limit). Drafts, threads, notes and other written text have no per-company limit; the disk floor stops them (docs/SECURITY.md "Storage limits") | §3.1, `pilot_files` | D1, D2 |
 | G3 | Event pruning exists only as a function; no job calls it, so `collab_events` grows forever | `collab_events` | D1 (event days) |
 | G4 | Expired rows (sessions, device pairings, request ledger, rate-limit buckets) are purged only when an operator runs the expiry | §2.2, §2.3 | D4 (purge cadence; low risk, no customer content) |
 | G5 | A runner run directory left by a failed removal or a killed process is never collected | §3.3 | D3 |

@@ -445,7 +445,7 @@ export function createOperability(
       );
     }
 
-    // Database-derived signals; absent while the database is unreachable (readiness says so).
+    // Disk and company storage (pilot/storage.ts).
     if (storage !== null) {
       out
         .family(
@@ -465,6 +465,7 @@ export function createOperability(
           .sample("cocurrent_company_storage_fullest_ratio", {}, storage.fullest);
       }
     }
+    // Database-derived signals; absent while the database is unreachable (readiness says so).
     if (signals !== null) {
       out
         .family(

@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Fastify from "fastify";
 import type { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { candidateDigest, signManifest, type CheckProfile } from "@cocurrent/contracts";
@@ -19,6 +20,7 @@ import { createPool } from "../src/pool.js";
 import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
 import { expireData } from "../src/expire-cli.js";
 import { createStorage, type Storage } from "../src/pilot/storage.js";
+import { registerPilot } from "../src/pilot/routes.js";
 import {
   DEMO_PROFILE,
   call,
@@ -69,6 +71,77 @@ async function until<T>(read: () => T | Promise<T>, done: (v: T) => boolean, ms 
 const filesIn = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir).toSorted() : []);
 const reason = (r: { json: Record<string, any> }) => r.json.error?.details?.[0] as string;
 
+/** Taken with the disk below its floor: frees space, keeps control, or keeps running work honest. */
+const TAKEN = [
+  "POST /auth/login",
+  "POST /auth/logout",
+  "POST /participants/heartbeat",
+  "POST /rooms/:roomId/receipts",
+  "POST /operations/:operation",
+  // These two check for themselves: what is already stored must still pass.
+  "PUT /rooms/:roomId/blobs/:sha256",
+  "POST /rooms/:roomId/snapshots",
+  "POST /devices/:id/revoke",
+  "PATCH /companies/:companyId/members/:userId",
+  "DELETE /companies/:companyId/members/:userId",
+  "PATCH /projects/:projectId/members/:memberId",
+  "DELETE /projects/:projectId/members/:memberId",
+  "DELETE /companies/:companyId/teams/:teamId",
+  "DELETE /companies/:companyId/teams/:teamId/managers/:userId",
+  "DELETE /projects/:projectId/drafts/:draftId/records/:recordId",
+  "POST /projects/:projectId/rooms/:roomId/close",
+  "POST /projects/:projectId/rooms/:roomId/participants/:participantId/release",
+  "POST /operator/companies/:companyId/admins",
+  "POST /operator/users/:userId/password",
+  "POST /operator/users/:userId/sign-out",
+  "POST /operator/users/:userId/revoke-devices",
+  "POST /operator/users/:userId/disable",
+  "POST /operator/users/:userId/enable",
+];
+const WAITS = [
+  "POST /users",
+  "POST /organizations",
+  "POST /projects",
+  "POST /device-pairings",
+  "POST /device-pairings/preview",
+  "POST /device-pairings/approve",
+  "POST /sessions/events",
+  "POST /collab/session-outputs",
+  "POST /collab/acks",
+  "POST /projects/:projectId/notes",
+  "POST /projects/:projectId/notes/:noteId/retire",
+  "POST /projects/:projectId/proposals",
+  "POST /projects/:projectId/proposals/:proposalId/review",
+  "POST /projects/:projectId/proposals/:proposalId/publish",
+  "POST /projects/:projectId/files",
+  "POST /projects/:projectId/files/:fileId/share",
+  "POST /projects/:projectId/knowledge/validate",
+  "POST /projects/:projectId/knowledge/import",
+  "POST /projects/:projectId/drafts",
+  "POST /projects/:projectId/drafts/from-knowledge",
+  "PATCH /projects/:projectId/drafts/:draftId",
+  "PUT /projects/:projectId/drafts/:draftId/records/:recordId",
+  "PUT /projects/:projectId/drafts/:draftId/documents",
+  "POST /projects/:projectId/drafts/:draftId/submit",
+  "PUT /projects/:projectId/approver",
+  "POST /projects/:projectId/spec/proposals/:proposalId/approve",
+  "POST /projects/:projectId/spec/proposals/:proposalId/reject",
+  "POST /projects/:projectId/spec/proposals/:proposalId/request-approval",
+  "POST /projects/:projectId/threads",
+  "POST /projects/:projectId/threads/:threadId/messages",
+  "POST /projects/:projectId/shares",
+  "POST /projects/:projectId/rooms",
+  "POST /projects/:projectId/members",
+  "POST /projects/:projectId/access-requests",
+  "POST /projects/:projectId/access-requests/:requestId/:decision",
+  "POST /companies/:companyId/members",
+  "POST /companies/:companyId/teams",
+  "PATCH /companies/:companyId/teams/:teamId",
+  "PUT /companies/:companyId/people/:userId/team",
+  "PUT /companies/:companyId/teams/:teamId/managers/:userId",
+  "PUT /settings/:scope/:scopeId",
+];
+
 describe.skipIf(DATABASE_URL === "")("storage limits", () => {
   let pool: Pool;
   let fx: M4Fixture;
@@ -104,6 +177,11 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
     writeFileSync(path, bytes);
     await usedNow();
     return path;
+  };
+  /** The disk fills or empties; the route check reuses a reading for a second. */
+  const freeIs = (bytes: number) => {
+    disk.free = bytes;
+    disk.clock += 1_000;
   };
   /** The operator's clean-up, in another process as far as the running count knows. */
   const free = (path: string) => {
@@ -260,7 +338,7 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
   }, 120_000);
 
   afterEach(async () => {
-    disk.free = 100 * RESERVE;
+    freeIs(100 * RESERVE);
     disk.gate = null;
     for (const c of companions.splice(0)) await c.stop().catch(() => undefined);
     rmSync(join(server.dataDir, "collab"), { recursive: true, force: true });
@@ -345,7 +423,12 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
   test("under the disk floor new bytes are refused for everyone, and everything else works", async () => {
     const { room, a, b, aPt } = await twoRoom("floor");
     expect((await put(a, room.ws, "kept\n")).status).toBe(200);
-    disk.free = RESERVE + BLOCK - 1;
+    freeIs(RESERVE - 1);
+    // A route that only the check before the body covers, here and once space is back.
+    const ack = async () => (await call(server.origin, a, "POST", "/collab/acks", {})).status;
+    expect(await ack()).toBe(507);
+    freeIs(RESERVE + BLOCK - 1);
+    expect(await ack()).not.toBe(507);
     for (const res of [
       await put(a, room.ws, "new\n"),
       await upload(a, fx.project, "new\n"),
@@ -363,7 +446,7 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
     const late = await member(pool, fx.project, "task.ui", `s-late-${String((n += 1))}`);
     const joined = await operation(server.origin, late, "project.join", { projectId: room.ws });
     expect(joined.status, JSON.stringify(joined.json)).toBe(200);
-    disk.free = RESERVE + BLOCK;
+    freeIs(RESERVE + BLOCK);
     expect((await put(a, room.ws, "new\n")).status).toBe(200);
   });
 
@@ -418,7 +501,8 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
 
   test("two uploads at the last bytes above the disk floor: one is stored, one refused", async () => {
     const { a, b } = await twoRoom("floor-race");
-    disk.free = RESERVE + BLOCK;
+    freeIs(RESERVE + BLOCK);
+    await storage.belowFloor();
     const files = await together(() => [
       upload(a, fx.project, "first\n"),
       upload(b, fx.project, "second\n"),
@@ -615,7 +699,7 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
     expect(first.posted.status).toBe(200);
     expect((await beat(a, room.ws, aPt)).status).toBe(200);
     expect((await put(a, room.ws, "a(2);\n")).status).toBe(200);
-    disk.free = RESERVE;
+    freeIs(RESERVE);
     const second = await put(a, room.ws, "c(2);\n");
     expect([second.status, reason(second)]).toEqual([507, "SERVER_STORAGE_FULL"]);
     expect(await excludedOf(room.id, b)).toContain(`${aPt}: capture_blocked`);
@@ -655,6 +739,40 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
       if (res.status === 200) version = res.json.data.draft.version as number;
       return res;
     };
+    // One text of a record is at most 32 KiB, wherever it sits in the record.
+    const record = async (description: string, rationale = "why") => {
+      const res = await send("PUT", `/drafts/${String(made.json.data.draft.id)}/records/req.long`, {
+        node: {
+          id: "req.long",
+          kind: "requirement",
+          title: "Long",
+          description,
+          sourceRefs: [],
+          paths: [],
+          tags: [],
+          priority: "should",
+          verification: "manual",
+          details: { contractText: "", checkProfileId: "", acceptanceText: "" },
+        },
+        edges:
+          rationale === "why"
+            ? []
+            : [{ from: "req.long", type: "affects", to: "cmp.api", rationale, sourceRefs: [] }],
+        version,
+      });
+      if (res.status === 200) version = res.json.data.draft.version as number;
+      return res;
+    };
+    for (const [refused, field] of [
+      [await record("x".repeat(32 * 1024 + 1)), "description"],
+      [await record("é".repeat(16 * 1024 + 1)), "description"],
+      [await record("short", "x".repeat(32 * 1024 + 1)), "rationale"],
+    ] as const) {
+      expect(refused.status, JSON.stringify(refused.json)).toBe(400);
+      expect(refused.json.error.message).toContain(`a record's ${field} is at most 32 KiB`);
+    }
+    const whole = await record("x".repeat(32 * 1024));
+    expect(whole.status, JSON.stringify(whole.json)).toBe(200);
     const before = await usedNow();
     expect((await doc("kept text\n")).status).toBe(200);
     expect((await usedNow()) - before).toBe(BLOCK);
@@ -668,5 +786,43 @@ describe.skipIf(DATABASE_URL === "")("storage limits", () => {
       ]),
     ).toBe(0);
     expect((await doc("kept text\n")).status).toBe(200);
+  });
+
+  test("below the floor every write route is refused before its body, unless it is listed", async () => {
+    const probe = Fastify({ logger: false });
+    const routes: string[] = [];
+    probe.addHook("onRoute", (r) => {
+      for (const method of [r.method].flat()) {
+        if (method !== "GET" && method !== "HEAD") routes.push(`${method} ${r.url.slice(9)}`);
+      }
+    });
+    registerPilot(probe, {
+      pool,
+      storage: createStorage({ pool, dataDir: server.dataDir, freeBytes: async () => 0 }),
+      config: {
+        enabled: true,
+        dataDir: server.dataDir,
+        webDir: null,
+        secureCookies: false,
+        allowedOrigins: [],
+        sessionTtlHours: 12,
+      },
+    });
+    await probe.ready();
+    // A new write route belongs in one of these two, here and (to be taken) in routes.ts.
+    expect(routes.toSorted()).toEqual([...TAKEN, ...WAITS].toSorted());
+    for (const route of routes) {
+      const [method, template] = route.split(" ") as ["POST", string];
+      const res = await probe.inject({
+        method,
+        url: `/pilot/v1${template.replace(/:\w+/g, "00000000-0000-4000-8000-000000000000")}`,
+        // Not JSON: a route that waits answers before this is read.
+        headers: { "content-type": "application/json" },
+        payload: "{",
+      });
+      const full = res.statusCode === 507 && res.body.includes("SERVER_STORAGE_FULL");
+      expect([route, full]).toEqual([route, WAITS.includes(route)]);
+    }
+    await probe.close();
   });
 });

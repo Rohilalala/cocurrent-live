@@ -473,6 +473,26 @@ function useBase(version: number, reread: () => Promise<DraftView>, error: ApiEr
   ] as const;
 }
 
+/** The server's limit on one text of a record (company/drafts.ts). */
+const MAX_FIELD_BYTES = 32 * 1024;
+
+/** The first of a record's texts that is over the limit, by the name its field has on screen. */
+export function tooLong(node: GraphNode, edges: readonly GraphEdge[]): string | undefined {
+  const texts: (readonly [string, string])[] = [
+    ["Title", node.title],
+    ["Description", node.description],
+    ["Contract", node.details.contractText],
+    ["Acceptance", node.details.acceptanceText],
+    ["Check profile", node.details.checkProfileId],
+    ...node.sourceRefs.map((t) => ["A source", t] as const),
+    ...node.paths.map((t) => ["A path", t] as const),
+    ...node.tags.map((t) => ["A tag", t] as const),
+    ...edges.map((e) => ["A relation's reason", e.rationale] as const),
+  ];
+  const bytes = new TextEncoder();
+  return texts.find(([, text]) => bytes.encode(text).length > MAX_FIELD_BYTES)?.[0];
+}
+
 export function RecordEditor({
   path,
   editing,
@@ -517,8 +537,13 @@ export function RecordEditor({
   const set = <K extends keyof GraphNode>(key: K, value: GraphNode[K]) =>
     setNode((n) => ({ ...n, [key]: value }));
 
+  const long = tooLong(
+    { ...node, sourceRefs: lines(refs), paths: lines(paths), tags: lines(tags) },
+    edges,
+  );
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (long !== undefined) return;
     const sourceRefs = lines(refs);
     const finished: GraphNode = {
       ...node,
@@ -768,6 +793,12 @@ export function RecordEditor({
         </fieldset>
 
         {notice}
+        {long !== undefined && (
+          <p className="error-text" role="alert">
+            {long} is over 32 KB, more than an agent can use. Shorten it, or move the long text to a
+            reference document.
+          </p>
+        )}
         <div className="modal-actions">
           <button className="btn-line caps" type="button" onClick={onClose}>
             Cancel
