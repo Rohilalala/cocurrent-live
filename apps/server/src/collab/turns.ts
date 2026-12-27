@@ -38,21 +38,27 @@ export class Turns {
   /** The place, or null when `signal` aborted or the line closed before one came. */
   take(company: string, room: string, signal?: AbortSignal): Promise<(() => void) | null> {
     if (this.closed || signal?.aborted === true) return Promise.resolve(null);
-    return new Promise((grant) => {
-      const me: Waiter = { company, room, since: new Date(), grant };
+    return new Promise((done) => {
+      const leave = () => {
+        const at = this.waiting.indexOf(me);
+        if (at === -1) return;
+        this.waiting.splice(at, 1);
+        this.rooms.delete(room);
+        me.grant(null);
+      };
+      const me: Waiter = {
+        company,
+        room,
+        since: new Date(),
+        // Once out of the line, the signal must not keep this request: a room asks for years.
+        grant: (release) => {
+          signal?.removeEventListener("abort", leave);
+          done(release);
+        },
+      };
       this.waiting.push(me);
       this.rooms.set(room, { state: "waiting", since: me.since });
-      signal?.addEventListener(
-        "abort",
-        () => {
-          const at = this.waiting.indexOf(me);
-          if (at === -1) return;
-          this.waiting.splice(at, 1);
-          this.rooms.delete(room);
-          grant(null);
-        },
-        { once: true },
-      );
+      signal?.addEventListener("abort", leave);
       this.next();
     });
   }

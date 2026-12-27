@@ -14,7 +14,7 @@ import {
 import { createPool } from "../src/pool.js";
 import { CollabVerification } from "../src/collab/verification.js";
 import type { RoomRunner } from "../src/collab/checks.js";
-import { proposeCheckProfile, approveCheckProfile } from "../src/collab/spec.js";
+import { approveConfiguredCheck } from "../src/collab/spec.js";
 import { testChecks } from "./support/checks.js";
 import {
   DEMO_PROFILE,
@@ -709,17 +709,18 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
   ] as const)("refused after %s changed", async (_name, column, value, inWork) => {
     let pin: unknown = value;
     if (column === "profile_id") {
-      const by = { kind: "user" as const, userId: fx.lead };
-      const proposed = await proposeCheckProfile(pool, by, {
-        pilotProjectId: fx.project,
-        profile: { ...DEMO_PROFILE, profileId: `profile.other-${String((n += 1))}` },
-      });
       pin = (
-        await approveCheckProfile(pool, by, {
-          pilotProjectId: fx.project,
-          profileId: proposed.profileId,
-          expectedDigest: proposed.profileDigest,
-        })
+        await approveConfiguredCheck(
+          pool,
+          { kind: "user", userId: fx.lead },
+          {
+            pilotProjectId: fx.project,
+            profile: {
+              ...DEMO_PROFILE,
+              profileId: `profile.other-${String((n += 1))}`,
+            } as never,
+          },
+        )
       ).profileId;
     }
     await refusedAfter(
@@ -741,6 +742,95 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
         }),
       /changed since that check/,
     );
+  });
+
+  test("the page names a teammate only for work they are known to have saved since", async () => {
+    const { room, a, b } = await passedRoom();
+    const newer = async () => (await viewOf(a)).lastCompleted.newer as string[];
+    await pool.query(
+      "UPDATE collab_participants SET last_heartbeat_at = now() - interval '1 hour' WHERE id = $1",
+      [b.pt.slice(3)],
+    );
+    // Away, nothing saved since: earlier work, and nobody's later save.
+    expect((await viewOf(a)).lastCompleted).toMatchObject({ currency: "earlier", newer: [] });
+    await beat(room, b, { captureHead: "b".repeat(64), captureOrder: 3 });
+    expect(await newer()).toEqual([b.pt]);
+    await beat(room, b);
+    expect(await newer()).toEqual([]);
+    await save(room, b);
+    expect(await newer()).toEqual([b.pt]);
+  });
+
+  /** The room's PM releases `p`, whose laptop has not been seen for an hour, through the route. */
+  async function releaseByPm(room: Room, p: Party) {
+    await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [fx.lead]);
+    const lead = await pool.query<{ username: string }>(
+      "SELECT username FROM pilot_users WHERE id = $1",
+      [fx.lead],
+    );
+    const origin = "http://127.0.0.1:1";
+    const login = await fetch(`${server.origin}/pilot/v1/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({
+        username: lead.rows[0]?.username,
+        password: "correct horse battery staple",
+      }),
+    });
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] as string;
+    const released = await fetch(
+      `${server.origin}/pilot/v1/projects/${fx.project}/rooms/${room.id}/participants/${p.pt}/release`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", origin, cookie },
+        body: JSON.stringify({ reason: "laptop closed" }),
+      },
+    );
+    expect(released.status, await released.clone().text()).toBe(200);
+  }
+
+  const away = (p: Party) =>
+    pool.query(
+      "UPDATE collab_participants SET last_heartbeat_at = now() - interval '1 hour' WHERE id = $1",
+      [p.pt.slice(3)],
+    );
+
+  test("a teammate's closed laptop: the next check is incomplete until a PM releases them", async () => {
+    const { room, a, b, candidate } = await passedRoom();
+    await away(b);
+    // Until the next check is finished, the last complete one still serves.
+    expect((await viewOf(a)).finishCandidateId).toBe(candidate);
+    auto = "passed";
+    await beat(room, a);
+    const without = await until(
+      () => viewOf(a),
+      (v) => v.lastCompleted.attemptId !== candidate,
+    );
+    expect([without.state, without.finishCandidateId]).toEqual(["incomplete", null]);
+    expect(why(await finish(a, without.lastCompleted.attemptId as string))).toMatch(/^INCOMPLETE/);
+    await releaseByPm(room, b);
+    await beat(room, a);
+    const after = await until(
+      () => viewOf(a),
+      (v) => v.finishCandidateId !== null,
+    );
+    // Their last save is in it.
+    expect(after.lastCompleted.covers.toSorted()).toEqual([a.pt, b.pt].toSorted());
+    expect((await finish(a, after.finishCandidateId as string)).status).toBe(200);
+  });
+
+  test("released with a save still on its way, their work stays left out", async () => {
+    const { room, a, b } = await passedRoom();
+    await beat(room, b, { captureHead: "c".repeat(64), captureOrder: 3 });
+    await away(b);
+    auto = "passed";
+    await releaseByPm(room, b);
+    await beat(room, a);
+    const view = await until(
+      () => viewOf(a),
+      (v) => v.state === "incomplete",
+    );
+    expect(view.finishCandidateId).toBeNull();
   });
 
   test("only the latest finished check, complete and passing, can be finished on", async () => {

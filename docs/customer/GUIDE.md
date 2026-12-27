@@ -390,6 +390,11 @@ note for you to review. It moves no claims.
   newest save unchanged. Teammates who keep saving do not stop you; your work stays in the room's
   checks. If you saved, changed your declaration or handed over your scope since, or the approved
   context, starting commit or check changed, wait for the next check.
+  If a teammate's laptop is closed, their work is left out of the next check (after about 90
+  seconds), that check is incomplete, and nobody can finish on it. That lasts until they are back,
+  or a PM releases them from the room page: their last saved work then stays in the checks. A
+  release does not help if a save of theirs never reached the server; their work then stays left
+  out until they join the room again.
 - **Withdraw** paths from your own contribution: `cocurrent_contribution_withdraw`.
 - A PM can release a participant who has gone absent, with a reason, from the room page.
 - **Disconnect the workspace**: `node "$CLI" logout`. It deletes the stored credential and the

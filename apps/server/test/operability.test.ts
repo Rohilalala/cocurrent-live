@@ -68,7 +68,10 @@ function build(
     pool,
     readiness,
     cacheMs: options.cacheMs ?? 0,
-    verification: states === undefined ? undefined : { states: () => states },
+    verification:
+      states === undefined
+        ? undefined
+        : { states: () => states, backlog: () => ({ waiting: 2, oldestSeconds: 40 }) },
   });
   app.get("/things/:thingId", async () => ({ ok: true }));
   app.post("/things/:thingId", async () => ({ ok: true }));
@@ -390,6 +393,8 @@ describe("CC-016 operability (offline)", () => {
     expect(on).toContain('cocurrent_verification_rooms{state="degraded"} 1');
     expect(on).toContain('cocurrent_verification_rooms{state="idle"} 1');
     expect(on).toContain('cocurrent_verification_rooms{state="retrying"} 0');
+    expect(on).toContain("cocurrent_verification_waiting 2");
+    expect(on).toContain("cocurrent_verification_waiting_oldest_age_seconds 40");
     const off = await metricsOf(build());
     expect(off).toContain('cocurrent_verification_rooms{state="ownership_lost"} 0');
   });

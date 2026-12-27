@@ -540,7 +540,7 @@ export interface RoomView {
       readonly at: string;
       readonly current: boolean;
       readonly covers: readonly string[];
-      /** Whose newest work it does not hold. */
+      /** Who is known to have saved since. */
       readonly newer: readonly string[];
     } | null;
     readonly findings: number;

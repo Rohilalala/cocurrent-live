@@ -1286,8 +1286,9 @@ function checksOf(result: Record<string, unknown> | null): RoomCandidate["checks
 
 /**
  * Failure clearance, replayed over the room's own history in ordinal order with the SHARED
- * matcher (`matchFailureClearances`). Only a result that was current when recorded may clear, and
- * the matcher itself refuses coverage-limited evidence, a narrower selection and unproven checks.
+ * matcher (`matchFailureClearances`). A result counts, for failures and for clearing, when it was
+ * current when recorded or only overtaken by newer saves; one refused for its identity does not.
+ * The matcher itself refuses coverage-limited evidence, a narrower selection and unproven checks.
  * ponytail: O(attempts) per status read; persist the records when a room's history gets long.
  */
 function replayClearance(
@@ -1620,7 +1621,15 @@ export async function roomVerificationView(
 
   const last = lastCompleted(attempts);
   const covered = new Map(last?.included.map((c) => [c.sessionId, c]) ?? []);
-  const now = new Map(fresh.included.map((c) => [c.sessionId, c]));
+  /** Saved after what `last` covered: said only when it is known, never for being away. */
+  const savedSince = (p: ParticipantFacts) => {
+    const held = covered.get(p.sessionId)?.sequence;
+    if (blocked(p)) return true;
+    if (held !== undefined) return (p.latest?.sequence ?? held) > held;
+    // Not in that check at all: known to be later only if there was nothing then, or they joined.
+    const then = last?.excluded.find((x) => x.sessionId === p.sessionId);
+    return p.latest !== null && (then === undefined || then.reason === "no_snapshot");
+  };
   const verification: RoomVerification = {
     state,
     // Never how many others wait: that is other companies' business.
@@ -1638,8 +1647,9 @@ export async function roomVerificationView(
             recordedAt: last.recordedAt.toISOString(),
             currency: last.selectionDigest === fresh.digest ? "current" : "earlier",
             covers: [...covered.keys()],
-            // Whose newest work that check does not hold.
-            newer: fresh.required.filter((id) => !sameWork(covered.get(id), now.get(id))),
+            newer: fresh.facts
+              .filter((p) => fresh.required.includes(p.sessionId) && savedSince(p))
+              .map((p) => p.sessionId),
           },
     ...(sessionId !== undefined && {
       finishCandidateId:

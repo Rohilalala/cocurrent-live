@@ -7011,7 +7011,7 @@
                     "type": "string",
                     "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
                   },
-                  "description": "Required sessions whose newest work that check does not hold."
+                  "description": "Required sessions known to have saved after what that check covered: a later admitted save, or a capture that is blocked or not yet delivered. A session that is only away, paused or re-declared is not listed."
                 }
               },
               "required": [

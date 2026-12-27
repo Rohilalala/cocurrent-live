@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { describe, expect, test, vi } from "vitest";
 import { Turns } from "../src/collab/turns.js";
 import { resolveConcurrentChecks } from "../src/pilot-serve-cli.js";
@@ -74,6 +75,23 @@ describe("turns", () => {
     expect(turns.of("a3")?.state).toBe("running");
     void turns.take("a", "a4");
     expect(turns.of("a4")?.state).toBe("waiting");
+  });
+
+  test("a request leaves nothing on its signal once it is out of the line", async () => {
+    const turns = new Turns(1);
+    const leaving = new AbortController();
+    const listeners = () => getEventListeners(leaving.signal, "abort").length;
+    const first = await turns.take("a", "a1", leaving.signal);
+    expect(listeners()).toBe(0);
+    const second = turns.take("a", "a2", leaving.signal);
+    expect(listeners()).toBe(1);
+    first?.();
+    await second;
+    expect(listeners()).toBe(0);
+    const third = turns.take("a", "a3", leaving.signal);
+    turns.close();
+    await third;
+    expect(listeners()).toBe(0);
   });
 
   test("how many run at once is one setting, default 1; nonsense is refused", () => {

@@ -1921,7 +1921,7 @@ export interface RoomVerification {
     currency: "current" | "earlier";
     covers: string[];
     /**
-     * Required sessions whose newest work that check does not hold.
+     * Required sessions known to have saved after what that check covered: a later admitted save, or a capture that is blocked or not yet delivered. A session that is only away, paused or re-declared is not listed.
      */
     newer: string[];
   };
