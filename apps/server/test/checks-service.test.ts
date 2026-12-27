@@ -409,7 +409,8 @@ describe("what the service says about its checks", () => {
     const next = operator(root, OTHER, "profile.next");
     writeFileSync(s.checksFile, JSON.stringify([op.entry, next.entry]));
     expect((await config()).projects.map((p: any) => p.pilotProjectId)).toEqual([PROJECT, OTHER]);
-    const refused = { ...next.entry, imageRef: "check:latest" };
+    // A well formed file that the gate refuses: the image is not the one the check pins.
+    const refused = { ...next.entry, imageRef: `check@sha256:${"b".repeat(64)}` };
     writeFileSync(s.checksFile, JSON.stringify([refused]));
     const kept = await config();
     expect(kept.projects).toHaveLength(2);
