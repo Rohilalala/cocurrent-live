@@ -133,6 +133,10 @@ const refused = (answer: { status: number; error: Json }) => [
   answer.error?.["details"]?.[0] ?? answer.error?.["code"],
 ];
 
+const gone = () => {
+  throw new ChecksUnreachable();
+};
+
 describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pins", () => {
   let pool: Pool;
   let fx: M4Fixture;
@@ -823,9 +827,6 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     await approve();
     const room = (await openRoom({}, await serve(undefined))).data;
     let up = false;
-    const gone = () => {
-      throw new ChecksUnreachable();
-    };
     const silent = await serve({
       ...checks,
       reachable: () => up,
