@@ -27,6 +27,8 @@ after(() => rmSync(SCRATCH, { recursive: true, force: true }));
 let counter = 0;
 
 const BUILD = `import fs from 'node:fs';
+// Tools keep caches here; it has to be there and writable.
+fs.writeFileSync('node_modules/.cache', '');
 const { total } = await import('./src/cart.mjs');
 fs.mkdirSync('dist', { recursive: true });
 fs.copyFileSync('src/cart.mjs', 'dist/cart.mjs');

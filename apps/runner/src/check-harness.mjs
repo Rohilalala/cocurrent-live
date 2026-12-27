@@ -101,6 +101,9 @@ function restore() {
   mkdirSync('/tmp/home');
   mkdirSync('/tmp/tmp');
   dropModules(WORK);
+  // Empty, for the caches tools keep there (Vite writes its bundled configuration into one); modules
+  // are still found in the image's /node_modules.
+  mkdirSync(join(WORK, 'node_modules'));
   for (const path of check.protected ?? []) {
     let folder = WORK;
     for (const part of path.split('/').slice(0, -1)) {
