@@ -13,7 +13,9 @@
  *    is not semantic verification of anything.
  *
  * SYMBOLIC LINKS. Only one the starting commit already holds, relative and staying inside the tree,
- * is recreated, after every file is written. Nothing on the host reads or writes through it.
+ * is recreated, after every file is written. Nothing on the host reads or writes through it. A
+ * target is resolved by the tree's own names; the disk, which may take two spellings for one name,
+ * is then asked whether it finds a name there that the tree does not hold.
  *
  * IDENTITY. The caller supplies a full hex object id of a tree. Symbolic
  * resolution is deliberately refused: a branch, tag or `HEAD^{tree}` can move
@@ -130,9 +132,16 @@ type TreeEntry = {
   mode: string; type: string; oid: string; path: string | null; pathBytes: Buffer; pathValid: boolean;
 };
 
+interface Links {
+  /** Target by path. */
+  readonly targets: Map<string, string>;
+  /** Names a target goes through that the tree does not hold, each with the link that used it. */
+  readonly unheld: Map<string, string>;
+}
+
 function* planEntries(
   store: string, tree: string, limits: MaterializationLimits, baseline: string | undefined,
-): Generator<number, { planned: MaterializedFile[]; links: Map<string, string> }, undefined> {
+): Generator<number, { planned: MaterializedFile[]; links: Links }, undefined> {
   const entries = treeEntries(store, tree) as TreeEntry[];
 
   if (entries.length > limits.maxFiles) {
@@ -246,25 +255,18 @@ function* planEntries(
   return { planned, links: yield* planLinks(store, planned) };
 }
 
-/** A spelling of a path that a filesystem which folds case or accents would take for the same. */
-const folded = (path: string): string => path.normalize('NFC').toLowerCase();
-
 /**
  * The target of every link, each one checked to be relative and to stay inside this tree. A link to
  * something that is not there (renamed or removed since, say) is harmless: nothing is written after
- * the links are made, and the check's mount is read-only.
+ * the links are made, and the project's files are mounted read-only.
  */
 function* planLinks(
   store: string, planned: readonly MaterializedFile[],
-): Generator<number, Map<string, string>, undefined> {
+): Generator<number, Links, undefined> {
   const links = new Map<string, string>();
+  const unheld = new Map<string, string>();
   const linked = planned.filter((f) => f.mode === SYMLINK_MODE);
-  if (linked.length === 0) return links;
-  const refuse = (path: string, why: string): never => {
-    throw new MaterializationError('unsafe_symlink',
-      `${path} is a symbolic link that ${why}; whoever maintains the project needs to make it a relative link `
-      + 'to something inside the project, or remove it, and set the room to that starting commit');
-  };
+  if (linked.length === 0) return { targets: links, unheld };
   if (linked.length > MAX_LINKS) {
     throw new MaterializationError('too_many_links',
       `the project holds ${linked.length} symbolic links and at most ${MAX_LINKS} can be checked; `
@@ -282,7 +284,10 @@ function* planLinks(
     links.set(path, target);
   });
 
-  const spelled = new Map([...links.keys()].map((path) => [folded(path), path]));
+  const held = new Set<string>();
+  for (const file of planned) {
+    for (let at = file.path; at !== '.' && !held.has(at); at = dirname(at)) held.add(at);
+  }
   let steps = 0;
   // Resolved the way the kernel does it: `..` applies to where a link led, not to how it is spelled.
   // A part that is no link is taken as an ordinary folder, whether or not it exists.
@@ -310,14 +315,19 @@ function* planLinks(
         pending.push(...through.split('/').toReversed());
         continue;
       }
-      const alias = spelled.get(folded(next));
-      if (alias !== undefined) refuse(path, `spells the link ${alias} in another way`);
+      if (!held.has(next)) unheld.set(next, path);
       at.push(segment);
     }
     const end = at.join('/');
     if (end === '' || path.startsWith(`${end}/`)) refuse(path, 'points at a folder that contains it, which is a loop');
   }
-  return links;
+  return { targets: links, unheld };
+}
+
+function refuse(path: string, why: string): never {
+  throw new MaterializationError('unsafe_symlink',
+    `${path} is a symbolic link that ${why}; whoever maintains the project needs to make it a relative link `
+    + 'to something inside the project, or remove it, and set the room to that starting commit');
 }
 
 /**
@@ -371,7 +381,7 @@ function walkMaterialized(root: string, rel = '', found: string[] = []): string[
  * one directory.
  */
 function* verifyMaterialized(
-  destination: string, planned: readonly MaterializedFile[], links: ReadonlyMap<string, string>,
+  destination: string, planned: readonly MaterializedFile[], links: Links,
 ): Generator<number, void, undefined> {
   const onDisk = walkMaterialized(destination).toSorted();
   const expected = planned.map((f) => f.path).toSorted();
@@ -386,7 +396,7 @@ function* verifyMaterialized(
     const target = join(destination, file.path);
     const stat = lstatSync(target);
     if (file.mode === SYMLINK_MODE) {
-      if (!stat.isSymbolicLink() || readlinkSync(target) !== links.get(file.path)) {
+      if (!stat.isSymbolicLink() || readlinkSync(target) !== links.targets.get(file.path)) {
         throw new MaterializationError('inventory_mismatch', `${file.path} is not the planned link after writing`);
       }
       continue;
@@ -404,6 +414,15 @@ function* verifyMaterialized(
         `${file.path} has mode ${mode} on disk, plan declared ${file.mode}`);
     }
   }
+  let asked = 0;
+  for (const [name, link] of links.unheld) {
+    if ((asked += 1) % VERIFY_BATCH_SIZE === 0) yield asked;
+    let there = false;
+    try {
+      there = lstatSync(join(destination, name), { throwIfNoEntry: false }) !== undefined;
+    } catch { /* below a file, or too long to be a name */ }
+    if (there) refuse(link, `spells ${name} differently from the name the project holds`);
+  }
 }
 
 /**
@@ -418,7 +437,7 @@ function* writeMaterializedFiles(
   store: string,
   destination: string,
   planned: readonly MaterializedFile[],
-  links: ReadonlyMap<string, string>,
+  { targets: links }: Links,
   limits: MaterializationLimits,
   addBytes: (written: number) => void,
 ): Generator<number, void, undefined> {
@@ -598,8 +617,11 @@ function* materializeSteps(options: MaterializeOptions): Generator<number, Mater
     // An error code and not the error's words, which name paths on the server.
     const detail = error instanceof MaterializationError ? error.message
       : `${(error as NodeJS.ErrnoException).code ?? 'unknown error'}; the operator needs to look at the server`;
-    const failure = new MaterializationError('materialization_failed',
-      `the project's files could not be written on the server: ${detail}`, destination);
+    // A link the disk shows to be spelled otherwise is a refusal of the project, not of the server.
+    const failure = error instanceof MaterializationError && error.code === 'unsafe_symlink'
+      ? new MaterializationError(error.code, error.message, destination)
+      : new MaterializationError('materialization_failed',
+        `the project's files could not be written on the server: ${detail}`, destination);
     failure.cause = error;
     throw failure;
   }

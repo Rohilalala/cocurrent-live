@@ -4,8 +4,10 @@
  *
  * The operator writes the check profile and the approver approves it by digest. The gate below
  * (`checkProfileViolation`) accepts any profile of a shape that can be run safely: one trusted
- * harness file, a digest-pinned image, fixed isolation and bounded limits. The public profile
- * schema carries the same shape as its trusted-harness variant.
+ * harness file, a digest-pinned image, fixed isolation and bounded limits, and a `check.json` that
+ * can be run when the trusted folder has one. The public profile schema carries the same shape as
+ * its trusted-harness variant. With a `check.json` the project is laid out here (check-file.ts) and
+ * mounted read-only; without one the assembled tree is.
  *
  * What it returns are PROCESS FACTS from a trusted harness executed inside a
  * container. A candidate package script, a candidate-written result file or a
@@ -20,6 +22,7 @@ import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapsho
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
+import { LayoutError, layOut, makeFolders, readCheckFile, type CheckFile } from './check-file.ts';
 
 export type DemoStatus =
   | 'passed' | 'failed' | 'conflict' | 'setup_required' | 'incomplete' | 'cancelled';
@@ -236,16 +239,48 @@ const HARNESS = /^\/checks\/(?!.*\.\.)[A-Za-z0-9._/-]+\.mjs$/;
 const operator = (what: string): string => `the check ${what}; the operator needs to change the check file`
   + ' and the approver needs to approve it again';
 
+/** The trusted file that makes the runner lay the project out. */
+const CHECK_FILE = 'check.json';
+
+/** Where the protected files lie in the project, by their path in the trusted folder. */
+const guardedPaths = (inventory: readonly { path: string }[]): string[] =>
+  inventory.filter((file) => file.path.startsWith('protected/')).map((file) => file.path.slice('protected/'.length));
+
+/** The check.json of a trusted folder, or why it cannot be run; null when the folder has none. */
+function readTrustedCheck(
+  inventory: readonly { path: string; sha256: string }[], content: Buffer | string | undefined,
+): CheckFile | string | null {
+  const listed = inventory.find((file) => file.path === CHECK_FILE);
+  if (listed === undefined) return null;
+  if (content === undefined || sha256Hex(Buffer.from(content)) !== listed.sha256) {
+    return 'the check.json on the server is missing or is not the approved one; the operator needs to restore it';
+  }
+  const check = readCheckFile(String(content), guardedPaths(inventory));
+  return typeof check === 'string' ? operator(`cannot run its check.json: ${check}`) : check;
+}
+
 /**
  * Whether this runner can run a check safely. Exported so a server can refuse at startup what the
  * runner would refuse at the first run; it looks at nothing but its arguments, so it cannot see
- * the files on disk, the Docker daemon or the image.
+ * the files on disk, the Docker daemon or the image. `checkFile` is the content of the trusted
+ * folder's `check.json`, needed when the inventory lists one.
  *
  * This is a refusal gate, not an approval: the approver approves the profile's digest.
  *
  * @returns null, or what to change and who can.
  */
 export function checkProfileViolation(
+  profile: unknown, imageRef: string, inventory: readonly { path: string; sha256: string }[],
+  checkFile?: Buffer | string,
+): string | null {
+  const shape = shapeViolation(profile, imageRef, inventory);
+  if (shape !== null) return shape;
+  const check = readTrustedCheck(inventory, checkFile);
+  return typeof check === 'string' ? check : null;
+}
+
+/** Everything of the gate that needs no file's content. */
+function shapeViolation(
   profile: unknown, imageRef: string, inventory: readonly { path: string; sha256: string }[],
 ): string | null {
   const check = (profile ?? {}) as Record<string, unknown>;
@@ -258,6 +293,10 @@ export function checkProfileViolation(
       // Not the entry itself: a bad one can be a path of the server.
       return `the check's list of trusted files has a bad or repeated entry (number ${paths.size + 1}); `
         + 'the operator needs to rebuild the list';
+    }
+    // A disk that folds case would find these where the runner, which matches them exactly, does not.
+    if (/^(?!check\.json$)check\.json$|^(?!protected\/)protected\//i.test(file.path)) {
+      return 'the trusted files spell check.json or protected/ with other letters; the operator needs to rename them';
     }
     paths.add(file.path);
   }
@@ -384,7 +423,7 @@ async function loadBlobsInterruptible(
 
 function dockerCreateArgv(options: {
   imageRef: string; name: string; platform: string; candidateDir: string; trustedRoot: string;
-  profile: Record<string, unknown>;
+  profile: Record<string, unknown>; writable: readonly string[];
 }): string[] {
   const limits = options.profile.limits as Record<string, unknown>;
   const command = (options.profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
@@ -407,6 +446,9 @@ function dockerCreateArgv(options: {
     '--pids-limit', String(limits.pids ?? 64),
     '--tmpfs', `/tmp:rw,nosuid,nodev,noexec,size=${String(limits.tmpfsBytes)},mode=1777`,
     '--mount', `type=bind,src=${options.candidateDir},dst=/candidate,readonly`,
+    // On top of the read-only project: the only places in it a check can write.
+    ...options.writable.flatMap((folder) => ['--tmpfs', `/candidate/${folder}:rw,nosuid,nodev,noexec,`
+      + `size=${String(limits.tmpfsBytes)},uid=1000,gid=1000,mode=0755`]),
     '--mount', `type=bind,src=${options.trustedRoot},dst=/checks,readonly`,
     '--entrypoint', String(command.executable),
     options.imageRef,
@@ -695,7 +737,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     ?? (profile.trustedInventory as { path: string; sha256: string }[] | undefined)
     ?? []) as { path: string; sha256: string }[];
   // And it must still be a shape that can be run safely, however consistent the pair is.
-  const violation = checkProfileViolation(profile, imageRef, trustedFiles);
+  const violation = shapeViolation(profile, imageRef, trustedFiles);
   if (violation !== null) return refuse('setup_required', violation);
 
   const verification = await verifyTrustedInventoryInterruptible(trustedRoot, trustedFiles, { signal });
@@ -718,6 +760,10 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       + `${unlisted.join(', ')}; the operator needs to remove it, or add it to the list and have the check approved again`,
       `${trustedRoot}: ${unlisted.join(', ')}`);
   }
+  // Read only now: the files are known to be the listed ones, ordinary files all.
+  const check = readTrustedCheck(trustedFiles, trustedFiles.some((file) => file.path === CHECK_FILE)
+    ? readFileSync(join(trustedRoot, CHECK_FILE)) : undefined);
+  if (typeof check === 'string') return refuse('setup_required', check);
 
   // ---- private assembly, from the job's pinned baseline -----------------
   // Every stage boundary hands the event loop back, so a timer or an abort
@@ -827,12 +873,18 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
 
   let materialized;
   try {
+    // The project as the check sees it: with a check.json, laid out with the protected files.
+    const tree = check === null ? assembled.tree : await layOut({
+      store, tree: assembled.tree, check, indexFile: join(privateRoot, `layout-${attemptId}.index`), signal,
+      guarded: guardedPaths(trustedFiles).map((path) => ({ path, source: join(trustedRoot, 'protected', path) })),
+    });
     materialized = await materializeTreeInterruptible({
-      store, tree: assembled.tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
+      store, tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
       limits: TREE_LIMITS,
       baseline: job.baseCommit,
       signal,
     });
+    if (check !== null) await makeFolders(materialized.destination, materialized.files, check.folders, signal);
   } catch (error) {
     // Cancellation is NOT a materialization refusal and must never be reported
     // as a check outcome. It ends the attempt with no container created.
@@ -840,7 +892,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
     }
     const partial = error instanceof MaterializationError ? error.partialDirectory : null;
-    return refuse('setup_required', error instanceof MaterializationError ? error.message
+    return refuse('setup_required', error instanceof MaterializationError || error instanceof LayoutError ? error.message
       : "the project's files could not be read on the server; the operator needs to look at the server",
       `${partial ?? join(privateRoot, `candidate-${attemptId}`)}: ${ownWords((error as Error).cause ?? error)}`);
   }
@@ -857,7 +909,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     createArgv: dockerCreateArgv({
       imageRef, name: `cc-demo-${attemptId}-${Date.now().toString(36)}`,
       platform: String(limits.platform ?? 'linux/arm64'),
-      candidateDir: materialized.destination, trustedRoot, profile,
+      candidateDir: materialized.destination, trustedRoot, profile, writable: check?.folders ?? [],
     }),
     timeoutMs: Number(limits.timeoutMs ?? 10_000),
     maxOutputBytes: Number(limits.maxOutputBytes ?? 65_536),
