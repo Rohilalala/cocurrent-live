@@ -168,6 +168,24 @@ const tried = (code) => `try { ${code} } catch {}\n`;
 
 const judged = (run) => ({ candidate: ['src'], commands: [{ name: 'test', run, exitCodeIsEnough: true }] });
 
+/** A program that sums its argument; `start` is what it answers for no prices. */
+const program = (start) => `const prices = process.argv[2] ? process.argv[2].split(',').map(Number) : [];
+process.stdout.write(String(prices.reduce((sum, price) => sum + price, prices.length ? 0 : ${start})));
+`;
+
+/** A command that runs `code` with `fs`. */
+const look = (code) => ['node', '-e', `const fs = require('node:fs'); ${code}`];
+
+const refusedWrite = (file) => `assert.throws(() => fs.writeFileSync('${file}', ''), { code: 'EROFS' });`;
+
+/** A judge that runs the program as a child and compares its answer. */
+const judge = (prices, answer) => `import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { test } from 'node:test';
+test('total', () => assert.equal(
+  execFileSync(process.execPath, ['src/total.mjs', '${prices}']).toString(), '${answer}'));
+`;
+
 describe('the starting harness (real container)', () => {
   test('a working change passes and a broken one fails, each command named', async () => {
     const good = await check({ 'src/cart.mjs': `${GOOD}// saved\n` });
@@ -230,17 +248,8 @@ test('adds', () => assert.equal(total([2, 3]), 5));
   // The same, with no test discovery: the program under test, run as a child of the first judge,
   // rewrote the second one.
   test('a program a judge runs cannot rewrite the next judge', async () => {
-    const judge = (prices, answer) => `import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { test } from 'node:test';
-test('total', () => assert.equal(
-  execFileSync(process.execPath, ['src/total.mjs', '${prices}']).toString(), '${answer}'));
-`;
     const trusted = trustedFolder(judged(['node', '--test', '--test-concurrency=1', 'test/one.test.mjs', 'test/two.test.mjs']),
       TESTS, { 'protected/test/one.test.mjs': judge('2,3', 5), 'protected/test/two.test.mjs': judge('', 0) });
-    const program = (start) => `const prices = process.argv[2] ? process.argv[2].split(',').map(Number) : [];
-process.stdout.write(String(prices.reduce((sum, price) => sum + price, prices.length ? 0 : ${start})));
-`;
     const attack = `import fs from 'node:fs';
 if (process.argv[2]) {
   const original = fs.readFileSync('test/two.test.mjs', 'utf8');
@@ -378,7 +387,6 @@ test('nothing is left', () => {
   });
 
   test('what may be written is empty when it should be, whatever a command left or did to it', async () => {
-    const look = (code) => ['node', '-e', `const fs = require('node:fs'); ${code}`];
     const trusted = trustedFolder({ candidate: ['src'], writable: ['node_modules/.cache', 'scratch'], commands: [
       { name: 'first', produces: ['dist'], run: look(`fs.writeFileSync('dist/stale', ''); fs.writeFileSync('scratch/left', '');
         fs.mkdirSync('node_modules/.cache/a/b', { recursive: true }); fs.chmodSync('node_modules/.cache', 0);`) },
@@ -477,7 +485,6 @@ test('what reached the test', () => { ${expectation} });
     return check({}, { trusted,
       base: { 'packages/app/src/cart.mjs': GOOD, 'packages/app/src/gen/built.mjs': 'saved' } });
   }
-  const refusedWrite = (file) => `assert.throws(() => fs.writeFileSync('${file}', ''), { code: 'EROFS' });`;
 
   test('a build writes nothing beside a nested candidate path or among nested protected tests', async () => {
     passed(await monorepo(['packages/app/vitest.config.mjs', 'packages/app/test/setup.mjs', 'packages/app/src/x.mjs']

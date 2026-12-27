@@ -116,6 +116,9 @@ function* lineage(path: string): Generator<string, void, undefined> {
   for (let at = path; at !== '.'; at = posix.dirname(at)) yield at;
 }
 
+/** A path as its UTF-8 bytes, each kept as it is. */
+const bytes = (path: string): string => Buffer.from(path, 'utf8').toString('latin1');
+
 /** Files hashed by one call. */
 const HASH_BATCH = 256;
 
@@ -130,8 +133,7 @@ export async function layOut(
     guarded: readonly { path: string; source: string }[];
   },
 ): Promise<string> {
-  // Names are compared by their bytes (latin1 keeps each as it is), so none is renamed on the way.
-  const bytes = (path: string): string => Buffer.from(path, 'utf8').toString('latin1');
+  // Names are compared by their bytes, so none is renamed on the way.
   const candidate = new Set(check.candidate.map(bytes));
   const taken = new Set([...check.folders, ...guarded.map((file) => file.path)].map(bytes));
   const above = new Set([...taken].flatMap((path) => [...lineage(path)].slice(1)));
@@ -181,7 +183,7 @@ const LOOK_BATCH = 512;
  * package.json or node_modules that the project does not hold by exactly that name.
  */
 export async function makeFolders(
-  destination: string, files: readonly { path: string }[], folders: readonly string[], signal?: AbortSignal,
+  destination: string, files: readonly { path: string }[], written: readonly string[], signal?: AbortSignal,
 ): Promise<void> {
   const held = new Set(files.flatMap((file) => [...lineage(file.path)]));
   const exists = (path: string): boolean => {
@@ -195,7 +197,7 @@ export async function makeFolders(
     throw new LayoutError(`${path} is the same name on this server's disk as another one in the project, `
       + 'spelled differently; whoever added it needs to rename it');
   };
-  for (const folder of folders) {
+  for (const folder of written) {
     for (const path of [...lineage(folder)].toReversed()) {
       if (held.has(path)) continue;
       if (exists(path)) refuse(path);

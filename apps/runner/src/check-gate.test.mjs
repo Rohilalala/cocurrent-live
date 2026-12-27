@@ -343,6 +343,9 @@ function verdict(config, more = GUARDED) {
   return checkProfileViolation({ ...PROFILE, fixtureDigest: demoFixtureDigest(inventory) }, REF, inventory, content);
 }
 
+const single = (command) => ({ candidate: ['src'], commands: [command] });
+const writing = (...writable) => ({ candidate: ['src'], writable, commands: [ok] });
+
 describe('the gate: a check.json that can be run', () => {
   test('one with everything is accepted', () => {
     assert.equal(verdict({ candidate: ['src', 'packages/app/src'],
@@ -351,8 +354,6 @@ describe('the gate: a check.json that can be run', () => {
     assert.equal(verdict({ candidate: ['src'], writable: Array.from({ length: 32 }, (_, i) => `w${i}`), commands: [ok] }), null);
   });
 
-  const one = (command) => ({ candidate: ['src'], commands: [command] });
-  const writing = (...writable) => ({ candidate: ['src'], writable, commands: [ok] });
   for (const [config, words] of [
     ['{', /it is not JSON/],
     [[], /nothing else/],
@@ -363,31 +364,31 @@ describe('the gate: a check.json that can be run', () => {
     [{ candidate: 'src', commands: [ok] }, /`candidate` is a list/],
     [{ candidate: ['src'], commands: [] }, /at least one command/],
     [{ candidate: ['src'], commands: [ok], protected: ['test'] }, /nothing else/],
-    [one({ ...ok, cwd: 'x' }), /command 1 holds only/],
-    [one({ ...ok, name: undefined }), /needs a name/],
-    [one({ ...ok, run: 'node' }), /`run` is a list/],
-    [one({ ...ok, run: [] }), /`run` is a list/],
-    [one(run), /exactly one of/],
+    [single({ ...ok, cwd: 'x' }), /command 1 holds only/],
+    [single({ ...ok, name: undefined }), /needs a name/],
+    [single({ ...ok, run: 'node' }), /`run` is a list/],
+    [single({ ...ok, run: [] }), /`run` is a list/],
+    [single(run), /exactly one of/],
     // A second proof key, whatever its value: the empty one proved nothing.
-    [one({ ...run, minPassed: 12, produces: [] }), /exactly one of/],
-    [one({ ...run, produces: [] }), /`produces` is a list of folders/],
-    [one({ ...run, produces: 'dist' }), /`produces` is a list of folders/],
-    [one(making('../x')), /`produces` is a list of folders/],
-    [one(making('a:b')), /`produces` is a list of folders/],
-    [one(making('a\nb')), /`produces` is a list of folders/],
-    [one({ ...run, minPassed: 0 }), /whole number/],
-    [one({ ...run, minPassed: 1.5 }), /whole number/],
-    [one({ ...run, minPassed: '1' }), /whole number/],
-    [one({ ...run, exitCodeIsEnough: false }), /true or left out/],
+    [single({ ...run, minPassed: 12, produces: [] }), /exactly one of/],
+    [single({ ...run, produces: [] }), /`produces` is a list of folders/],
+    [single({ ...run, produces: 'dist' }), /`produces` is a list of folders/],
+    [single(making('../x')), /`produces` is a list of folders/],
+    [single(making('a:b')), /`produces` is a list of folders/],
+    [single(making('a\nb')), /`produces` is a list of folders/],
+    [single({ ...run, minPassed: 0 }), /whole number/],
+    [single({ ...run, minPassed: 1.5 }), /whole number/],
+    [single({ ...run, minPassed: '1' }), /whole number/],
+    [single({ ...run, exitCodeIsEnough: false }), /true or left out/],
     [writing('/tmp'), /`writable` is a list of folders/],
     [writing('.git'), /`writable` is a list of folders/],
     // In, around or at a protected file.
-    [one(making('test/cart.test.mjs')), /protected test\/cart\.test\.mjs/],
-    [one(making('test')), /protected test\/cart\.test\.mjs/],
-    [one(making('package.json/x')), /protected package\.json/],
+    [single(making('test/cart.test.mjs')), /protected test\/cart\.test\.mjs/],
+    [single(making('test')), /protected test\/cart\.test\.mjs/],
+    [single(making('package.json/x')), /protected package\.json/],
     [writing('packages'), /protected packages/],
     // At or around a candidate path; scratch not inside one either.
-    [one(making('src')), /may not be or hold the candidate path src/],
+    [single(making('src')), /may not be or hold the candidate path src/],
     [{ candidate: ['packages/app/src'], commands: [making('packages/app')] }, /protected|candidate path/],
     [{ candidate: ['a/src'], commands: [making('a')] }, /may not be or hold the candidate path a\/src/],
     [writing('src'), /outside the candidate path src/],
@@ -396,8 +397,8 @@ describe('the gate: a check.json that can be run', () => {
     [writing('node_modules'), /would let a package be planted/],
     [writing('node_modules/planted'), /would let a package be planted/],
     [writing('Node_Modules'), /would let a package be planted/],
-    [one(making('src/node_modules')), /would let a package be planted/],
-    [one(making('out/node_modules/x')), /would let a package be planted/],
+    [single(making('src/node_modules')), /would let a package be planted/],
+    [single(making('out/node_modules/x')), /would let a package be planted/],
     [writing('a', 'a/b'), /a\/b lies inside a/],
     [{ candidate: ['src'], writable: ['out/cache'], commands: [making('out')] }, /out\/cache lies inside out/],
     [{ candidate: ['src'], writable: ['out'], commands: [making('out')] }, /only one of them/],
@@ -499,11 +500,11 @@ describe('the project as a check with a check.json sees it', () => {
   });
 
   test('links of the starting commit stay, under the same rules', async () => {
-    const config_ = { candidate: ['src'], commands: [ok] };
-    const good = await laid(config_, { links: { 'src/link.ts': 'a.ts', 'other/link': '../src' } });
+    const source = { candidate: ['src'], commands: [ok] };
+    const good = await laid(source, { links: { 'src/link.ts': 'a.ts', 'other/link': '../src' } });
     assert.equal(good.result.status, 'passed', good.result.setupReason);
     assert.deepEqual(listed(good.candidate), ['src/a.ts', 'src/link.ts -> a.ts']);
-    const out = await laid(config_, { links: { 'src/link.ts': '../../x' } });
+    const out = await laid(source, { links: { 'src/link.ts': '../../x' } });
     assert.match(out.result.setupReason, /leaves the project/);
   });
 
