@@ -767,10 +767,10 @@ function clashesOf(conflicts: readonly string[], snapshots: readonly DemoSnapsho
 /** Why a check that ran did not pass, in words. */
 function whyNotPassed(outcome: ContainerOutcome, limits: Record<string, unknown>): string {
   if (outcome.termination === 'timeout') {
-    return `it ran out of time: the check may take ${Number(limits.timeoutMs) / 1000} s`;
+    return `it ran out of time (the check may take ${Number(limits.timeoutMs) / 1000} s)`;
   }
   if (outcome.outOfMemory === true) {
-    return `it ran out of memory: the check may use ${Math.round(Number(limits.memoryBytes) / 2 ** 20)} MiB`;
+    return `it ran out of memory (the check may use ${Math.round(Number(limits.memoryBytes) / 2 ** 20)} MiB)`;
   }
   return outcome.termination === null && outcome.exitCode !== null
     ? `the check ended with exit code ${outcome.exitCode}`
@@ -993,7 +993,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     // A conflict has NO runnable tree, so nothing is materialized or executed.
     return {
       candidateDigest, attemptId, status: 'conflict', checks: [],
-      reason: 'the saved work cannot be combined: it clashes',
+      reason: 'the saved work clashes, so it cannot be combined',
       ...clashesOf(assembled.conflicts as string[], snapshots),
       logs: publicLogs(visible(assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n')),
         '', Number((profile.limits as Record<string, unknown>).maxOutputBytes)),

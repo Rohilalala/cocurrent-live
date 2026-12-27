@@ -447,7 +447,7 @@ process.stdout.write('FIRST\\n' + 'x'.repeat(2 ** 20) + '\\nLAST\\n');
       'const held = []; for (;;) held.push(Buffer.alloc(1 << 24, 1));']));
     const result = await check({}, { trusted, keepPrinted: true, limits: { memoryBytes: 134_217_728 } });
     failed(result);
-    assert.equal(result.reason, 'it ran out of memory: the check may use 128 MiB');
+    assert.equal(result.reason, 'it ran out of memory (the check may use 128 MiB)');
   });
 
   test("a command cannot end the harness or open its inspector or the test runner's", async () => {
@@ -483,7 +483,7 @@ test('the link stays relative', () => assert.equal(fs.readlinkSync('src/alias.mj
     const late = await check({}, { trusted: slow, limits: { timeoutMs: 8000 } });
     assert.equal(late.status, 'incomplete', late.logs);
     assert.equal(late.checks[0].termination, 'timeout');
-    assert.equal(late.reason, 'it ran out of time: the check may take 8 s');
+    assert.equal(late.reason, 'it ran out of time (the check may take 8 s)');
   });
 
   /** A monorepo package: its source is the candidate's, its tests are the operator's, beside it. */

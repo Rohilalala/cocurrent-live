@@ -564,7 +564,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     );
     await until("timed out", (v) => v.candidate?.status === "incomplete");
     const late = (await agent()).verification.lastCompleted.report;
-    expect(late.reason).toBe("it ran out of time: the check may take 10 s");
+    expect(late.reason).toBe("it ran out of time (the check may take 10 s)");
     expect(late.output).toBe("MARK-before-hanging\n");
     expect((await onPage()).report).toMatchObject({ reason: late.reason, output: late.output });
 

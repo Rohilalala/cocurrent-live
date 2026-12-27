@@ -627,8 +627,8 @@ describe('what a check that did not pass leaves behind', () => {
   test('why, in words, with the limit where there is one; and what it printed', async () => {
     for (const [over, status, reason] of [
       [{}, 'failed', 'the check ended with exit code 1'],
-      [{ exitCode: null, termination: 'timeout' }, 'incomplete', 'it ran out of time: the check may take 600 s'],
-      [{ outOfMemory: true }, 'failed', 'it ran out of memory: the check may use 4096 MiB'],
+      [{ exitCode: null, termination: 'timeout' }, 'incomplete', 'it ran out of time (the check may take 600 s)'],
+      [{ outOfMemory: true }, 'failed', 'it ran out of memory (the check may use 4096 MiB)'],
       [{ exitCode: null, termination: 'did_not_finish' }, 'incomplete', 'it was stopped before it finished'],
       [{ exitCode: null, termination: 'cancelled' }, 'cancelled', 'it was stopped before it finished'],
     ]) {
@@ -714,7 +714,7 @@ describe('what a check that did not pass leaves behind', () => {
       'session.a': { ...all('a\n'), 'src/only-a.ts': 'x\n' }, 'session.b': all('b\n'), 'session.c': { 'src/c.ts': 'c\n' },
     });
     assert.equal(result.status, 'conflict');
-    assert.equal(result.reason, 'the saved work cannot be combined: it clashes');
+    assert.equal(result.reason, 'the saved work clashes, so it cannot be combined');
     assert.deepEqual(result.clashes, names.slice(0, 20)
       .map((name) => ({ path: name, sessions: ['session.a', 'session.b'] })));
     assert.equal(result.moreClashes, 3);

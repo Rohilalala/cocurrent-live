@@ -297,13 +297,13 @@ describe.skipIf(DATABASE_URL === "")("why the last finished check did not pass",
   test("a conflict names each file and whose saved work touches it", async () => {
     await checked({
       status: "conflict",
-      reason: "the saved work cannot be combined: it clashes",
+      reason: "the saved work clashes, so it cannot be combined",
       clashes: [{ path: "src/producer.ts", sessions: [p1.pt, p2.pt] }],
       moreClashes: 2,
     });
     const data = await status(p1.device, NEW);
     expect(data.verification.lastCompleted.report).toEqual({
-      reason: "the saved work cannot be combined: it clashes",
+      reason: "the saved work clashes, so it cannot be combined",
       files: [{ path: "src/producer.ts", sessionIds: [p1.pt, p2.pt] }],
       moreFiles: 2,
     });
