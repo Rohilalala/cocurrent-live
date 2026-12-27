@@ -186,19 +186,32 @@ ${BROKEN}` });
     assert.match(result.logs, /SIGKILL DONE/);
   });
 
-  test('the trusted files, the candidate tree and the image are read-only; only /tmp can be written', async () => {
+  // Docker also gives every container /dev/shm and /dev/mqueue. Both are held in memory, and what is
+  // written there is charged to the container's memory limit.
+  test('the trusted files, the candidate tree and the image are read-only; /tmp, /dev/shm and /dev/mqueue take files', async () => {
     const result = await attack(`for (const [name, file] of [['TRUSTED', '/checks/account/scenario.ts'],
-    ['CANDIDATE', '/candidate/src/consumer.ts'], ['IMAGE', '/planted'], ['TMP', '/tmp/planted']]) {
-  attempt(name, () => fs.writeFileSync(file, 'x'));
-}`);
+    ['CANDIDATE', '/candidate/src/consumer.ts'], ['IMAGE', '/planted'], ['TMP', '/tmp/planted'],
+    ['SHM', '/dev/shm/planted'], ['MQUEUE', '/dev/mqueue/planted']]) {
+  attempt(name, () => fs.writeFileSync(file, name === 'MQUEUE' ? '' : 'x'));
+}
+const used = () => Number(fs.readFileSync('/sys/fs/cgroup/memory.stat', 'utf8').match(/^shmem (\\d+)/m)[1]);
+const before = used();
+fs.writeFileSync('/dev/shm/big', Buffer.alloc(16 << 20, 1));
+say('SHM_CHARGED_MIB ' + Math.round((used() - before) / (1 << 20)));`);
     notPassed(result);
     for (const name of ['TRUSTED', 'CANDIDATE', 'IMAGE']) assert.match(result.logs, new RegExp(`${name} EROFS`));
-    assert.match(result.logs, /TMP DONE/); // positive control: the attempt itself works
+    for (const name of ['TMP', 'SHM', 'MQUEUE']) assert.match(result.logs, new RegExp(`${name} DONE`));
+    assert.match(result.logs, /SHM_CHARGED_MIB 16\b/);
   });
 
   // Same user, so file permissions do not stop this: it rests on the host kernel refusing a child
-  // the memory of its parent (Yama ptrace_scope). A host that allows it fails here.
-  test("the harness's memory cannot be opened by a candidate", async () => {
+  // the memory of its parent (Yama ptrace_scope 1 or higher). Docker Desktop's kernel has no Yama,
+  // so a developer's Mac skips this; CI never does.
+  const scope = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', 'none', IMAGE,
+    'cat', '/proc/sys/kernel/yama/ptrace_scope'], { encoding: 'utf8' });
+  const skip = Number(scope.stdout) >= 1 || process.env.CI ? false
+    : 'this kernel lets a process open its parent\'s memory: no Yama, or kernel.yama.ptrace_scope is 0';
+  test("the harness's memory cannot be opened by a candidate", { skip }, async () => {
     const result = await attack(`attempt('OWN_MEMORY', () => fs.closeSync(fs.openSync('/proc/self/mem', 'r+')));
 attempt('HARNESS_MEMORY', () => fs.closeSync(fs.openSync('/proc/' + process.ppid + '/mem', 'r+')));`);
     notPassed(result);

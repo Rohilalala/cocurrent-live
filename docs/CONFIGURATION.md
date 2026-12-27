@@ -76,7 +76,7 @@ restart.
 | `baselineRef` | the branch rooms may start from, as a full name: `refs/heads/main`. |
 | `baselineRepository` | absolute path to a Git repository holding that branch and every room's starting commit. Must exist at startup. The server only reads it; keeping it up to date (fetching) is the operator's job. |
 | `trustedRoot` | absolute path to the operator's trusted harness directory. Must exist at startup. |
-| `trustedInventory` | non-empty list of `{ path, sha256 }` for the trusted files; re-verified on every run and whenever the Checks page shows them. |
+| `trustedInventory` | non-empty list of `{ path, sha256 }` for every file in `trustedRoot`; re-verified on every run and whenever the Checks page shows them, and anything unlisted there refuses the run. |
 | `privateRoot` | absolute path to the runner's private work area (one subdirectory per attempt). |
 | `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
 | `profile` | the check profile this operator is prepared to run. No two entries may hash to one digest (give each its own `profileId`). |
@@ -95,7 +95,33 @@ project's own entry, and only while it hashes to the digest the room was set up 
 entry and rooms already set up report `setup_required` (open new ones after approving).
 
 The host needs a Docker daemon the server's user can reach, and the image
-present locally (`--pull never`). Joins always follow the project's room
+present locally (`--pull never`).
+
+**On the host that runs checks set `kernel.yama.ptrace_scope` to 1** (Ubuntu's
+default; some distributions ship 0 or no Yama). Without it a check that judges
+from outside can still be tampered with by the code it checks
+([SECURITY.md](SECURITY.md#abuse-matrix-cc-024)).
+
+The runner runs a check only in the shape and within the ceilings given in
+[VERIFICATION.md](VERIFICATION.md#check-profile); the project may hold 50,000
+files, 25 MiB each, 1 GiB together. Size `memoryBytes` to include the scratch
+the check really uses (`tmpfsBytes` is memory), and the Docker host to include
+`memoryBytes`. `privateRoot` needs room for two copies of the project per run.
+The starting harness copies the `candidate` paths into scratch once per command.
+
+A check for a customer's project:
+
+1. An image from a digest-pinned Node 24 image with the dependencies installed
+   at `/node_modules`, built where the network is, with no `VOLUME`. Its digest
+   (`docker image inspect --format '{{.ID}}'` on a containerd image store; a
+   registry digest otherwise) is `runnerImageDigest` and the end of `imageRef`.
+2. A trusted folder: `apps/runner/src/check-harness.mjs` copied as
+   `run-check.mjs`, a `check.json` naming the participants' paths and the
+   commands, and under `protected/` the tests, their configuration and
+   `package.json`.
+3. `trustedInventory` lists every file of that folder. Before each run the
+   runner refuses the check if the folder holds anything else but folders (a
+   `.DS_Store` counts), because the approver approves only the listed files. Joins always follow the project's room
 settings (`settingsJoinPolicy`, company dashboard D9): project members whose
 role is in `rooms.join` (PM and engineer by default; viewers never). There is
 no variable that changes who may join.

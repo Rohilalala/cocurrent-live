@@ -41,6 +41,29 @@ describe("validateCheckProfile: the closed trusted-harness container variant (M4
     );
   });
 
+  it("accepts a customer's own check at every ceiling and none above it", () => {
+    const ceilings = {
+      timeoutMs: 600_000,
+      maxOutputBytes: 1_048_576,
+      memoryBytes: 4_294_967_296,
+      cpus: 4,
+      pids: 1024,
+      tmpfsBytes: 2_147_483_648,
+    };
+    const customer = harnessWith((p) => {
+      p.commands[0].checkId = "check.shop";
+      p.commands[0].argv[0] = "/checks/run-check.mjs";
+      p.commands[0].acceptanceIds = ["ac.cart", "ac.total"];
+      Object.assign(p.limits, ceilings);
+    });
+    expect(validateCheckProfile(customer)).toEqual({ ok: true });
+    for (const [key, max] of Object.entries(ceilings)) {
+      const over = structuredClone(customer);
+      over["limits"][key] = max + 1;
+      expect(validateCheckProfile(over).ok, key).toBe(false);
+    }
+  });
+
   it("refuses a participant-selected command, image, weaker isolation or mixed variants", () => {
     const refused = [
       harnessWith((p) => (p.commands[0].executable = "/bin/sh")),
@@ -53,9 +76,11 @@ describe("validateCheckProfile: the closed trusted-harness container variant (M4
       harnessWith((p) => (p.limits.user = "0:0")),
       harnessWith((p) => (p.limits.readOnlyRootfs = "false")),
       harnessWith((p) => (p.limits.capDrop = "NONE")),
-      harnessWith((p) => (p.limits.memoryBytes = 4 * 1024 * 1024 * 1024)),
+      harnessWith((p) => (p.limits.memoryBytes = 4 * 1024 * 1024 * 1024 + 1)),
       harnessWith((p) => (p.limits.privileged = "true")),
       harnessWith((p) => delete p.limits.noNewPrivileges),
+      harnessWith((p) => (p.commands[0].acceptanceIds = [])),
+      harnessWith((p) => (p.commands[0].acceptanceIds = ["ac.email", "ac.email"])),
       // A pnpm command with container limits, and a harness command with pnpm limits.
       harnessWith((p) => (p.commands = structuredClone(EXAMPLE.commands))),
       harnessWith((p) => (p.limits = structuredClone(EXAMPLE.limits))),
