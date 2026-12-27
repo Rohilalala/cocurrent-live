@@ -1,21 +1,23 @@
 // The trusted check an operator can start from. Copy this file into the trusted folder with a
-// `check.json` beside it and, under `protected/`, the operator's own copy of every file the check
-// depends on (tests, their configuration, package.json). List all of them in the trusted inventory:
-// the approver approves those bytes.
+// `check.json` beside it and, under `protected/`, everything the check needs that is NOT the
+// participants' to change: tests, their configuration, package.json. List every one of these files
+// in the trusted inventory: the approver approves those bytes.
 //
 // check.json:
-//   { "protected": ["package.json", "test"],
+//   { "candidate": ["src"],
 //     "commands": [ { "name": "test", "run": ["node", "..."], PROOF } ] }
+// `candidate` names the only paths taken from the saved work. Nothing else the candidate holds is
+// ever seen, so it cannot add a configuration file that a tool picks up by itself.
 // PROOF is what shows the command really ran, exactly one of:
 //   "minPassed": 12            it writes a Jest or Vitest JSON report to the path given as {report}
 //   "produces": ["dist/x.js"]  it writes these files, which are deleted before it runs
 //   "exitCodeIsEnough": true   nothing but its exit code (a type check, a linter)
 //
-// The candidate is copied to /tmp/work and the commands run there, in order. Exit 0 only if every
-// one ends with 0 and shows its proof. Before each, /tmp/work must still be a folder, everything
-// else a command can leave behind is emptied, and `protected` paths are put back from the trusted
-// copies (a path with no copy is removed); after each, every process it left is killed and the
-// protected files must be unchanged.
+// The commands run in /tmp/work, in order. Exit 0 only if every one ends with 0 and shows its proof.
+// Before each, /tmp/work must still be a folder, everything else a command can leave behind is
+// emptied, anything at its top that is not from `candidate`, `protected/` or an earlier `produces`
+// is removed, and the protected files are put back. After each, every process it left is killed
+// and the protected files must be unchanged.
 //
 // What this does NOT stop: the candidate runs as this user, and code that a command loads into the
 // process that judges it (a source file imported by a test) can change that verdict: replace the
@@ -24,7 +26,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const TRUSTED = join(import.meta.dirname, 'protected');
 const WORK = '/tmp/work';
@@ -40,6 +42,10 @@ if (process.pid !== 1) throw new Error('the check harness must be the first proc
 process.on('SIGUSR1', () => {});
 
 const check = JSON.parse(readFileSync(join(import.meta.dirname, 'check.json'), 'utf8'));
+const inside = (path) => typeof path === 'string' && !path.split('/').some((part) => ['', '.', '..'].includes(part));
+if (!(check.candidate?.length >= 1) || !check.candidate.every(inside)) {
+  throw new Error('check.json needs `candidate`: the paths to take from the saved work, such as ["src"]');
+}
 const proofs = (c) => [c.minPassed >= 1, c.produces?.length >= 1, c.exitCodeIsEnough === true].filter(Boolean);
 if (!(check.commands?.length >= 1) || check.commands.some((c) => proofs(c).length !== 1)) {
   throw new Error('check.json needs commands, each with exactly one of minPassed, produces or exitCodeIsEnough');
@@ -95,38 +101,45 @@ function emptyScratch() {
   }
 }
 
-/** Undo what an earlier command, or the candidate, may have put in the way. */
-function restore() {
+/** Write the trusted `from` over `to`, through real folders only: never through a link. */
+function putBack(from, to) {
+  if (!entry(from).isDirectory()) {
+    rmSync(to, { recursive: true, force: true });
+    cpSync(from, to);
+    return;
+  }
+  if (!entry(to)?.isDirectory()) {
+    rmSync(to, { force: true });
+    mkdirSync(to);
+  }
+  for (const name of readdirSync(from)) putBack(join(from, name), join(to, name));
+}
+
+/** Clear what an earlier command may have put in the way; `keep` names the top entries to leave. */
+function restore(keep) {
   emptyScratch();
   mkdirSync('/tmp/home');
   mkdirSync('/tmp/tmp');
+  for (const name of readdirSync(WORK)) {
+    if (!keep.has(name)) rmSync(join(WORK, name), { recursive: true, force: true });
+  }
   dropModules(WORK);
   // Empty, for the caches tools keep there (Vite writes its bundled configuration into one); modules
   // are still found in the image's /node_modules.
   mkdirSync(join(WORK, 'node_modules'));
-  for (const path of check.protected ?? []) {
-    let folder = WORK;
-    for (const part of path.split('/').slice(0, -1)) {
-      folder = join(folder, part);
-      if (entry(folder)?.isDirectory()) continue;
-      rmSync(folder, { force: true }); // a link or a file where a folder belongs
-      mkdirSync(folder);
-    }
-    rmSync(join(WORK, path), { recursive: true, force: true });
-    if (entry(join(TRUSTED, path))) cpSync(join(TRUSTED, path), join(WORK, path), { recursive: true });
-  }
+  for (const name of readdirSync(TRUSTED)) putBack(join(TRUSTED, name), join(WORK, name));
 }
 
-/** Whether `copy` still holds exactly what `trusted` holds. */
-function same(trusted, copy) {
+/** Whether `copy` still holds what `trusted` holds; `exact` also refuses anything added beside it. */
+function same(trusted, copy, exact) {
   const a = entry(trusted);
   const b = entry(copy);
-  if (!a || !b) return !a && !b;
+  if (!b) return false;
   if (!a.isDirectory()) return b.isFile() && readFileSync(trusted).equals(readFileSync(copy));
   if (!b.isDirectory()) return false;
-  const names = readdirSync(trusted).toSorted();
-  return String(names) === String(readdirSync(copy).toSorted())
-    && names.every((name) => same(join(trusted, name), join(copy, name)));
+  const names = readdirSync(trusted);
+  return (!exact || String(names.toSorted()) === String(readdirSync(copy).toSorted()))
+    && names.every((name) => same(join(trusted, name), join(copy, name), exact));
 }
 
 function run([program, ...args]) {
@@ -160,19 +173,31 @@ function unproven(command, report) {
   }
 }
 
+/** The entry at the top of the work folder that holds `path`. */
+const top = (path) => path.split('/')[0];
+
 async function main() {
-  cpSync(process.argv[process.argv.indexOf('--candidate') + 1], WORK, { recursive: true, verbatimSymlinks: true });
+  const saved = process.argv[process.argv.indexOf('--candidate') + 1];
+  mkdirSync(WORK);
+  for (const path of check.candidate) {
+    const from = join(saved, path);
+    if (!entry(from)) continue; // the commands will say what is missing
+    mkdirSync(dirname(join(WORK, path)), { recursive: true });
+    cpSync(from, join(WORK, path), { recursive: true, verbatimSymlinks: true });
+  }
+  const keep = new Set(check.candidate.map(top));
   for (const command of check.commands) {
     // A link here would run the next command, and find its modules, wherever it leads.
     if (!entry(WORK)?.isDirectory()) {
       process.stdout.write(`== check failed: before ${command.name}, ${WORK} was no longer a folder\n`);
       return 1;
     }
-    restore();
+    restore(keep);
     for (const path of command.produces ?? []) rmSync(join(WORK, path), { recursive: true, force: true });
     const report = `/tmp/report-${randomUUID()}.json`;
     const { ended, tail } = await run(command.run.map((arg) => arg.replace('{report}', report)));
-    const changed = (check.protected ?? []).find((path) => !same(join(TRUSTED, path), join(WORK, path)));
+    const changed = readdirSync(TRUSTED)
+      .find((name) => !same(join(TRUSTED, name), join(WORK, name), !keep.has(name)));
     const why = ended !== 0 ? `ended with ${ended}`
       : changed !== undefined ? `changed the protected ${changed} while it ran`
         : unproven(command, report);
@@ -181,6 +206,7 @@ async function main() {
       return 1;
     }
     process.stdout.write(`== ${command.name} passed\n`);
+    for (const path of command.produces ?? []) keep.add(top(path));
   }
   return 0;
 }

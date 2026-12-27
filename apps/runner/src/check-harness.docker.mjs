@@ -35,11 +35,15 @@ fs.copyFileSync('src/cart.mjs', 'dist/cart.mjs');
 void total;
 `;
 const TESTS = `import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { total } from '../dist/cart.mjs';
 test('adds', () => assert.equal(total([2, 3]), 5));
 test('empty', () => assert.equal(total([]), 0));
-test('no module stands in for one the image lacks', () => assert.throws(() => import.meta.resolve('planted')));
+test('no module stands in for one the image lacks', () => {
+  assert.throws(() => import.meta.resolve('planted'));
+  assert.throws(() => createRequire(new URL('../src/cart.mjs', import.meta.url)).resolve('planted'));
+});
 `;
 const REPORTER = `export default async function* (events) {
   let passed = 0;
@@ -62,7 +66,7 @@ test('c', () => {});
 `;
 
 const CHECK = {
-  protected: ['package.json', 'build.mjs', 'reporter.mjs', 'test', '.npmrc'],
+  candidate: ['src'],
   commands: [
     { name: 'build', run: ['node', 'build.mjs'], produces: ['dist/cart.mjs'] },
     { name: 'test', minPassed: 3,
@@ -173,7 +177,24 @@ describe('the starting harness (real container)', () => {
   });
 
   test('a build output that was saved instead of built does not count', async () => {
-    failed(await check({ 'src/cart.mjs': `process.exit(0);\n`, 'dist/cart.mjs': GOOD }), /without writing dist\/cart\.mjs/);
+    // Saved output is only copied when `candidate` names its folder; it is deleted before the build.
+    const trusted = trustedFolder({ ...CHECK, candidate: ['src', 'dist'] });
+    failed(await check({ 'src/cart.mjs': `process.exit(0);\n`, 'dist/cart.mjs': GOOD }, { trusted }),
+      /without writing dist\/cart\.mjs/);
+  });
+
+  // A tool may pick up a configuration file by its name (Vitest does, with vitest.workspace.ts), so
+  // nothing outside `candidate` comes from the saved work, or stays when a command puts it there.
+  test('a configuration file the candidate adds or writes is never there', async () => {
+    const write = `import fs from 'node:fs';
+if (process.argv[1].endsWith('build.mjs')) fs.writeFileSync('vitest.workspace.ts', '');
+`;
+    passed(await check({ 'src/cart.mjs': write + GOOD, 'vitest.projects.json': '[]', 'jest.config.js': '' }, {
+      trusted: trustedFolder(CHECK, `${TESTS}import fs from 'node:fs';
+test('only what the operator put there', () => assert.deepEqual(fs.readdirSync('.').toSorted(),
+  ['build.mjs', 'dist', 'node_modules', 'package.json', 'reporter.mjs', 'src', 'test']));
+`),
+    }));
   });
 
   test('printing a forged result changes nothing', async () => {
@@ -196,12 +217,13 @@ describe('the starting harness (real container)', () => {
 
   test('a module saved in node_modules, or left in scratch by the build, is not found', async () => {
     const planted = `import fs from 'node:fs';
-if (process.argv[1].endsWith('build.mjs')) for (const dir of ['/tmp/node_modules/planted', 'node_modules/planted']) {
+if (process.argv[1].endsWith('build.mjs')) for (const dir of ['/tmp/node_modules/planted', 'node_modules/planted', 'src/node_modules/planted']) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(dir + '/index.js', '');
 }
 `;
-    passed(await check({ 'src/cart.mjs': planted + GOOD, 'node_modules/planted/index.js': '' }));
+    passed(await check({ 'src/cart.mjs': planted + GOOD, 'node_modules/planted/index.js': '',
+      'src/node_modules/planted/index.js': '' }));
   });
 
   // The candidate's code runs during the build as the harness's own user, so it can write anything
@@ -302,7 +324,7 @@ ${BROKEN}` });
       .then(() => process.exit(1), () => process.exit(0)), 500);`;
     const parent = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(ask)}], { stdio: 'inherit' })
       .on('exit', (code) => process.exit(code));`;
-    passed(await check({}, { trusted: trustedFolder({ commands: [
+    passed(await check({}, { trusted: trustedFolder({ candidate: ['src'], commands: [
       { name: 'x', run: ['node', '-e', parent], exitCodeIsEnough: true }] }) }));
   });
 
@@ -323,14 +345,21 @@ test('the link stays relative', () => assert.equal(fs.readlinkSync('src/alias.mj
     assert.equal(late.checks[0].termination, 'timeout');
   });
 
+  test('a check.json that takes nothing from the candidate is never a pass', async () => {
+    for (const candidate of [undefined, [], ['../x'], ['/candidate']]) {
+      const commands = [{ name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true }];
+      failed(await check({}, { trusted: trustedFolder({ candidate, commands }) }), /needs `candidate`/);
+    }
+  });
+
   test('a check.json that proves nothing is never a pass', async () => {
     for (const commands of [[], [{ name: 'x', run: ['node', '-e', '0'] }],
       [{ name: 'x', run: ['node', '-e', '0'], produces: [] }],
       [{ name: 'x', run: ['node', '-e', '0'], minPassed: 0 }]]) {
-      failed(await check({}, { trusted: trustedFolder({ commands }) }), /each with exactly one of/);
+      failed(await check({}, { trusted: trustedFolder({ candidate: ['src'], commands }) }), /each with exactly one of/);
     }
-    passed(await check({}, { trusted: trustedFolder({ commands: [{ name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true }] }) }));
-    failed(await check({}, { trusted: trustedFolder({ commands: [{ name: 'x', run: ['node', '-e', '0'], minPassed: 1 }] }) }),
+    passed(await check({}, { trusted: trustedFolder({ candidate: ['src'], commands: [{ name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true }] }) }));
+    failed(await check({}, { trusted: trustedFolder({ candidate: ['src'], commands: [{ name: 'x', run: ['node', '-e', '0'], minPassed: 1 }] }) }),
       /x ended with 0 without writing its test report/);
   });
 
