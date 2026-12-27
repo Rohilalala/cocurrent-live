@@ -427,6 +427,41 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     expect(await approvals()).toBe(0);
   });
 
+  /** Holds the project's lead row, as an approval does, until `release`; counts who waits. */
+  const holdLead = async () => {
+    const holder = await pool.connect();
+    await holder.query("BEGIN");
+    await holder.query(
+      "SELECT 1 FROM collab_project_leads WHERE pilot_project_id = $1 FOR UPDATE",
+      [project],
+    );
+    const waiting = async (expected: number) => {
+      let seen = 0;
+      for (let i = 0; i < 200 && seen < expected; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+        seen = await count(
+          `SELECT count(*) AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+      }
+      return seen;
+    };
+    const release = async () => {
+      await holder.query("COMMIT");
+      holder.release();
+    };
+    return { holder, waiting, release };
+  };
+
+  test("two approvals at once wait for the lead lock and make one row", async () => {
+    const lead = await holdLead();
+    const both = Promise.all([approve(), approve()]);
+    expect(await lead.waiting(2)).toBe(2);
+    await lead.release();
+    expect((await both).map((r) => r.data["replayed"]).toSorted()).toEqual([false, true]);
+    expect(await approvals()).toBe(1);
+  });
+
   test("an approval records who and when, once, however often it is repeated", async () => {
     const before = await activity("check_profile.approved");
     const answers = await Promise.all([approve(), approve()]);
@@ -611,35 +646,18 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
   });
 
   test("opening while the approval is being committed waits for it and is pinned", async () => {
-    const holder = await pool.connect();
-    try {
-      await holder.query("BEGIN");
-      await holder.query(
-        "SELECT 1 FROM collab_project_leads WHERE pilot_project_id = $1 FOR UPDATE",
-        [project],
-      );
-      await holder.query(
-        `INSERT INTO collab_check_profiles
-           (id, pilot_project_id, profile, profile_digest, submitted_by_user, state,
-            approved_by_user, approved_at)
-         VALUES ($1, $2, $3::jsonb, $4, $5, 'approved', $5, now())`,
-        [randomUUID(), project, JSON.stringify(a.entry.profile), digest(), fx.lead],
-      );
-      const opening = openRoom();
-      let waiting = 0;
-      for (let i = 0; i < 200 && waiting === 0; i += 1) {
-        await new Promise((r) => setTimeout(r, 25));
-        waiting = await count(
-          `SELECT count(*) AS n FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-        );
-      }
-      expect(waiting).toBeGreaterThan(0);
-      await holder.query("COMMIT");
-      expect((await opening).data["checks"]["pinned"]["baseCommit"]).toBe(commits[2]);
-    } finally {
-      holder.release();
-    }
+    const lead = await holdLead();
+    await lead.holder.query(
+      `INSERT INTO collab_check_profiles
+         (id, pilot_project_id, profile, profile_digest, submitted_by_user, state,
+          approved_by_user, approved_at)
+       VALUES ($1, $2, $3::jsonb, $4, $5, 'approved', $5, now())`,
+      [randomUUID(), project, JSON.stringify(a.entry.profile), digest(), fx.lead],
+    );
+    const opening = openRoom();
+    expect(await lead.waiting(1)).toBeGreaterThan(0);
+    await lead.release();
+    expect((await opening).data["checks"]["pinned"]["baseCommit"]).toBe(commits[2]);
   });
 
   /* ------------------------------------------------------------- pinning later */
@@ -656,10 +674,17 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       expect((await pin(id, {}, server, who)).status, who).toBe(403);
     }
     expect((await pin(randomUUID())).status).toBe(404);
-    // Another project's room through this project's address.
-    expect(
-      (await as("approver", "POST", `/projects/${other}/rooms/${id}/pins`, {})).status,
-    ).toBeGreaterThanOrEqual(403);
+    // Another project's room through an address the same person may open rooms in.
+    expect((await as("pm", "POST", `/projects/${other}/rooms/${id}/pins`, {})).status).toBe(404);
+    const foreign = await as(
+      "pm",
+      "POST",
+      `${P()}/rooms/${id}/pins`,
+      {},
+      server,
+      "http://elsewhere.invalid",
+    );
+    expect(foreign.status).toBe(403);
     expect(refused(await pin(id, {}, await serve(undefined)))).toEqual([
       409,
       "CHECKS_NOT_CONFIGURED",
