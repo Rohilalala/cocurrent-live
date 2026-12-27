@@ -295,7 +295,9 @@ function shapeViolation(
         + 'the operator needs to rebuild the list';
     }
     // A disk that folds case would find these where the runner, which matches them exactly, does not.
-    if (/^(?!check\.json$)check\.json$|^(?!protected\/)protected\//i.test(file.path)) {
+    const spelled = file.path.toUpperCase().toLowerCase();
+    if ((spelled === 'check.json' && file.path !== CHECK_FILE)
+        || (spelled.startsWith('protected/') && !file.path.startsWith('protected/'))) {
       return 'the trusted files spell check.json or protected/ with other letters; the operator needs to rename them';
     }
     paths.add(file.path);
