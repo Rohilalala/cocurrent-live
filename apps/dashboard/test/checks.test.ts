@@ -96,6 +96,9 @@ describe("the Checks page", () => {
   test("says why a check cannot be approved", () => {
     const check = { ...view().check!, problems: ["run.mjs no longer matches its recorded hash"] };
     expect(detail({ check })).toContain("<li>run.mjs no longer matches its recorded hash</li>");
+    expect(detail({ check })).toContain("It can&#x27;t be approved as it is");
+    const approved = detail({ check, state: "approved", approval: { by: "P", at: "2026-12-01" } });
+    expect(approved).toContain("nothing can be checked until");
   });
 
   test("loading and failing are states of their own", () => {

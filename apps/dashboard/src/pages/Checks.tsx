@@ -131,7 +131,11 @@ export function CheckDetail({ view, onApprove }: { view: CheckView; onApprove: (
         </div>
         {check !== null && check.problems.length > 0 && (
           <>
-            <p className="pad">It can't be approved as it is:</p>
+            <p className="pad">
+              {state === "approved"
+                ? "The server's files no longer match what was approved, so nothing can be checked until the person who runs the server restores them:"
+                : "It can't be approved as it is:"}
+            </p>
             <ul className="reasons">
               {check.problems.map((p) => (
                 <li key={p}>{p}</li>
