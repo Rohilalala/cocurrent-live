@@ -106,9 +106,23 @@ describe('symbolic links from the starting commit', () => {
   test('a missing part never hides a way out of the project', () => {
     refused({ a: 'x', link: { link: 'gone/../../outside' } }, 'unsafe_symlink', /leaves the project/);
     refused({ a: 'x', 'd/link': { link: 'gone/../../..' } }, 'unsafe_symlink', /leaves the project/);
-    // A part spelled like a link in another case or form is one on a filesystem that folds them.
-    refused({ 'x/a': 'x', 'x/l2': { link: '../x' }, 'x/l1': { link: 'L2/..' } }, 'unsafe_symlink', /in another way/);
   });
+
+  // The disk is asked, not a folding table: APFS takes `ſ` (U+017F) for `s`, which lower-casing does not.
+  for (const [name, entries] of [
+    ['U+017F for s', { 'x/f': 'x', 'a/b/keep': 'k', 'a/b/s': { link: '../../x' }, t: { link: 'a/b/\u017f/../..' } }],
+    ['another case', { 'y/a': 'x', 'z/l2': { link: '../y' }, 'z/l1': { link: 'L2/a' } }],
+    ['a folder in another case', { 'd/f': 'x', link: { link: 'D/f' } }],
+  ]) {
+    test(`a link that goes through a name the disk takes for another is refused: ${name}`, () => {
+      const id = tree(entries);
+      const probe = path.join(SCRATCH, `probe-${counter += 1}`);
+      mkdirSync(path.join(probe, 's'), { recursive: true });
+      const folds = existsSync(path.join(probe, name.includes('U+017F') ? '\u017f' : 'S'));
+      if (!folds) return void materialize(id); // two names here, so the link leads nowhere
+      assert.throws(() => materialize(id), { code: 'unsafe_symlink', message: /spells .* differently/ });
+    });
+  }
 
   test('a target that is no readable path is refused', () => {
     refused({ a: 'x', link: { link: 'a\0b' } }, 'unsafe_symlink', /not a readable path/);

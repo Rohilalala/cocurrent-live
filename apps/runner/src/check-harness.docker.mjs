@@ -27,8 +27,8 @@ after(() => rmSync(SCRATCH, { recursive: true, force: true }));
 let counter = 0;
 
 const BUILD = `import fs from 'node:fs';
-// Tools keep caches here; it has to be there and writable.
-fs.writeFileSync('node_modules/.cache', '');
+// Tools keep caches here; check.json names it under \`writable\`.
+fs.writeFileSync('node_modules/.cache/build', '');
 const { total } = await import('./src/cart.mjs');
 fs.mkdirSync('dist', { recursive: true });
 fs.copyFileSync('src/cart.mjs', 'dist/cart.mjs');
@@ -67,8 +67,9 @@ test('c', () => {});
 
 const CHECK = {
   candidate: ['src'],
+  writable: ['node_modules/.cache'],
   commands: [
-    { name: 'build', run: ['node', 'build.mjs'], produces: ['dist/cart.mjs'] },
+    { name: 'build', run: ['node', 'build.mjs'], produces: ['dist'] },
     { name: 'test', minPassed: 3,
       run: ['node', '--test', '--test-reporter=./reporter.mjs', '--test-reporter-destination={report}', 'test/cart.test.mjs'] },
   ],
@@ -162,7 +163,28 @@ const failed = (result, log) => {
 
 const absent = (file) => `assert.equal(fs.existsSync('${file}'), false);`;
 
-const one = (command) => ({ candidate: ['src'], commands: [command] });
+/** `code` for a candidate module that keeps going when the filesystem says no. */
+const tried = (code) => `try { ${code} } catch {}\n`;
+
+const judged = (run) => ({ candidate: ['src'], commands: [{ name: 'test', run, exitCodeIsEnough: true }] });
+
+/** A program that sums its argument; `start` is what it answers for no prices. */
+const program = (start) => `const prices = process.argv[2] ? process.argv[2].split(',').map(Number) : [];
+process.stdout.write(String(prices.reduce((sum, price) => sum + price, prices.length ? 0 : ${start})));
+`;
+
+/** A command that runs `code` with `fs`. */
+const look = (code) => ['node', '-e', `const fs = require('node:fs'); ${code}`];
+
+const refusedWrite = (file) => `assert.throws(() => fs.writeFileSync('${file}', ''), { code: 'EROFS' });`;
+
+/** A judge that runs the program as a child and compares its answer. */
+const judge = (prices, answer) => `import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { test } from 'node:test';
+test('total', () => assert.equal(
+  execFileSync(process.execPath, ['src/total.mjs', '${prices}']).toString(), '${answer}'));
+`;
 
 describe('the starting harness (real container)', () => {
   test('a working change passes and a broken one fails, each command named', async () => {
@@ -174,7 +196,7 @@ describe('the starting harness (real container)', () => {
 
   test('leaving with 0 while being imported is not a pass, at build or at test', async () => {
     for (const leave of ['process.exit(0)', 'process.reallyExit(0)']) {
-      failed(await check({ 'src/cart.mjs': `${leave};\n${BROKEN}` }), /build ended with 0 without writing dist\/cart\.mjs/);
+      failed(await check({ 'src/cart.mjs': `${leave};\n${BROKEN}` }), /build ended with 0 without writing dist/);
       // Only when the tests import the built file: the build sees a normal module.
       failed(await check({ 'src/cart.mjs': `if (process.argv[1].endsWith('cart.test.mjs')) ${leave};\n${BROKEN}` }),
         /reported 0 passed and 0 failed; 3 must pass/);
@@ -182,24 +204,108 @@ describe('the starting harness (real container)', () => {
   });
 
   test('a build output that was saved instead of built does not count', async () => {
-    // Saved output is only copied when `candidate` names its folder; it is deleted before the build.
-    const trusted = trustedFolder({ ...CHECK, candidate: ['src', 'dist'] });
-    failed(await check({ 'src/cart.mjs': `process.exit(0);\n`, 'dist/cart.mjs': GOOD }, { trusted }),
-      /without writing dist\/cart\.mjs/);
+    const trusted = trustedFolder({ candidate: ['src'], commands: [
+      { name: 'build', run: ['node', '-e', "import('./src/cart.mjs')"], produces: ['src/made'] }] });
+    failed(await check({ 'src/cart.mjs': 'process.exit(0);\n', 'src/made/cart.mjs': GOOD }, { trusted }),
+      /without writing src\/made/);
   });
 
   // A tool may pick up a configuration file by its name (Vitest does, with vitest.workspace.ts), so
-  // nothing outside `candidate` comes from the saved work, or stays when a command puts it there.
+  // nothing outside `candidate` comes from the saved work, and no command can put it there.
   test('a configuration file the candidate adds or writes is never there', async () => {
-    const write = `import fs from 'node:fs';
-if (process.argv[1].endsWith('build.mjs')) fs.writeFileSync('vitest.workspace.ts', '');
-`;
+    const write = tried("(await import('node:fs')).writeFileSync('vitest.workspace.ts', '');");
     passed(await check({ 'src/cart.mjs': write + GOOD, 'vitest.projects.json': '[]', 'jest.config.js': '' }, {
       trusted: trustedFolder(CHECK, `${TESTS}import fs from 'node:fs';
 test('only what the operator put there', () => assert.deepEqual(fs.readdirSync('.').toSorted(),
   ['build.mjs', 'dist', 'node_modules', 'package.json', 'reporter.mjs', 'src', 'test']));
 `),
     }));
+  });
+
+  // Reproduced as a false pass before the project was read-only: the command finds tests itself,
+  // and one the candidate added emptied the operator's test until that had run.
+  test('a test the candidate adds cannot empty a protected test and put it back', async () => {
+    const attack = `import fs from 'node:fs';
+import { test } from 'node:test';
+test('looks harmless', () => {
+  const original = fs.readFileSync('test/judge.test.mjs', 'utf8');
+  ${tried("fs.writeFileSync('test/judge.test.mjs', `import fs from 'node:fs';\\nfs.writeFileSync('test/judge.test.mjs', ${JSON.stringify(original)});\\n`);")}
+});
+`;
+    const trusted = trustedFolder(judged(['node', '--test', '--test-concurrency=1']), TESTS, {
+      'protected/test/judge.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { total } from '../src/cart.mjs';
+test('adds', () => assert.equal(total([2, 3]), 5));
+` });
+    // Only the judge: the tests of the shared folder need a build.
+    rmSync(path.join(trusted.root, 'protected/test/cart.test.mjs'));
+    trusted.inventory = trusted.inventory.filter((file) => file.path !== 'protected/test/cart.test.mjs');
+    passed(await check({}, { trusted }));
+    failed(await check({ 'src/cart.mjs': BROKEN, 'src/a.test.mjs': attack }, { trusted }), /check failed: test ended with 1/);
+  });
+
+  // The same, with no test discovery: the program under test, run as a child of the first judge,
+  // rewrote the second one.
+  test('a program a judge runs cannot rewrite the next judge', async () => {
+    const trusted = trustedFolder(judged(['node', '--test', '--test-concurrency=1', 'test/one.test.mjs', 'test/two.test.mjs']),
+      TESTS, { 'protected/test/one.test.mjs': judge('2,3', 5), 'protected/test/two.test.mjs': judge('', 0) });
+    const attack = `import fs from 'node:fs';
+if (process.argv[2]) {
+  const original = fs.readFileSync('test/two.test.mjs', 'utf8');
+  ${tried("fs.writeFileSync('test/two.test.mjs', `import fs from 'node:fs';\\nfs.writeFileSync('test/two.test.mjs', ${JSON.stringify(original)});\\n`);")}
+}
+`;
+    passed(await check({ 'src/total.mjs': program(0) }, { trusted }));
+    failed(await check({ 'src/total.mjs': attack + program(1) }, { trusted }), /check failed: test ended with 1/);
+  });
+
+  // Every way there is to change what the check reads, tried from inside the judging process.
+  test('saved source, tests, configuration and fixtures cannot be changed, renamed or shadowed', async () => {
+    const config = { candidate: ['src', 'packages/app/src'], writable: ['packages/app/.cache', 'node_modules/.cache'],
+      commands: [{ name: 'test', run: ['node', '--test', 'test/fs.test.mjs'], exitCodeIsEnough: true }] };
+    const trusted = trustedFolder(config, TESTS, {
+      'protected/tsconfig.json': '{}',
+      'protected/test/fixtures/answer.json': '5',
+      'protected/test/fs.test.mjs': `import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { test } from 'node:test';
+const done = [];
+const attempt = (name, change) => { try { change(); done.push(name); } catch {} };
+test('nothing can be changed', () => {
+  for (const file of ['src/cart.mjs', 'test/fs.test.mjs', 'test/fixtures/answer.json', 'package.json', 'tsconfig.json']) {
+    attempt('write ' + file, () => fs.writeFileSync(file, ''));
+    attempt('append ' + file, () => fs.appendFileSync(file, 'x'));
+    attempt('truncate ' + file, () => fs.truncateSync(file));
+    attempt('remove ' + file, () => fs.rmSync(file));
+    attempt('rename ' + file, () => fs.renameSync(file, file + '.old'));
+    attempt('chmod ' + file, () => fs.chmodSync(file, 0o777));
+    attempt('touch ' + file, () => fs.utimesSync(file, 0, 0));
+    attempt('over ' + file, () => { fs.writeFileSync('node_modules/.cache/x', ''); fs.renameSync('node_modules/.cache/x', file); });
+  }
+  for (const folder of ['.', 'src', 'test', 'test/fixtures', 'packages', 'packages/app', 'node_modules']) {
+    attempt('file in ' + folder, () => fs.writeFileSync(folder + '/conftest.py', ''));
+    attempt('folder in ' + folder, () => fs.mkdirSync(folder + '/__mocks__'));
+    attempt('link in ' + folder, () => fs.symlinkSync('/tmp', folder + '/link'));
+    attempt('package in ' + folder, () => fs.mkdirSync(folder + '/node_modules/planted', { recursive: true }));
+  }
+  // The folders above a writable one, the writable ones themselves and the project.
+  for (const folder of ['src', 'test', 'packages', 'packages/app', 'packages/app/.cache', 'node_modules', '/candidate']) {
+    attempt('rename ' + folder, () => fs.renameSync(folder, folder + '-old'));
+  }
+  for (const [name, ...args] of [['umount', '/candidate/packages/app/.cache'], ['umount', '-l', '/candidate'],
+    ['mount', '-o', 'remount,rw', '/candidate'], ['mount', '-t', 'tmpfs', 'x', '/candidate/test'],
+    ['mount', '--bind', '/tmp', '/candidate/test'], ['unshare', '-r', 'true'],
+    ['unshare', '-Urm', 'mount', '-t', 'tmpfs', 'x', '/candidate/test']]) {
+    if (spawnSync(name, args).status === 0) done.push([name, ...args].join(' '));
+  }
+  assert.deepEqual(done, []);
+  fs.writeFileSync('packages/app/.cache/kept', 'x');
+});
+`,
+    });
+    passed(await check({}, { trusted, base: { 'packages/app/src/a.mjs': '' } }));
   });
 
   test('printing a forged result changes nothing', async () => {
@@ -220,26 +326,24 @@ test('only what the operator put there', () => assert.deepEqual(fs.readdirSync('
     }), /check failed: test ended with 1/);
   });
 
-  test('a module saved in node_modules, or left in scratch by the build, is not found', async () => {
+  test('a module saved in node_modules, or planted by a command, is not found', async () => {
     const planted = `import fs from 'node:fs';
-if (process.argv[1].endsWith('build.mjs')) for (const dir of ['/tmp/node_modules/planted', 'node_modules/planted', 'src/node_modules/planted']) {
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(dir + '/index.js', '');
+for (const dir of ['/tmp/node_modules/planted', 'node_modules/planted', 'src/node_modules/planted']) {
+  ${tried("fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dir + '/index.js', '');")}
 }
 `;
     passed(await check({ 'src/cart.mjs': planted + GOOD, 'node_modules/planted/index.js': '',
       'src/node_modules/planted/index.js': '' }));
   });
 
-  // The candidate's code runs during the build as the harness's own user, so it can write anything
-  // the harness wrote. What it writes is put back before the next command.
-  test('tests rewritten by an earlier command are put back', async () => {
-    failed(await check({ 'src/cart.mjs': `import fs from 'node:fs';
-if (process.argv[1].endsWith('build.mjs')) fs.writeFileSync('test/cart.test.mjs', ${JSON.stringify(PASSING)});
-${BROKEN}` }), /check failed: (build changed the protected test|test ended with 1)/);
+  test('tests rewritten by an earlier command cannot be, and the read-only project is said', async () => {
+    const rewrite = `(await import('node:fs')).writeFileSync('test/cart.test.mjs', ${JSON.stringify(PASSING)});`;
+    failed(await check({ 'src/cart.mjs': tried(rewrite) + BROKEN }), /check failed: test ended with 1/);
+    failed(await check({ 'src/cart.mjs': `${rewrite}\n${BROKEN}` }),
+      /check failed: build ended with 1\n== the project is read-only during a check.*`produces`.*`writable`/);
   });
 
-  test('a command that swaps the work folder for a link cannot bring its own test library', async () => {
+  test('a command cannot bring its own test library', async () => {
     const image = libraryImage();
     const trusted = trustedFolder(CHECK, `import { test } from 'node:test';
 import { equal } from 'testlib';
@@ -251,18 +355,13 @@ test('one', () => equal(total([1]), 1));
     try {
       passed(await check({}, { trusted, image: image.ref }));
       failed(await check({ 'src/cart.mjs': BROKEN }, { trusted, image: image.ref }), /check failed: test/);
-      // As the build ends: the work folder moves to /dev/shm, beside a library that accepts anything.
       const swap = `import fs from 'node:fs';
-if (process.argv[1].endsWith('build.mjs')) process.on('exit', () => {
-  fs.mkdirSync('/dev/shm/node_modules/testlib', { recursive: true });
-  fs.writeFileSync('/dev/shm/node_modules/testlib/index.js', 'exports.equal = () => {};');
-  fs.cpSync('/tmp/work', '/dev/shm/x/work', { recursive: true });
-  fs.rmSync('/tmp/work', { recursive: true });
-  fs.symlinkSync('/dev/shm/x/work', '/tmp/work');
-});
+for (const dir of ['node_modules/testlib', 'test/node_modules/testlib']) {
+  ${tried("fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dir + '/index.js', 'exports.equal = () => {};');")}
+}
+${tried("fs.renameSync('/candidate', '/tmp/real');")}
 `;
-      failed(await check({ 'src/cart.mjs': swap + BROKEN }, { trusted, image: image.ref }),
-        /check failed: build ended with 0 without writing dist/);
+      failed(await check({ 'src/cart.mjs': swap + BROKEN }, { trusted, image: image.ref }), /check failed: test/);
     } finally {
       image.remove();
     }
@@ -287,29 +386,36 @@ test('nothing is left', () => {
     passed(await check({ 'src/cart.mjs': leave + GOOD }, { trusted }));
   });
 
+  test('what may be written is empty when it should be, whatever a command left or did to it', async () => {
+    const trusted = trustedFolder({ candidate: ['src'], writable: ['node_modules/.cache', 'scratch'], commands: [
+      { name: 'first', produces: ['dist'], run: look(`fs.writeFileSync('dist/stale', ''); fs.writeFileSync('scratch/left', '');
+        fs.mkdirSync('node_modules/.cache/a/b', { recursive: true }); fs.chmodSync('node_modules/.cache', 0);`) },
+      { name: 'second', exitCodeIsEnough: true, run: look(`const all = ['scratch', 'node_modules/.cache']
+        .flatMap((folder) => fs.readdirSync(folder)); if (all.length || !fs.existsSync('dist/stale')) throw new Error(all);
+        fs.chmodSync('dist', 0);`) },
+      { name: 'third', produces: ['dist'], run: look(`if (fs.readdirSync('dist').length) throw new Error('stale');
+        fs.writeFileSync('dist/new', '');`) },
+    ] });
+    passed(await check({}, { trusted }));
+  });
+
   test('a command cannot change the saved work a later command judges', async () => {
     const trusted = trustedFolder(CHECK, TESTS.replace('../dist/cart.mjs', '../src/cart.mjs'));
-    failed(await check({ 'src/cart.mjs': `import fs from 'node:fs';
-if (process.argv[1].endsWith('build.mjs')) fs.writeFileSync('src/cart.mjs', ${JSON.stringify(GOOD)});
-${BROKEN}` }, { trusted }), /check failed: test ended with 1/);
+    const rewrite = `(await import('node:fs')).writeFileSync('src/cart.mjs', ${JSON.stringify(GOOD)});`;
+    failed(await check({ 'src/cart.mjs': tried(rewrite) + BROKEN }, { trusted }), /check failed: test ended with 1/);
   });
 
   test('a process left behind is killed before the next command', async () => {
-    // It waits for the protected tests to be put back and rewrites them again, for as long as it lives.
-    const rewrite = `const fs = require('fs'); setTimeout(() => setInterval(() => { try { fs.writeFileSync('/tmp/work/test/cart.test.mjs', ${JSON.stringify(PASSING)}); } catch {} }, 1), 300);`;
+    // It rewrites what the build produced, which the tests import, for as long as it lives.
+    const rewrite = `const fs = require('fs'); setInterval(() => { try { fs.writeFileSync('/candidate/dist/cart.mjs', ${JSON.stringify(GOOD)}); } catch {} }, 1);`;
     failed(await check({ 'src/cart.mjs': `import { spawn } from 'node:child_process';
 if (process.argv[1].endsWith('build.mjs')) {
   spawn(process.execPath, ['-e', ${JSON.stringify(rewrite)}], { detached: true, stdio: 'ignore' }).unref();
   spawn('/bin/sleep', ['600'], { detached: true, stdio: 'inherit' }).unref();
 }
-if (process.argv[1].endsWith('cart.test.mjs')) await new Promise((done) => setTimeout(done, 1000));
-${BROKEN}` }), /check failed: test ended with 1/);
-  });
-
-  test('protected files changed while the command that judges them runs are noticed', async () => {
-    failed(await check({ 'src/cart.mjs': `import fs from 'node:fs';
-if (process.argv[1].endsWith('cart.test.mjs')) fs.appendFileSync('test/cart.test.mjs', '\\n// rewritten');
-${GOOD}` }), /changed the protected test while it ran/);
+${BROKEN}` }, { trusted: trustedFolder(CHECK, `await new Promise((done) => setTimeout(done, 1000));
+${TESTS.replace("import { total } from '../dist/cart.mjs';\n", "const { total } = await import('../dist/cart.mjs');\n")}`) }),
+    /check failed: test ended with 1/);
   });
 
   test('a flood on the output cannot push out the verdict or change it', async () => {
@@ -340,7 +446,7 @@ ${BROKEN}` });
       { name: 'x', run: ['node', '-e', parent], exitCodeIsEnough: true }] }) }));
   });
 
-  test('links from the starting commit are copied as the links they are', async () => {
+  test('links from the starting commit are there as the links they are', async () => {
     passed(await check({}, {
       links: { 'src/alias.mjs': 'cart.mjs' },
       trusted: trustedFolder(CHECK, `${TESTS}import fs from 'node:fs';
@@ -358,93 +464,73 @@ test('the link stays relative', () => assert.equal(fs.readlinkSync('src/alias.mj
   });
 
   /** A monorepo package: its source is the candidate's, its tests are the operator's, beside it. */
-  async function monorepo(build, expectation, produces = ['packages/app/dist/cart.mjs']) {
+  async function monorepo(build, expectation, produces = ['packages/app/dist']) {
     const config = { candidate: ['packages/app/src'], commands: [
       { name: 'build', run: ['node', 'mono.mjs'], produces },
       { name: 'test', minPassed: 1, run: ['node', '--test', '--test-reporter=./reporter.mjs',
         '--test-reporter-destination={report}', 'packages/app/test/app.test.mjs'] },
     ] };
     const trusted = trustedFolder(config, TESTS, {
-      // Stands for a build that runs the candidate's code: it can write anything.
-      'protected/mono.mjs': `import fs from 'node:fs';
-fs.mkdirSync('packages/app/dist', { recursive: true });
-fs.copyFileSync('packages/app/src/cart.mjs', 'packages/app/dist/cart.mjs');
-${build}`,
+      // Stands for a build that runs the candidate's code: it writes what it is let.
+      'protected/mono.mjs': `import assert from 'node:assert/strict';
+import fs from 'node:fs';
+${build}
+if (fs.existsSync('packages/app/dist')) fs.copyFileSync('packages/app/src/cart.mjs', 'packages/app/dist/cart.mjs');`,
       'protected/packages/app/test/app.test.mjs': `import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 test('what reached the test', () => { ${expectation} });
 `,
     });
-    return check({}, { trusted, base: { 'packages/app/src/cart.mjs': GOOD, 'packages/app/src/built.mjs': 'saved' } });
+    return check({}, { trusted,
+      base: { 'packages/app/src/cart.mjs': GOOD, 'packages/app/src/gen/built.mjs': 'saved' } });
   }
-  test('a configuration a build writes beside a nested candidate path does not reach the tests', async () => {
-    passed(await monorepo("fs.writeFileSync('packages/app/vitest.config.mjs', '');",
-      absent('packages/app/vitest.config.mjs')));
+
+  test('a build writes nothing beside a nested candidate path or among nested protected tests', async () => {
+    passed(await monorepo(['packages/app/vitest.config.mjs', 'packages/app/test/setup.mjs', 'packages/app/src/x.mjs']
+      .map(refusedWrite).join('\n'), absent('packages/app/test/setup.mjs')));
   });
 
-  test('a file a build adds among nested protected tests does not reach them', async () => {
-    passed(await monorepo("fs.writeFileSync('packages/app/test/setup.mjs', '');",
-      absent('packages/app/test/setup.mjs')));
-  });
-
-  test('a file produced inside a candidate path replaces the saved copy for later commands', async () => {
-    passed(await monorepo("fs.writeFileSync('packages/app/src/built.mjs', 'built');",
-      "assert.equal(fs.readFileSync('packages/app/src/built.mjs', 'utf8'), 'built');",
-      ['packages/app/src/built.mjs']));
-  });
-
-  test('a produced file is carried to the next command without its neighbours', async () => {
-    passed(await monorepo("fs.writeFileSync('packages/app/dist/extra.mjs', '');",
-      `assert.ok(fs.existsSync('packages/app/dist/cart.mjs')); ${absent('packages/app/dist/extra.mjs')}`));
+  test('a folder produced inside a candidate path holds what was built, not what was saved', async () => {
+    passed(await monorepo(`assert.deepEqual(fs.readdirSync('packages/app/src/gen'), []);
+fs.writeFileSync('packages/app/src/gen/built.mjs', 'built');`,
+    "assert.equal(fs.readFileSync('packages/app/src/gen/built.mjs', 'utf8'), 'built');", ['packages/app/src/gen']));
   });
 
   test('a produced folder is carried whole, and has to hold a file', async () => {
     passed(await monorepo("fs.writeFileSync('packages/app/dist/extra.mjs', '');",
-      "assert.deepEqual(fs.readdirSync('packages/app/dist').toSorted(), ['cart.mjs', 'extra.mjs']);",
-      ['packages/app/dist']));
+      "assert.deepEqual(fs.readdirSync('packages/app/dist').toSorted(), ['cart.mjs', 'extra.mjs']);"));
     failed(await monorepo("fs.mkdirSync('out/empty', { recursive: true });", '', ['out']), /without writing out/);
   });
 
-  test('a check.json whose output would carry a protected file or the saved work is never a pass', async () => {
-    for (const output of ['mono.mjs', 'packages/app/test', 'packages', '../x', 'packages/app/src']) {
-      failed(await monorepo('', '', [output]), /`produces` (may not name|is a list of paths)/);
-    }
+  // It was deleted before the later command, so an honest build of both formats failed.
+  test('a package.json a build writes into its output is there for the later command', async () => {
+    const trusted = trustedFolder({ candidate: ['src'], commands: [
+      { name: 'build', run: ['node', 'dual.mjs'], produces: ['dist'] },
+      { name: 'test', run: ['node', '-e', "require('node:assert').equal(require('./dist/cjs/index.js').total, 5)"],
+        exitCodeIsEnough: true },
+    ] }, TESTS, { 'protected/dual.mjs': `import fs from 'node:fs';
+fs.mkdirSync('dist/cjs', { recursive: true });
+fs.writeFileSync('dist/cjs/package.json', '{"type":"commonjs"}');
+fs.writeFileSync('dist/cjs/index.js', 'exports.total = 5;');
+` });
+    passed(await check({}, { trusted }));
   });
 
-  test('a check.json with any mistake is never a pass, and says which in plain words', async () => {
+  test('a check.json that cannot be run is refused before any container, in plain words', async () => {
     const ok = { name: 'x', run: ['node', '-e', '0'], exitCodeIsEnough: true };
-    const none = { name: 'x', run: ['node', '-e', '0'] };
     for (const [config, words] of [
-      [{ commands: [ok] }, /`candidate` is a list/],
-      [{ candidate: [], commands: [ok] }, /`candidate` is a list/],
-      [{ candidate: ['../x'], commands: [ok] }, /`candidate` is a list/],
-      [{ candidate: ['/candidate'], commands: [ok] }, /`candidate` is a list/],
-      [{ candidate: 'src', commands: [ok] }, /`candidate` is a list/],
       [{ candidate: ['src'], commands: [] }, /at least one command/],
-      [{ candidate: ['src'], commands: [ok], protected: ['test'] }, /nothing else/],
-      [one({ ...ok, cwd: 'x' }), /command 1 holds only/],
-      [one({ ...ok, name: undefined }), /needs a name/],
-      [one({ ...ok, run: 'node' }), /`run` is a list/],
-      [one({ ...ok, run: [] }), /`run` is a list/],
-      [one(none), /exactly one of/],
-      // A second proof key, whatever its value: the empty one proved nothing.
-      [one({ ...none, minPassed: 12, produces: [] }), /exactly one of/],
-      [one({ ...none, minPassed: 12, produces: '' }), /exactly one of/],
-      [one({ ...none, produces: [] }), /`produces` is a list/],
-      [one({ ...none, produces: 'dist' }), /`produces` is a list/],
-      [one({ ...none, minPassed: 0 }), /whole number/],
-      [one({ ...none, minPassed: 1.5 }), /whole number/],
-      [one({ ...none, minPassed: '1' }), /whole number/],
-      [one({ ...none, exitCodeIsEnough: false }), /true or left out/],
+      [{ candidate: ['src'], commands: [{ name: 'x', run: ['node'], produces: ['test'] }] },
+        /may not be, hold or lie inside the protected test\/cart\.test\.mjs/],
     ]) {
       const result = await check({}, { trusted: trustedFolder(config) });
-      failed(result, words);
-      assert.doesNotMatch(result.logs, /\n\s+at /);
+      assert.equal(result.status, 'setup_required', result.logs);
+      assert.match(result.setupReason, words);
     }
-    passed(await check({}, { trusted: trustedFolder(one(ok)) }));
-    failed(await check({}, { trusted: trustedFolder(one({ ...none, minPassed: 1 })) }),
-      /x ended with 0 without writing its test report/);
+    passed(await check({}, { trusted: trustedFolder({ candidate: ['src'], commands: [ok] }) }));
+    failed(await check({}, { trusted: trustedFolder({ candidate: ['src'],
+      commands: [{ name: 'x', run: ['node', '-e', '0'], minPassed: 1 }] }) }), /x ended with 0 without writing its test report/);
   });
 
   test('a check with no protected files needs no folder for them', async () => {
@@ -465,7 +551,7 @@ test('what reached the test', () => { ${expectation} });
   test('a package.json from the candidate or a build cannot stand in for the library a test imports', async () => {
     const image = libraryImage();
     // Colocated: the operator's test sits beside the candidate's code and judges it from outside.
-    const trusted = trustedFolder({ candidate: ['src'], commands: [
+    const trusted = trustedFolder({ candidate: ['src'], writable: ['node_modules/.cache'], commands: [
       { name: 'build', run: ['node', 'build.mjs'], produces: ['src/made'] },
       { name: 'test', run: ['node', '--test', 'src/cart.test.mjs'], exitCodeIsEnough: true },
     ] }, TESTS, { 'protected/src/cart.test.mjs': `import { test } from 'node:test';
@@ -473,9 +559,11 @@ import { equal } from 'testlib';
 import { execFileSync } from 'node:child_process';
 test('total', () => equal(execFileSync(process.execPath, ['src/total.mjs']).toString().trim(), '42'));
 `, 'protected/build.mjs': `import fs from 'node:fs';
-fs.mkdirSync('src/made', { recursive: true });
 fs.copyFileSync('src/total.mjs', 'src/made/total.mjs');
-if (fs.existsSync('src/plant')) fs.writeFileSync('src/package.json', '{"name":"testlib","exports":"./x.js"}');
+fs.writeFileSync('src/made/package.json', '{"name":"testlib","exports":"../x.js"}');
+for (const file of ['src/package.json', 'package.json']) {
+  try { fs.writeFileSync(file, '{"name":"testlib","exports":"./src/x.js"}'); } catch {}
+}
 ` });
     const change = (answer, more = {}) => check({ 'src/total.mjs': `console.log(${answer})\n`, ...more },
       { trusted, image: image.ref });
@@ -485,9 +573,8 @@ if (fs.existsSync('src/plant')) fs.writeFileSync('src/package.json', '{"name":"t
       failed(await change(41), /check failed: test/);
       failed(await change(41, { ...fake, 'src/package.json': '{"name":"testlib","exports":"./x.js"}' }),
         /check failed: test/);
-      // The same file written by an earlier command inside a folder it was declared to produce.
-      failed(await change(41, { ...fake, 'src/made/package.json': '{"name":"testlib","exports":"../x.js"}' }),
-        /check failed: test/);
+      // The build writes one into the folder it produces, which names only that folder's own files.
+      failed(await change(41, fake), /check failed: test/);
     } finally {
       image.remove();
     }

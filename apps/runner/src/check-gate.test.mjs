@@ -3,11 +3,12 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPrivateStore, importBaselineInterruptible } from '../proof/assembly.mjs';
+import { git as gitRun } from '../proof/git.mjs';
 import { treeRecord, writeBlob, writeTree } from './tree-crafting.mjs';
 import { createParticipantRepo, commitOnBranch } from '../proof/fixtures.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
@@ -156,7 +157,7 @@ async function prepare(baseline, changes = { 'src/a.ts': 'export const a = 2;\n'
   const result = await runDemoCandidate({
     job: {
       policyVersion: '0.2.0', ...ids, baseCommit: source.baseCommit, specRevision: 1,
-      checkProfileDigest: demoCheckProfileDigest(PROFILE), runnerImageDigest: IMAGE, imageIdentityKind: 'registry-manifest',
+      checkProfileDigest: demoCheckProfileDigest(over.profile ?? PROFILE), runnerImageDigest: IMAGE, imageIdentityKind: 'registry-manifest',
       participants: [{ sessionId: 'session.a', manifestHash: manifest.manifestHash, sequence: 1 }],
     },
     attemptId: `gate-${counter}`, snapshots: [{ manifest, blobsDir }],
@@ -262,6 +263,30 @@ describe('what an accepted check gets', () => {
     assert.ok(!result.setupReason.includes(SCRATCH));
   });
 
+  // A partial clone fetches what it lacks by running what its settings name, when its objects are read.
+  test('a starting repository that is a partial clone and lacks a file runs none of its settings', async () => {
+    const dir = path.join(SCRATCH, 'partial');
+    const source = createParticipantRepo(dir, BASE);
+    const git = (...args) => execFileSync('git', ['-C', dir, ...args]).toString().trim();
+    const program = path.join(SCRATCH, 'program');
+    const ran = path.join(SCRATCH, 'program-ran');
+    writeFileSync(program, `#!/bin/sh\ntouch '${ran}'\nexit 1\n`, { mode: 0o755 });
+    for (const [key, value] of [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'origin'],
+      ['remote.origin.promisor', 'true'], ['remote.origin.url', dir], ['remote.origin.uploadpack', program]]) {
+      git('config', key, value);
+    }
+    const blob = git('rev-parse', 'HEAD:src/a.ts');
+    rmSync(path.join(dir, '.git/objects', blob.slice(0, 2), blob.slice(2)));
+    // The runner's own reads; fetch's other end refuses by itself in this Git.
+    assert.throws(() => gitRun(path.join(dir, '.git'), ['cat-file', 'blob', blob]));
+    assert.equal(existsSync(ran), false, 'the program its settings name ran');
+    const { result, plan } = await prepare(null, undefined, { source });
+    assert.equal(existsSync(ran), false, 'the program its settings name ran');
+    assert.equal(result.status, 'setup_required');
+    assert.match(result.setupReason, /starting commit could not be read.*operator/);
+    assert.equal(plan, null);
+  });
+
   test("Docker's own words stay in the logs, out of the reason", async () => {
     const { result } = await prepare(BASE, undefined, { options: {
       containerRunner: () => ({ started: false, exitCode: null, stdout: '', stderr: 'invalid mount /srv/private/x',
@@ -302,30 +327,218 @@ describe('what an accepted check gets', () => {
   });
 });
 
-describe('the saved files folder is written by another process', () => {
-  // The web server writes it; the checks service reads it. A link or a pipe put where a saved file
-  // belongs must neither read something else nor hold this process for ever.
-  for (const [what, plant] of [
-    ['a link', (at, dir) => { writeFileSync(path.join(dir, 'elsewhere'), 'export const a = 2;\n'); symlinkSync(path.join(dir, 'elsewhere'), at); }],
-    ['a pipe', (at) => execFileSync('mkfifo', [at])],
-    ['a file over 1 MiB', (at) => writeFileSync(at, 'x'.repeat((1 << 20) + 1))],
+const digest = (text) => sha256Hex(Buffer.from(text));
+/** The customer's inventory with a check.json, and more trusted files, added. */
+const listing = (checkFile, more = {}) => [...INVENTORY, ...Object.entries({ 'check.json': checkFile, ...more })
+  .map(([name, content]) => ({ path: name, sha256: digest(content) }))];
+const GUARDED = { 'protected/test/cart.test.mjs': '1', 'protected/packages/app/test/app.test.mjs': '2',
+  'protected/package.json': '{}' };
+const run = { name: 'x', run: ['node', '-e', '0'] };
+const ok = { ...run, exitCodeIsEnough: true };
+const making = (...produces) => ({ ...run, produces });
+
+/** What the gate says of this check.json. */
+function verdict(config, more = GUARDED) {
+  const content = typeof config === 'string' ? config : JSON.stringify(config);
+  const inventory = listing(content, more);
+  return checkProfileViolation({ ...PROFILE, fixtureDigest: demoFixtureDigest(inventory) }, REF, inventory, content);
+}
+
+const single = (command) => ({ candidate: ['src'], commands: [command] });
+const writing = (...writable) => ({ candidate: ['src'], writable, commands: [ok] });
+
+describe('the gate: a check.json that can be run', () => {
+  test('one with everything is accepted', () => {
+    assert.equal(verdict({ candidate: ['src', 'packages/app/src'],
+      writable: ['node_modules/.cache', 'packages/app/node_modules/.vite', 'test/__snapshots__'],
+      commands: [making('dist', 'src/generated'), making('dist'), { ...run, minPassed: 1 }, ok] }), null);
+    assert.equal(verdict({ candidate: ['src'], writable: Array.from({ length: 32 }, (_, i) => `w${i}`), commands: [ok] }), null);
+  });
+
+  for (const [config, words] of [
+    ['{', /it is not JSON/],
+    [[], /nothing else/],
+    [{ commands: [ok] }, /`candidate` is a list/],
+    [{ candidate: [], commands: [ok] }, /`candidate` is a list/],
+    [{ candidate: ['../x'], commands: [ok] }, /`candidate` is a list/],
+    [{ candidate: ['/candidate'], commands: [ok] }, /`candidate` is a list/],
+    [{ candidate: 'src', commands: [ok] }, /`candidate` is a list/],
+    [{ candidate: ['src'], commands: [] }, /at least one command/],
+    [{ candidate: ['src'], commands: [ok], protected: ['test'] }, /nothing else/],
+    [single({ ...ok, cwd: 'x' }), /command 1 holds only/],
+    [single({ ...ok, name: undefined }), /needs a name/],
+    [single({ ...ok, run: 'node' }), /`run` is a list/],
+    [single({ ...ok, run: [] }), /`run` is a list/],
+    [single(run), /exactly one of/],
+    // A second proof key, whatever its value: the empty one proved nothing.
+    [single({ ...run, minPassed: 12, produces: [] }), /exactly one of/],
+    [single({ ...run, produces: [] }), /`produces` is a list of folders/],
+    [single({ ...run, produces: 'dist' }), /`produces` is a list of folders/],
+    [single(making('../x')), /`produces` is a list of folders/],
+    [single(making('a:b')), /`produces` is a list of folders/],
+    [single(making('a\nb')), /`produces` is a list of folders/],
+    [single({ ...run, minPassed: 0 }), /whole number/],
+    [single({ ...run, minPassed: 1.5 }), /whole number/],
+    [single({ ...run, minPassed: '1' }), /whole number/],
+    [single({ ...run, exitCodeIsEnough: false }), /true or left out/],
+    [writing('/tmp'), /`writable` is a list of folders/],
+    [writing('.git'), /`writable` is a list of folders/],
+    // In, around or at a protected file.
+    [single(making('test/cart.test.mjs')), /protected test\/cart\.test\.mjs/],
+    [single(making('test')), /protected test\/cart\.test\.mjs/],
+    [single(making('package.json/x')), /protected package\.json/],
+    [writing('packages'), /protected packages/],
+    // At or around a candidate path; scratch not inside one either.
+    [single(making('src')), /may not be or hold the candidate path src/],
+    [{ candidate: ['packages/app/src'], commands: [making('packages/app')] }, /protected|candidate path/],
+    [{ candidate: ['a/src'], commands: [making('a')] }, /may not be or hold the candidate path a\/src/],
+    [writing('src'), /outside the candidate path src/],
+    [writing('src/cache'), /outside the candidate path src/],
+    // Where an import would look.
+    [writing('node_modules'), /would let a package be planted/],
+    [writing('node_modules/planted'), /would let a package be planted/],
+    [writing('Node_Modules'), /would let a package be planted/],
+    [single(making('src/node_modules')), /would let a package be planted/],
+    [single(making('out/node_modules/x')), /would let a package be planted/],
+    [writing('a', 'a/b'), /a\/b lies inside a/],
+    [{ candidate: ['src'], writable: ['out/cache'], commands: [making('out')] }, /out\/cache lies inside out/],
+    [{ candidate: ['src'], writable: ['out'], commands: [making('out')] }, /only one of them/],
+    [writing(...Array.from({ length: 33 }, (_, i) => `w${i}`)), /at most 32/],
   ]) {
-    test(`${what} where a saved file belongs is refused`, { timeout: 20_000 }, async () => {
-      const content = 'export const a = 2;\n';
-      const { result, plan } = await prepare(BASE, { 'src/a.ts': content }, { tamper: (blobsDir) => {
-        const at = path.join(blobsDir, sha256Hex(Buffer.from(content)));
-        rmSync(at);
-        plant(at, blobsDir);
-      } });
-      assert.equal(result.status, 'setup_required', result.logs);
-      assert.match(result.setupReason, /incomplete/);
+    test(`refused: ${JSON.stringify(config).slice(0, 120)}`, () => {
+      const reason = String(verdict(config));
+      assert.match(reason, words);
+      assert.match(reason, /operator/);
+    });
+  }
+
+  test('its content has to be given, and be the listed one', () => {
+    const content = JSON.stringify({ candidate: ['src'], commands: [ok] });
+    const inventory = listing(content);
+    const profile = { ...PROFILE, fixtureDigest: demoFixtureDigest(inventory) };
+    assert.equal(checkProfileViolation(profile, REF, inventory, Buffer.from(content)), null);
+    for (const other of [undefined, `${content} `]) {
+      assert.match(String(checkProfileViolation(profile, REF, inventory, other)), /missing or is not the approved one/);
+    }
+  });
+
+  test('check.json and protected/ spelled otherwise are refused', () => {
+    for (const name of ['Check.json', 'CHECK.JSON', 'Protected/a', 'PROTECTED/a', 'check.j\u017fon']) {
+      assert.match(String(verdict({ candidate: ['src'], commands: [ok] }, { [name]: 'x' })), /other letters/, name);
+    }
+  });
+});
+
+/** Run one saved change with a trusted folder that has a check.json; the container is not started. */
+async function laid(config, { base = BASE, changes = { 'src/a.ts': 'export const a = 2;\n' }, protect = {}, links = {} } = {}) {
+  const root = mkdtempSync(path.join(SCRATCH, 'trusted-'));
+  const files = { 'my/harness.mjs': HARNESS, 'check.json': JSON.stringify(config),
+    ...Object.fromEntries(Object.entries(protect).map(([name, content]) => [`protected/${name}`, content])) };
+  const inventory = Object.entries(files).map(([name, content]) => {
+    mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    writeFileSync(path.join(root, name), content);
+    return { path: name, sha256: digest(content) };
+  });
+  const profile = { ...PROFILE, fixtureDigest: demoFixtureDigest(inventory) };
+  const dir = mkdtempSync(path.join(SCRATCH, 'start-'));
+  const source = createParticipantRepo(dir, base);
+  for (const [name, target] of Object.entries(links)) {
+    mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    symlinkSync(target, path.join(dir, name));
+  }
+  if (Object.keys(links).length > 0) source.baseCommit = commitOnBranch(dir, 'main', {}, 'links');
+  return prepare(null, changes, { source, profile, options: { trustedRoot: root, trustedInventory: inventory, profile } });
+}
+
+/** Every file and link under `root`, links with their target. */
+const listed = (root, under = '') => readdirSync(path.join(root, under), { withFileTypes: true }).flatMap((found) => {
+  const name = path.join(under, found.name);
+  if (found.isDirectory()) return listed(root, name);
+  return found.isSymbolicLink() ? `${name} -> ${readlinkSync(path.join(root, name))}` : name;
+}).toSorted();
+
+/** Whether this disk takes the two names for one. */
+const folds = (name, other) => {
+  const probe = mkdtempSync(path.join(SCRATCH, 'fold-'));
+  writeFileSync(path.join(probe, name), '');
+  return existsSync(path.join(probe, other));
+};
+
+describe('the project as a check with a check.json sees it', () => {
+  const config = { candidate: ['src', 'lib/one.mjs'], writable: ['node_modules/.cache'],
+    commands: [making('dist', 'src/gen'), { ...run, produces: ['dist'] }] };
+  const start = { ...BASE, 'src/package.json': '{}', 'src/node_modules/x/index.js': '', 'src/deep/package.json': '{}',
+    'src/gen/old.mjs': 'saved', 'src/judge.test.mjs': 'theirs', 'lib/one.mjs': '1', 'lib/two.mjs': '2',
+    'test/theirs.mjs': 'theirs', 'README.md': 'r', 'package.json': '{"name":"theirs"}', 'dist/a.mjs': 'saved' };
+  const protect = { 'package.json': '{}', 'test/cart.test.mjs': 'ours', 'src/judge.test.mjs': 'ours' };
+
+  test('the candidate paths without package.json or node_modules, the protected files, the empty folders', async () => {
+    const { result, plan, candidate } = await laid(config, { base: start, protect });
+    assert.equal(result.status, 'passed', result.setupReason);
+    assert.deepEqual(listed(candidate),
+      ['lib/one.mjs', 'package.json', 'src/a.ts', 'src/judge.test.mjs', 'test/cart.test.mjs']);
+    assert.equal(readFileSync(path.join(candidate, 'src/judge.test.mjs'), 'utf8'), 'ours');
+    assert.equal(readFileSync(path.join(candidate, 'package.json'), 'utf8'), '{}');
+    for (const folder of ['dist', 'src/gen', 'node_modules/.cache']) {
+      assert.deepEqual(readdirSync(path.join(candidate, folder)), [], folder);
+    }
+    const tmpfs = plan.createArgv.filter((value, i) => plan.createArgv[i - 1] === '--tmpfs');
+    assert.deepEqual(tmpfs.slice(1), ['dist', 'src/gen', 'node_modules/.cache'].map((folder) =>
+      `/candidate/${folder}:rw,nosuid,nodev,noexec,size=2147483648,uid=1000,gid=1000,mode=0755`));
+    assert.equal(plan.createArgv[plan.createArgv.indexOf('--mount') + 1],
+      `type=bind,src=${candidate},dst=/candidate,readonly`);
+  });
+
+  test('a protected file and a written folder win over a file, a folder or a link in the way', async () => {
+    const { result, candidate } = await laid({ candidate: ['src'], commands: [making('src/out/gen')] }, {
+      base: { ...BASE, 'src/out': 'a file', 'src/tests': 'a file', 'src/case.mjs/x': 'a folder' },
+      links: { 'src/conf': '.' },
+      protect: { 'src/tests/one.mjs': '1', 'src/case.mjs': '2', 'src/conf/c.json': '3' },
+    });
+    assert.equal(result.status, 'passed', result.setupReason);
+    assert.deepEqual(listed(candidate), ['src/a.ts', 'src/case.mjs', 'src/conf/c.json', 'src/tests/one.mjs']);
+    assert.deepEqual(readdirSync(path.join(candidate, 'src/out/gen')), []);
+  });
+
+  test('links of the starting commit stay, under the same rules', async () => {
+    const source = { candidate: ['src'], commands: [ok] };
+    const good = await laid(source, { links: { 'src/link.ts': 'a.ts', 'other/link': '../src' } });
+    assert.equal(good.result.status, 'passed', good.result.setupReason);
+    assert.deepEqual(listed(good.candidate), ['src/a.ts', 'src/link.ts -> a.ts']);
+    const out = await laid(source, { links: { 'src/link.ts': '../../x' } });
+    assert.match(out.result.setupReason, /leaves the project/);
+  });
+
+  test('a name Git will not store among the protected files is named', async () => {
+    const { result, plan } = await laid({ candidate: ['src'], commands: [ok] }, { protect: { 'git~1/x': 'x' } });
+    assert.equal(result.status, 'setup_required', result.logs);
+    assert.match(result.setupReason, /git~1\/x is a name Git cannot store/);
+    assert.equal(plan, null);
+  });
+
+  // A disk that takes two spellings for one name: what the check would read is not what was listed.
+  for (const [name, spelled, taken, options] of [
+    ['a saved package.json in other letters', 'Package.json', 'package.json', { changes: { 'src/Package.json': '{}' } }],
+    ['a saved node_modules with U+017F', 'node_module\u017f', 'node_modules',
+      { changes: { 'src/node_module\u017f/x/index.js': '' } }],
+    ['a written folder spelled like a protected one', 'Test', 'test',
+      { protect: { 'test/x.mjs': '1' }, config: { candidate: ['src'], commands: [making('Test/out')] } }],
+    ['two written folders of one name', 'Out', 'out', { config: { candidate: ['src'], commands: [making('out', 'Out')] } }],
+  ]) {
+    test(`never run over ${name}`, async () => {
+      const { result, plan } = await laid(options.config ?? { candidate: ['src'], commands: [ok] }, options);
+      if (!folds(spelled, taken)) return void assert.equal(result.status, 'passed', result.setupReason);
+      assert.equal(result.status, 'setup_required', `${result.status} ${result.logs}`);
+      assert.match(result.setupReason, /spelled differently/);
       assert.equal(plan, null);
     });
   }
 
-  test('the container carries the label its owner gave', async () => {
-    const { plan } = await prepare(BASE, undefined, { options: { containerLabel: 'io.cocurrent.checks=abc' } });
-    assert.equal(plan.createArgv[plan.createArgv.indexOf('--label') + 1], 'io.cocurrent.checks=abc');
+  test('without a check.json the assembled tree is what is mounted', async () => {
+    const { result, plan, candidate } = await prepare({ ...BASE, 'package.json': '{}' });
+    assert.equal(result.status, 'passed', result.setupReason);
+    assert.deepEqual(listed(candidate), ['package.json', 'src/a.ts']);
+    assert.equal(plan.createArgv.filter((value) => value === '--tmpfs').length, 1);
   });
 });
 
@@ -374,5 +587,32 @@ describe('what was saved is what is checked, or nothing is', () => {
   test('a file name in a reason is written out, so none of it acts where it is shown', async () => {
     const result = await refused(BASE, { 'a\u202eb\u009b/git~1': 'x\n' }, /a\\u\{202E\}b\\u\{9B\}/);
     assert.doesNotMatch(result.setupReason, /[\u202e\u009b]/);
+  });
+});
+
+describe('the saved files folder is written by another process', () => {
+  // The web server writes it; the checks service reads it. A link or a pipe put where a saved file
+  // belongs must neither read something else nor hold this process for ever.
+  for (const [what, plant] of [
+    ['a link', (at, dir) => { writeFileSync(path.join(dir, 'elsewhere'), 'export const a = 2;\n'); symlinkSync(path.join(dir, 'elsewhere'), at); }],
+    ['a pipe', (at) => execFileSync('mkfifo', [at])],
+    ['a file over 1 MiB', (at) => writeFileSync(at, 'x'.repeat((1 << 20) + 1))],
+  ]) {
+    test(`${what} where a saved file belongs is refused`, { timeout: 20_000 }, async () => {
+      const content = 'export const a = 2;\n';
+      const { result, plan } = await prepare(BASE, { 'src/a.ts': content }, { tamper: (blobsDir) => {
+        const at = path.join(blobsDir, sha256Hex(Buffer.from(content)));
+        rmSync(at);
+        plant(at, blobsDir);
+      } });
+      assert.equal(result.status, 'setup_required', result.logs);
+      assert.match(result.setupReason, /incomplete/);
+      assert.equal(plan, null);
+    });
+  }
+
+  test('the container carries the label its owner gave', async () => {
+    const { plan } = await prepare(BASE, undefined, { options: { containerLabel: 'io.cocurrent.checks=abc' } });
+    assert.equal(plan.createArgv[plan.createArgv.indexOf('--label') + 1], 'io.cocurrent.checks=abc');
   });
 });

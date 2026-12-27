@@ -4,41 +4,32 @@
  *
  * The operator writes the check profile and the approver approves it by digest. The gate below
  * (`checkProfileViolation`) accepts any profile of a shape that can be run safely: one trusted
- * harness file, a digest-pinned image, fixed isolation and bounded limits. The public profile
- * schema carries the same shape as its trusted-harness variant.
+ * harness file, a digest-pinned image, fixed isolation and bounded limits, and a `check.json` that
+ * can be run when the trusted folder has one. The public profile schema carries the same shape as
+ * its trusted-harness variant. With a `check.json` the project is laid out here (check-file.ts) and
+ * mounted read-only; without one the assembled tree is.
  *
  * What it returns are PROCESS FACTS from a trusted harness executed inside a
  * container. A candidate package script, a candidate-written result file or a
  * terminal line is never accepted as a substitute. Current-versus-historical
  * projection and criterion coverage belong to C1 and Priyanshu, not here.
  */
-import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
-import {
-  createPrivateStore,
-  importBaselineInterruptible,
-  assemble,
-  writeSnapshotCommitInterruptible,
-  comparePathsByCodePoint,
-  AdmissionError,
-} from "../proof/assembly.mjs";
-import { materializeTreeInterruptible, MaterializationError } from "./materialize-tree.ts";
-import {
-  isSafeInventoryPath,
-  unlistedEntries,
-  verifyTrustedInventoryInterruptible,
-} from "./trusted-inventory.ts";
-
-import { PreparationCancelledError, stageBoundary } from "./cooperative.ts";
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint, AdmissionError } from '../proof/assembly.mjs';
+import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
+import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
+import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
+import { LayoutError, layOut, makeFolders, readCheckFile, type CheckFile } from './check-file.ts';
 
 export type DemoStatus =
-  "passed" | "failed" | "conflict" | "setup_required" | "incomplete" | "cancelled";
+  | 'passed' | 'failed' | 'conflict' | 'setup_required' | 'incomplete' | 'cancelled';
 
 export interface DemoCheckResult {
   readonly checkId: string;
-  readonly result: "passed" | "failed" | "incomplete" | "cancelled";
+  readonly result: 'passed' | 'failed' | 'incomplete' | 'cancelled';
   readonly exitCode: number | null;
   readonly termination?: string;
 }
@@ -67,16 +58,13 @@ export interface DemoRunOptions {
   readonly trustedRoot: string;
   readonly profile: Record<string, unknown>;
   readonly imageRef: string;
-  /** `key=value` put on the container, so its owner can find it after a crash. */
-  readonly containerLabel?: string;
   /** Per-file trusted inventory from the coordinator's recorded preparation. */
   readonly trustedInventory?: readonly { path: string; sha256: string }[];
   readonly signal?: AbortSignal;
+  /** `key=value` put on the container, so its owner can find it after a crash. */
+  readonly containerLabel?: string;
   /** Injected only by tests that must not start a container. Never in the demo path. */
-  readonly containerRunner?: (
-    plan: ContainerPlan,
-    signal?: AbortSignal,
-  ) => ContainerOutcome | Promise<ContainerOutcome>;
+  readonly containerRunner?: (plan: ContainerPlan, signal?: AbortSignal) => ContainerOutcome | Promise<ContainerOutcome>;
 }
 
 export interface ContainerPlan {
@@ -104,94 +92,71 @@ const SHA256_HEX = /^[a-f0-9]{64}$/;
 
 /** Official Node 24.20.0 bookworm-slim platform manifests; not OCI index digests. */
 export const DEMO_NODE_IMAGES: Readonly<Record<string, string>> = Object.freeze({
-  "linux/arm64": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
-  "linux/amd64": "sha256:6642ef280aebc09c4541bee0b15c9f89f0f3f3c247ddee79ae1d37eddfdcbbaa",
+  'linux/arm64': 'sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb',
+  'linux/amd64': 'sha256:6642ef280aebc09c4541bee0b15c9f89f0f3f3c247ddee79ae1d37eddfdcbbaa',
 });
 
 /** Compare observed Docker metadata; this helper does not itself inspect a host. */
-export function demoRuntimeViolation(
-  platform: string,
-  daemon: string,
-  image: string,
-): string | null {
-  const normalizedDaemon = daemon
-    .trim()
-    .replace(/\/aarch64$/, "/arm64")
-    .replace(/\/x86_64$/, "/amd64");
+export function demoRuntimeViolation(platform: string, daemon: string, image: string): string | null {
+  const normalizedDaemon = daemon.trim().replace(/\/aarch64$/, '/arm64').replace(/\/x86_64$/, '/amd64');
   if (!Object.hasOwn(DEMO_NODE_IMAGES, platform)) {
-    return `unsupported platform ${platform}; the operator needs to use ${Object.keys(DEMO_NODE_IMAGES).join(" or ")}`;
+    return `unsupported platform ${platform}; the operator needs to use ${Object.keys(DEMO_NODE_IMAGES).join(' or ')}`;
   }
   if (normalizedDaemon !== platform) {
-    return (
-      `the server's Docker daemon runs ${normalizedDaemon || "an unknown platform"} and the check asks for ` +
-      `${platform}; the operator needs to write the check for the server's platform`
-    );
+    return `the server's Docker daemon runs ${normalizedDaemon || 'an unknown platform'} and the check asks for `
+      + `${platform}; the operator needs to write the check for the server's platform`;
   }
   if (image.trim() !== platform) {
-    return (
-      `the check image is built for ${image.trim()} and the check asks for ${platform}; ` +
-      "the operator needs to build the image for that platform"
-    );
+    return `the check image is built for ${image.trim()} and the check asks for ${platform}; `
+      + 'the operator needs to build the image for that platform';
   }
   return null;
 }
 
 /** A UTF-8 prefix that never splits a code point or exceeds its byte budget. */
 function utf8Prefix(value: string, maxBytes: number): string {
-  const bytes = Buffer.from(value, "utf8");
+  const bytes = Buffer.from(value, 'utf8');
   if (bytes.length <= maxBytes) return value;
   let end = maxBytes;
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
-  return bytes.subarray(0, end).toString("utf8");
+  return bytes.subarray(0, end).toString('utf8');
 }
 
-function publicLogs(
-  stdout: string,
-  stderr: string,
-  maxBytes: number,
-  truncated = false,
-  cleanupFailed = false,
-): string {
-  const body = [stdout, stderr].filter((s) => s.length > 0).join("\n");
-  const cleanup = cleanupFailed
-    ? "\n[container cleanup did not complete; see the owned container id]"
-    : "";
-  const clipped = truncated || Buffer.byteLength(body + cleanup, "utf8") > maxBytes;
-  const suffix = (clipped ? "\n[output truncated at the configured cap]" : "") + cleanup;
+function publicLogs(stdout: string, stderr: string, maxBytes: number, truncated = false, cleanupFailed = false): string {
+  const body = [stdout, stderr].filter((s) => s.length > 0).join('\n');
+  const cleanup = cleanupFailed ? '\n[container cleanup did not complete; see the owned container id]' : '';
+  const clipped = truncated || Buffer.byteLength(body + cleanup, 'utf8') > maxBytes;
+  const suffix = (clipped ? '\n[output truncated at the configured cap]' : '') + cleanup;
   // Very small caller budgets still have an explicit clipping indication.
-  if (Buffer.byteLength(suffix, "utf8") > maxBytes) return maxBytes >= 11 ? "[truncated]" : "!";
-  return utf8Prefix(body, maxBytes - Buffer.byteLength(suffix, "utf8")) + suffix;
+  if (Buffer.byteLength(suffix, 'utf8') > maxBytes) return maxBytes >= 11 ? '[truncated]' : '!';
+  return utf8Prefix(body, maxBytes - Buffer.byteLength(suffix, 'utf8')) + suffix;
 }
 
 export class DemoRunnerError extends Error {
   public readonly code: string;
   constructor(code: string, message: string) {
     super(message);
-    this.name = "DemoRunnerError";
+    this.name = 'DemoRunnerError';
     this.code = code;
   }
 }
 
 /** Canonical JSON per docs/CONTRACTS.md: sorted keys, no whitespace, integers only. */
 function canonicalJson(value: unknown): string {
-  if (value === null || typeof value === "boolean" || typeof value === "string")
-    return JSON.stringify(value);
-  if (typeof value === "number") {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') {
     if (!Number.isInteger(value)) throw new TypeError(`non-integer number: ${value}`);
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (typeof value === "object") {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (typeof value === 'object') {
     const record = value as Record<string, unknown>;
-    return `{${Object.keys(record)
-      .toSorted()
-      .map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`)
-      .join(",")}}`;
+    return `{${Object.keys(record).toSorted().map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(',')}}`;
   }
   throw new TypeError(`unsupported canonical type: ${typeof value}`);
 }
 
-const sha256Hex = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+const sha256Hex = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
 /**
  * Candidate identity, matching the shared `candidateDigest(job)` pre-image.
@@ -200,31 +165,20 @@ const sha256Hex = (bytes: Buffer): string => createHash("sha256").update(bytes).
  * are ordered by sessionId because ordering is part of the identity contract.
  */
 export function demoCandidateDigest(job: Record<string, unknown>): string {
-  const participants = [...((job.participants as Record<string, unknown>[]) ?? [])]
-    .toSorted((a, b) =>
-      String(a.sessionId) < String(b.sessionId)
-        ? -1
-        : String(a.sessionId) > String(b.sessionId)
-          ? 1
-          : 0,
-    )
+  const participants = ([...(job.participants as Record<string, unknown>[] ?? [])])
+    .toSorted((a, b) => String(a.sessionId) < String(b.sessionId) ? -1 : String(a.sessionId) > String(b.sessionId) ? 1 : 0)
     .map((p) => ({ sessionId: p.sessionId, manifestHash: p.manifestHash, sequence: p.sequence }));
-  return sha256Hex(
-    Buffer.from(
-      canonicalJson({
-        policyVersion: job.policyVersion,
-        projectId: job.projectId,
-        epochId: job.epochId,
-        baseCommit: job.baseCommit,
-        specRevision: job.specRevision,
-        checkProfileDigest: job.checkProfileDigest,
-        runnerImageDigest: job.runnerImageDigest,
-        imageIdentityKind: job.imageIdentityKind,
-        participants,
-      }),
-      "utf8",
-    ),
-  );
+  return sha256Hex(Buffer.from(canonicalJson({
+    policyVersion: job.policyVersion,
+    projectId: job.projectId,
+    epochId: job.epochId,
+    baseCommit: job.baseCommit,
+    specRevision: job.specRevision,
+    checkProfileDigest: job.checkProfileDigest,
+    runnerImageDigest: job.runnerImageDigest,
+    imageIdentityKind: job.imageIdentityKind,
+    participants,
+  }), 'utf8'));
 }
 
 /**
@@ -243,9 +197,8 @@ export function demoCheckProfilePreImage(profile: Record<string, unknown>): stri
     executable: c.executable,
     argv: [...(c.argv as string[])],
     cwd: c.cwd,
-    acceptanceIds: [...(c.acceptanceIds as string[])].toSorted((a, b) =>
-      comparePathsByCodePoint(a, b),
-    ),
+    acceptanceIds: [...(c.acceptanceIds as string[])]
+      .toSorted((a, b) => comparePathsByCodePoint(a, b)),
   }));
   return canonicalJson({
     schemaVersion: profile.schemaVersion,
@@ -259,7 +212,7 @@ export function demoCheckProfilePreImage(profile: Record<string, unknown>): stri
 
 /** Lowercase hex SHA-256 of the check-profile pre-image. */
 export function demoCheckProfileDigest(profile: Record<string, unknown>): string {
-  return sha256Hex(Buffer.from(demoCheckProfilePreImage(profile), "utf8"));
+  return sha256Hex(Buffer.from(demoCheckProfilePreImage(profile), 'utf8'));
 }
 
 /**
@@ -277,112 +230,123 @@ export const CHECK_LIMIT_RANGES = Object.freeze({
 
 /** What isolates the container. A check states these and cannot change them. */
 const ISOLATION = Object.freeze({
-  network: "none",
-  user: "1000:1000",
-  readOnlyRootfs: "true",
-  capDrop: "ALL",
-  noNewPrivileges: "true",
-  candidateMount: "read-only",
-  trustedMount: "read-only",
+  network: 'none', user: '1000:1000',
+  readOnlyRootfs: 'true', capDrop: 'ALL', noNewPrivileges: 'true',
+  candidateMount: 'read-only', trustedMount: 'read-only',
 });
 
 const NAME = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
 const HARNESS = /^\/checks\/(?!.*\.\.)[A-Za-z0-9._/-]+\.mjs$/;
 
-const operator = (what: string): string =>
-  `the check ${what}; the operator needs to change the check file` +
-  " and the approver needs to approve it again";
+const operator = (what: string): string => `the check ${what}; the operator needs to change the check file`
+  + ' and the approver needs to approve it again';
+
+/** The trusted file that makes the runner lay the project out. */
+const CHECK_FILE = 'check.json';
+
+/** Where the protected files lie in the project, by their path in the trusted folder. */
+const guardedPaths = (inventory: readonly { path: string }[]): string[] =>
+  inventory.filter((file) => file.path.startsWith('protected/')).map((file) => file.path.slice('protected/'.length));
+
+/** The check.json of a trusted folder, or why it cannot be run; null when the folder has none. */
+function readTrustedCheck(
+  inventory: readonly { path: string; sha256: string }[], content: Buffer | string | undefined,
+): CheckFile | string | null {
+  const listed = inventory.find((file) => file.path === CHECK_FILE);
+  if (listed === undefined) return null;
+  if (content === undefined || sha256Hex(Buffer.from(content)) !== listed.sha256) {
+    return 'the check.json on the server is missing or is not the approved one; the operator needs to restore it';
+  }
+  const check = readCheckFile(String(content), guardedPaths(inventory));
+  return typeof check === 'string' ? operator(`cannot run its check.json: ${check}`) : check;
+}
 
 /**
  * Whether this runner can run a check safely. Exported so a server can refuse at startup what the
  * runner would refuse at the first run; it looks at nothing but its arguments, so it cannot see
- * the files on disk, the Docker daemon or the image.
+ * the files on disk, the Docker daemon or the image. `checkFile` is the content of the trusted
+ * folder's `check.json`, needed when the inventory lists one.
  *
  * This is a refusal gate, not an approval: the approver approves the profile's digest.
  *
  * @returns null, or what to change and who can.
  */
 export function checkProfileViolation(
-  profile: unknown,
-  imageRef: string,
-  inventory: readonly { path: string; sha256: string }[],
+  profile: unknown, imageRef: string, inventory: readonly { path: string; sha256: string }[],
+  checkFile?: Buffer | string,
+): string | null {
+  const shape = shapeViolation(profile, imageRef, inventory);
+  if (shape !== null) return shape;
+  const check = readTrustedCheck(inventory, checkFile);
+  return typeof check === 'string' ? check : null;
+}
+
+/** Everything of the gate that needs no file's content. */
+function shapeViolation(
+  profile: unknown, imageRef: string, inventory: readonly { path: string; sha256: string }[],
 ): string | null {
   const check = (profile ?? {}) as Record<string, unknown>;
   if (!Array.isArray(inventory) || inventory.length === 0) {
-    return "the check has no list of trusted files; the operator needs to add one to the server settings";
+    return 'the check has no list of trusted files; the operator needs to add one to the server settings';
   }
   const paths = new Set<string>();
   for (const file of inventory) {
-    if (
-      !isSafeInventoryPath(file?.path) ||
-      !SHA256_HEX.test(String(file.sha256)) ||
-      paths.has(file.path)
-    ) {
+    if (!isSafeInventoryPath(file?.path) || !SHA256_HEX.test(String(file.sha256)) || paths.has(file.path)) {
       // Not the entry itself: a bad one can be a path of the server.
-      return (
-        `the check's list of trusted files has a bad or repeated entry (number ${paths.size + 1}); ` +
-        "the operator needs to rebuild the list"
-      );
+      return `the check's list of trusted files has a bad or repeated entry (number ${paths.size + 1}); `
+        + 'the operator needs to rebuild the list';
+    }
+    // A disk that folds case would find these where the runner, which matches them exactly, does not.
+    const spelled = file.path.toUpperCase().toLowerCase();
+    if ((spelled === 'check.json' && file.path !== CHECK_FILE)
+        || (spelled.startsWith('protected/') && !file.path.startsWith('protected/'))) {
+      return 'the trusted files spell check.json or protected/ with other letters; the operator needs to rename them';
     }
     paths.add(file.path);
   }
 
   const commands = check.commands as Record<string, unknown>[] | undefined;
-  if (!Array.isArray(commands) || commands.length !== 1)
-    return operator("must have exactly one command");
+  if (!Array.isArray(commands) || commands.length !== 1) return operator('must have exactly one command');
   const command = (commands[0] ?? {}) as Record<string, unknown>;
-  if (typeof command.checkId !== "string" || !NAME.test(command.checkId))
-    return operator("needs a valid checkId");
-  if (command.executable !== "/usr/local/bin/node") return operator("must run /usr/local/bin/node");
+  if (typeof command.checkId !== 'string' || !NAME.test(command.checkId)) return operator('needs a valid checkId');
+  if (command.executable !== '/usr/local/bin/node') return operator('must run /usr/local/bin/node');
   const argv = command.argv as unknown[] | undefined;
-  if (
-    !Array.isArray(argv) ||
-    argv.length !== 3 ||
-    argv[1] !== "--candidate" ||
-    argv[2] !== "/candidate" ||
-    typeof argv[0] !== "string" ||
-    !HARNESS.test(argv[0])
-  ) {
-    return operator("arguments must be a .mjs harness under /checks, then --candidate /candidate");
+  if (!Array.isArray(argv) || argv.length !== 3 || argv[1] !== '--candidate' || argv[2] !== '/candidate'
+      || typeof argv[0] !== 'string' || !HARNESS.test(argv[0])) {
+    return operator('arguments must be a .mjs harness under /checks, then --candidate /candidate');
   }
-  if (!paths.has(argv[0].slice("/checks/".length)))
-    return operator(`harness ${argv[0]} is not one of the trusted files`);
-  if (command.cwd !== ".") return operator('cwd must be "."');
+  if (!paths.has(argv[0].slice('/checks/'.length))) return operator(`harness ${argv[0]} is not one of the trusted files`);
+  if (command.cwd !== '.') return operator('cwd must be "."');
   const acceptance = command.acceptanceIds as unknown[] | undefined;
-  if (
-    !Array.isArray(acceptance) ||
-    acceptance.length === 0 ||
-    acceptance.some((id) => typeof id !== "string" || !NAME.test(id)) ||
-    new Set(acceptance).size !== acceptance.length
-  ) {
-    return operator("needs at least one valid acceptance id and no id twice");
+  if (!Array.isArray(acceptance) || acceptance.length === 0
+      || acceptance.some((id) => typeof id !== 'string' || !NAME.test(id))
+      || new Set(acceptance).size !== acceptance.length) {
+    return operator('needs at least one valid acceptance id and no id twice');
   }
 
   const limits = (check.limits ?? {}) as Record<string, unknown>;
   if (!Object.hasOwn(DEMO_NODE_IMAGES, String(limits.platform))) {
-    return operator(`platform must be ${Object.keys(DEMO_NODE_IMAGES).join(" or ")}`);
+    return operator(`platform must be ${Object.keys(DEMO_NODE_IMAGES).join(' or ')}`);
   }
   for (const [key, expected] of Object.entries(ISOLATION)) {
     if (limits[key] !== expected) return operator(`must set ${key} to ${expected}`);
   }
   for (const [key, [min, max]] of Object.entries(CHECK_LIMIT_RANGES)) {
     const value = limits[key];
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
       return operator(`limit ${key} must be a whole number from ${min} to ${max}`);
     }
   }
 
   const image = String(check.runnerImageDigest);
-  if (!/^sha256:[a-f0-9]{64}$/.test(image)) return operator("must pin its image by sha256 digest");
+  if (!/^sha256:[a-f0-9]{64}$/.test(image)) return operator('must pin its image by sha256 digest');
   // A leading dash would reach `docker create` as an option.
   if (!/^[^-@\s][^@\s]*@sha256:[a-f0-9]{64}$/.test(imageRef) || !imageRef.endsWith(`@${image}`)) {
-    return (
-      `the server's check image (imageRef) is not the image the check pins (${image}); ` +
-      "the operator needs to make the two agree"
-    );
+    return `the server's check image (imageRef) is not the image the check pins (${image}); `
+      + 'the operator needs to make the two agree';
   }
   if (demoFixtureDigest(inventory) !== check.fixtureDigest) {
-    return operator("fixtureDigest does not match the trusted files");
+    return operator('fixtureDigest does not match the trusted files');
   }
   return null;
 }
@@ -390,39 +354,26 @@ export function checkProfileViolation(
 /** The demo-local aggregate fixture digest, bound to the profile. */
 export function demoFixtureDigest(files: readonly { path: string; sha256: string }[]): string {
   const ordered = [...files].toSorted((a, b) =>
-    Buffer.compare(Buffer.from(a.path, "utf8"), Buffer.from(b.path, "utf8")),
-  );
-  return sha256Hex(
-    Buffer.from(
-      canonicalJson({
-        version: "demo-trusted-inventory-1",
-        files: ordered.map((f) => ({ path: f.path, sha256: f.sha256 })),
-      }),
-      "utf8",
-    ),
-  );
+    Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8')));
+  return sha256Hex(Buffer.from(canonicalJson({
+    version: 'demo-trusted-inventory-1',
+    files: ordered.map((f) => ({ path: f.path, sha256: f.sha256 })),
+  }), 'utf8'));
 }
 
 /**
  * File names and other people's text with every control and direction character written out, so
  * none of it acts on the page or terminal that shows a reason.
  */
-const visible = (text: string): string =>
-  text.replace(
-    /(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu,
-    (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
-  );
+const visible = (text: string): string => text.replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu,
+  (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
 
 /** An error as its author worded it, Git's included. FOR THE LOGS ONLY: it can name server folders. */
 const ownWords = (error: unknown): string =>
-  `${String(error)} ${(error as { detail?: { stderr?: string } })?.detail?.stderr ?? ""}`.trim();
+  `${String(error)} ${(error as { detail?: { stderr?: string } })?.detail?.stderr ?? ''}`.trim();
 
 /** The largest project a check accepts. */
-const TREE_LIMITS = Object.freeze({
-  maxFiles: 50_000,
-  maxFileBytes: 25 << 20,
-  maxTotalBytes: 1 << 30,
-});
+const TREE_LIMITS = Object.freeze({ maxFiles: 50_000, maxFileBytes: 25 << 20, maxTotalBytes: 1 << 30 });
 
 /**
  * A saved file's bytes. Never through a link and never from a pipe or a device, which a writer of
@@ -434,10 +385,7 @@ function readBlob(path: string): Buffer {
     const stat = fstatSync(fd);
     // 1 MiB is the overlay's cap on one saved file.
     if (!stat.isFile() || stat.size > 1 << 20) {
-      throw new DemoRunnerError(
-        "blob_not_a_saved_file",
-        "a saved file is not a file of at most 1 MiB",
-      );
+      throw new DemoRunnerError('blob_not_a_saved_file', 'a saved file is not a file of at most 1 MiB');
     }
     return readFileSync(fd);
   } finally {
@@ -450,45 +398,33 @@ function readBlob(path: string): Buffer {
 const BLOB_BATCH_SIZE = 32;
 
 function* loadBlobsSteps(
-  manifest: Record<string, unknown>,
-  blobsDir: string,
+  manifest: Record<string, unknown>, blobsDir: string,
 ): Generator<number, Map<string, Buffer>, undefined> {
   const blobs = new Map<string, Buffer>();
   let read = 0;
-  for (const entry of (manifest.files as Record<string, unknown>[]) ?? []) {
-    if (entry.operation !== "upsert") continue;
+  for (const entry of (manifest.files as Record<string, unknown>[] ?? [])) {
+    if (entry.operation !== 'upsert') continue;
     // Reading and digesting every blob of a large snapshot in one burst held
     // the loop just as admission did.
     if (read > 0 && read % BLOB_BATCH_SIZE === 0) yield read;
     read += 1;
     const digest = String(entry.sha256);
     if (!SHA256_HEX.test(digest)) {
-      throw new DemoRunnerError(
-        "blob_digest_malformed",
-        `${String(entry.path)} declares a malformed sha256`,
-      );
+      throw new DemoRunnerError('blob_digest_malformed', `${String(entry.path)} declares a malformed sha256`);
     }
     let bytes: Buffer;
     try {
       bytes = readBlob(join(blobsDir, digest));
     } catch (error) {
       if (error instanceof DemoRunnerError) throw error;
-      throw new DemoRunnerError(
-        "blob_missing",
-        `blob ${digest} for ${String(entry.path)} is not on the server`,
-      );
+      throw new DemoRunnerError('blob_missing', `blob ${digest} for ${String(entry.path)} is not on the server`);
     }
     if (sha256Hex(bytes) !== digest) {
-      throw new DemoRunnerError(
-        "blob_digest_mismatch",
-        `blob ${digest} content does not hash to its name`,
-      );
+      throw new DemoRunnerError('blob_digest_mismatch', `blob ${digest} content does not hash to its name`);
     }
     if (bytes.byteLength !== Number(entry.size)) {
-      throw new DemoRunnerError(
-        "blob_size_mismatch",
-        `${String(entry.path)} declares ${String(entry.size)} bytes, blob holds ${bytes.byteLength}`,
-      );
+      throw new DemoRunnerError('blob_size_mismatch',
+        `${String(entry.path)} declares ${String(entry.size)} bytes, blob holds ${bytes.byteLength}`);
     }
     blobs.set(digest, bytes);
   }
@@ -497,75 +433,48 @@ function* loadBlobsSteps(
 
 /** Read and verify a snapshot's blobs, yielding to the event loop periodically. */
 async function loadBlobsInterruptible(
-  manifest: Record<string, unknown>,
-  blobsDir: string,
-  signal?: AbortSignal,
+  manifest: Record<string, unknown>, blobsDir: string, signal?: AbortSignal,
 ): Promise<Map<string, Buffer>> {
   const steps = loadBlobsSteps(manifest, blobsDir);
   let step = steps.next();
   while (step.done !== true) {
-    await stageBoundary(signal, "blob loading");
+    await stageBoundary(signal, 'blob loading');
     step = steps.next();
   }
   return step.value;
 }
 
 function dockerCreateArgv(options: {
-  imageRef: string;
-  name: string;
-  platform: string;
-  candidateDir: string;
-  trustedRoot: string;
-  profile: Record<string, unknown>;
-  label: string | undefined;
+  imageRef: string; name: string; platform: string; candidateDir: string; trustedRoot: string;
+  profile: Record<string, unknown>; writable: readonly string[]; label: string | undefined;
 }): string[] {
   const limits = options.profile.limits as Record<string, unknown>;
-  const command = (options.profile.commands as Record<string, unknown>[])[0] as Record<
-    string,
-    unknown
-  >;
+  const command = (options.profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
   return [
-    "docker",
-    "create",
-    "--pull",
-    "never",
+    'docker', 'create', '--pull', 'never',
     // Nothing the image declares runs beside the harness, and output is not also written to the
     // daemon's log, which a check that floods for minutes would fill.
-    "--no-healthcheck",
-    "--log-driver",
-    "none",
-    "--name",
-    options.name,
-    ...(options.label === undefined ? [] : ["--label", options.label]),
-    "--platform",
-    options.platform,
-    "--network",
-    String(limits.network ?? "none"),
-    "--user",
-    String(limits.user ?? "1000:1000"),
-    "--workdir",
-    "/checks",
-    "--read-only",
-    "--cap-drop",
-    "ALL",
-    "--security-opt",
-    "no-new-privileges",
-    "--memory",
-    String(limits.memoryBytes),
-    "--memory-swap",
-    String(limits.memoryBytes),
-    "--cpus",
-    String(limits.cpus ?? 1),
-    "--pids-limit",
-    String(limits.pids ?? 64),
-    "--tmpfs",
-    `/tmp:rw,nosuid,nodev,noexec,size=${String(limits.tmpfsBytes)},mode=1777`,
-    "--mount",
-    `type=bind,src=${options.candidateDir},dst=/candidate,readonly`,
-    "--mount",
-    `type=bind,src=${options.trustedRoot},dst=/checks,readonly`,
-    "--entrypoint",
-    String(command.executable),
+    '--no-healthcheck', '--log-driver', 'none',
+    '--name', options.name,
+    ...(options.label === undefined ? [] : ['--label', options.label]),
+    '--platform', options.platform,
+    '--network', String(limits.network ?? 'none'),
+    '--user', String(limits.user ?? '1000:1000'),
+    '--workdir', '/checks',
+    '--read-only',
+    '--cap-drop', 'ALL',
+    '--security-opt', 'no-new-privileges',
+    '--memory', String(limits.memoryBytes),
+    '--memory-swap', String(limits.memoryBytes),
+    '--cpus', String(limits.cpus ?? 1),
+    '--pids-limit', String(limits.pids ?? 64),
+    '--tmpfs', `/tmp:rw,nosuid,nodev,noexec,size=${String(limits.tmpfsBytes)},mode=1777`,
+    '--mount', `type=bind,src=${options.candidateDir},dst=/candidate,readonly`,
+    // On top of the read-only project: the only places in it a check can write.
+    ...options.writable.flatMap((folder) => ['--tmpfs', `/candidate/${folder}:rw,nosuid,nodev,noexec,`
+      + `size=${String(limits.tmpfsBytes)},uid=1000,gid=1000,mode=0755`]),
+    '--mount', `type=bind,src=${options.trustedRoot},dst=/checks,readonly`,
+    '--entrypoint', String(command.executable),
     options.imageRef,
     ...(command.argv as string[]),
   ];
@@ -578,27 +487,12 @@ function dockerCreateArgv(options: {
  * an AbortController scheduled by the caller could never fire and an embedding
  * HTTP server would stall. Every docker invocation here is asynchronous.
  */
-function docker(
-  args: string[],
-  timeoutMs = 20_000,
-  maxBytes = 1 << 20,
-  giveUp?: AbortSignal,
-): Promise<{
-  status: number | null;
-  stdout: Buffer;
-  stderr: Buffer;
-  timedOut: boolean;
-  truncated: boolean;
+function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20, giveUp?: AbortSignal): Promise<{
+  status: number | null; stdout: Buffer; stderr: Buffer; timedOut: boolean; truncated: boolean;
 }> {
   return new Promise((resolve) => {
-    const child = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
-    giveUp?.addEventListener(
-      "abort",
-      () => {
-        child.kill("SIGKILL");
-      },
-      { once: true },
-    );
+    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    giveUp?.addEventListener('abort', () => { child.kill('SIGKILL'); }, { once: true });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let retainedBytes = 0;
@@ -608,7 +502,7 @@ function docker(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL"); // only this CLI process; the container is handled by id
+      child.kill('SIGKILL'); // only this CLI process; the container is handled by id
     }, timeoutMs);
 
     const retain = (target: Buffer[], chunk: Buffer): void => {
@@ -617,23 +511,17 @@ function docker(
       retainedBytes += length;
       if (length < chunk.byteLength) truncated = true;
     };
-    child.stdout.on("data", (chunk: Buffer) => retain(out, chunk));
-    child.stderr.on("data", (chunk: Buffer) => retain(err, chunk));
+    child.stdout.on('data', (chunk: Buffer) => retain(out, chunk));
+    child.stderr.on('data', (chunk: Buffer) => retain(err, chunk));
 
     const finish = (status: number | null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({
-        status,
-        stdout: Buffer.concat(out),
-        stderr: Buffer.concat(err),
-        timedOut,
-        truncated,
-      });
+      resolve({ status, stdout: Buffer.concat(out), stderr: Buffer.concat(err), timedOut, truncated });
     };
-    child.once("error", () => finish(null));
-    child.once("close", (code) => finish(code));
+    child.once('error', () => finish(null));
+    child.once('close', (code) => finish(code));
   });
 }
 
@@ -648,60 +536,41 @@ const isAborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
 
 /** The outcome reported when cancellation lands before any container exists. */
 const cancelledBeforeStart = (): ContainerOutcome => ({
-  started: false,
-  exitCode: null,
-  stdout: "",
-  stderr: "",
-  termination: "cancelled",
-  truncated: false,
-  containerId: null,
-  cleanupFailed: false,
+  started: false, exitCode: null, stdout: '', stderr: '', termination: 'cancelled',
+  truncated: false, containerId: null, cleanupFailed: false,
 });
+
+/** Whether an image's configuration, as JSON, declares a volume. Unreadable counts as declaring one. */
+function declaresVolume(config: string): boolean {
+  try {
+    return Object.keys((JSON.parse(config) as { Volumes?: object | null } | null)?.Volumes ?? {}).length > 0;
+  } catch {
+    return true;
+  }
+}
 
 /**
  * Why this image cannot run a check here, or null: what Docker says about the daemon and the image.
  * `reason` may be shown to a customer; `detail` is Docker's own words, for the logs.
  */
 export async function imageViolation(
-  platform: string,
-  imageRef: string,
+  platform: string, imageRef: string,
 ): Promise<{ reason: string; detail: string } | null> {
-  const daemon = await docker(["info", "--format", "{{.OSType}}/{{.Architecture}}"]);
+  const daemon = await docker(['info', '--format', '{{.OSType}}/{{.Architecture}}']);
   // The whole of .Config: an image with no volume may not have the key at all.
-  const image = await docker([
-    "image",
-    "inspect",
-    "--format",
-    "{{.Os}}/{{.Architecture}} {{json .Config}}",
-    imageRef,
-  ]);
-  const [imagePlatform = "", config = ""] = image.stdout.toString("utf8").trim().split(/ (.*)/s);
-  const reason =
-    daemon.status !== 0 || image.status !== 0
-      ? "Docker or the check image is not available on the server; the operator needs to start Docker and load the image"
-      : (demoRuntimeViolation(platform, daemon.stdout.toString("utf8"), imagePlatform) ??
-        // A declared volume is a writable disk inside an otherwise read-only container.
-        (declaresVolume(config)
-          ? "the check image declares a volume, which would be writable; the operator needs to build it without VOLUME"
-          : null));
+  const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config}}',
+    imageRef]);
+  const [imagePlatform = '', config = ''] = image.stdout.toString('utf8').trim().split(/ (.*)/s);
+  const reason = daemon.status !== 0 || image.status !== 0
+    ? 'Docker or the check image is not available on the server; the operator needs to start Docker and load the image'
+    : demoRuntimeViolation(platform, daemon.stdout.toString('utf8'), imagePlatform)
+      // A declared volume is a writable disk inside an otherwise read-only container.
+      ?? (declaresVolume(config)
+        ? 'the check image declares a volume, which would be writable; the operator needs to build it without VOLUME'
+        : null);
   return reason === null
     ? null
-    : {
-        reason,
-        detail: `${daemon.stderr.toString("utf8")}${image.stderr.toString("utf8")}`.slice(0, 2000),
-      };
-}
-
-/** Whether an image's configuration, as JSON, declares a volume. Unreadable counts as declaring one. */
-function declaresVolume(config: string): boolean {
-  try {
-    return (
-      Object.keys((JSON.parse(config) as { Volumes?: object | null } | null)?.Volumes ?? {})
-        .length > 0
-    );
-  } catch {
-    return true;
-  }
+    : { reason, detail: `${daemon.stderr.toString('utf8')}${image.stderr.toString('utf8')}`.slice(0, 2000) };
 }
 
 /**
@@ -716,46 +585,31 @@ function declaresVolume(config: string): boolean {
 async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<ContainerOutcome> {
   const refused = await imageViolation(plan.platform, plan.imageRef);
   if (refused !== null) {
-    return {
-      ...cancelledBeforeStart(),
-      termination: "setup_required",
-      stderr: refused.reason,
-      stdout: refused.detail,
-    };
+    return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: refused.reason,
+      stdout: refused.detail };
   }
   // Cancellation is observed from the very first instant, not only once the
   // container exists. An abort can land while the candidate is still being
   // assembled, or while `docker create` is in flight; in both cases a listener
   // registered later would never fire, so a flag is armed up front.
   let aborted = isAborted(signal);
-  const markAborted = (): void => {
-    aborted = true;
-  };
-  signal?.addEventListener("abort", markAborted, { once: true });
+  const markAborted = (): void => { aborted = true; };
+  signal?.addEventListener('abort', markAborted, { once: true });
 
   if (aborted) {
-    signal?.removeEventListener("abort", markAborted);
+    signal?.removeEventListener('abort', markAborted);
     return cancelledBeforeStart();
   }
 
   const created = await docker([...plan.createArgv].slice(1));
-  const containerId = created.stdout.toString("utf8").trim();
+  const containerId = created.stdout.toString('utf8').trim();
   if (created.status !== 0 || containerId.length === 0) {
-    signal?.removeEventListener("abort", markAborted);
+    signal?.removeEventListener('abort', markAborted);
     // A CLI that was cut off may have left the daemon to create it all the same.
-    await docker(
-      ["rm", "-f", plan.createArgv[plan.createArgv.indexOf("--name") + 1] as string],
-      15_000,
-    );
+    await docker(['rm', '-f', plan.createArgv[plan.createArgv.indexOf('--name') + 1] as string], 15_000);
     return {
-      started: false,
-      exitCode: null,
-      stdout: "",
-      stderr: created.stderr.toString("utf8").slice(0, 2000),
-      termination: "create_failed",
-      truncated: false,
-      containerId: null,
-      cleanupFailed: false,
+      started: false, exitCode: null, stdout: '', stderr: created.stderr.toString('utf8').slice(0, 2000),
+      termination: 'create_failed', truncated: false, containerId: null, cleanupFailed: false,
     };
   }
 
@@ -771,8 +625,8 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
     if (ending === null) {
       termination = reason;
       ending = (async () => {
-        await docker(["stop", "--time", String(Math.ceil(plan.graceMs / 1000)), containerId], 8000);
-        await docker(["rm", "-f", containerId], 15_000);
+        await docker(['stop', '--time', String(Math.ceil(plan.graceMs / 1000)), containerId], 8000);
+        await docker(['rm', '-f', containerId], 15_000);
         attach.abort(); // nothing is left to attach to
       })();
     }
@@ -782,49 +636,34 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   // The abort may have landed while `create` was in flight. The container now
   // exists, so it is removed rather than left behind.
   if (aborted) {
-    signal?.removeEventListener("abort", markAborted);
-    await end("cancelled");
-    const removedEarly = await docker(["rm", "-f", containerId], 15_000);
+    signal?.removeEventListener('abort', markAborted);
+    await end('cancelled');
+    const removedEarly = await docker(['rm', '-f', containerId], 15_000);
     return {
-      started: false,
-      exitCode: null,
-      stdout: "",
-      stderr: "",
-      termination: "cancelled",
-      truncated: false,
-      containerId,
-      cleanupFailed: removedEarly.status !== 0,
+      started: false, exitCode: null, stdout: '', stderr: '', termination: 'cancelled',
+      truncated: false, containerId, cleanupFailed: removedEarly.status !== 0,
     };
   }
 
-  const onAbort = (): void => {
-    void end("cancelled");
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
+  const onAbort = (): void => { void end('cancelled'); };
+  signal?.addEventListener('abort', onAbort, { once: true });
 
-  const attached = await docker(
-    ["start", "-a", containerId],
-    plan.timeoutMs,
-    plan.maxOutputBytes,
-    attach.signal,
-  );
-  signal?.removeEventListener("abort", onAbort);
-  signal?.removeEventListener("abort", markAborted);
-  if (attached.timedOut) void end("timeout");
+  const attached = await docker(['start', '-a', containerId], plan.timeoutMs, plan.maxOutputBytes, attach.signal);
+  signal?.removeEventListener('abort', onAbort);
+  signal?.removeEventListener('abort', markAborted);
+  if (attached.timedOut) void end('timeout');
   await ending;
 
   // `State.ExitCode` also reads 0 for a container that never started or is still running (the
   // attach can end early when the daemon drops it), so only an exited one has a verdict.
   const inspected = await docker(
-    ["inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.Running}}", containerId],
-    8000,
-  );
-  const [state, rawExit, rawRunning] = inspected.stdout.toString("utf8").trim().split(" ");
-  if (termination === null && state !== "exited") termination = "did_not_finish";
-  const exitCode =
-    termination === null && inspected.status === 0 ? Number.parseInt(rawExit ?? "", 10) : null;
+    ['inspect', '-f', '{{.State.Status}} {{.State.ExitCode}} {{.State.Running}}', containerId], 8000);
+  const [state, rawExit, rawRunning] = inspected.stdout.toString('utf8').trim().split(' ');
+  if (termination === null && state !== 'exited') termination = 'did_not_finish';
+  const exitCode = termination === null && inspected.status === 0
+    ? Number.parseInt(rawExit ?? '', 10) : null;
 
-  const removed = await docker(["rm", "-f", containerId], 15_000);
+  const removed = await docker(['rm', '-f', containerId], 15_000);
   // A container we removed ourselves cannot be inspected any more.
   const cleanupFailed = removed.status !== 0 || (ending === null && rawRunning === undefined);
 
@@ -832,8 +671,8 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   return {
     started: true,
     exitCode: Number.isSafeInteger(exitCode) ? exitCode : null,
-    stdout: attached.stdout.subarray(0, plan.maxOutputBytes).toString("utf8"),
-    stderr: attached.stderr.subarray(0, plan.maxOutputBytes).toString("utf8"),
+    stdout: attached.stdout.subarray(0, plan.maxOutputBytes).toString('utf8'),
+    stderr: attached.stderr.subarray(0, plan.maxOutputBytes).toString('utf8'),
     termination,
     truncated,
     containerId,
@@ -875,11 +714,8 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
     // never a check result.
     if (error instanceof PreparationCancelledError) {
       return {
-        candidateDigest: demoCandidateDigest(options.job),
-        attemptId: options.attemptId,
-        status: "cancelled",
-        checks: [],
-        logs: "",
+        candidateDigest: demoCandidateDigest(options.job), attemptId: options.attemptId,
+        status: 'cancelled', checks: [], logs: '',
       };
     }
     throw error;
@@ -888,61 +724,33 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
 
 async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunResult> {
   const {
-    job,
-    attemptId,
-    snapshots,
-    baselineRepository,
-    privateRoot,
-    trustedRoot,
-    profile,
-    imageRef,
-    signal,
+    job, attemptId, snapshots, baselineRepository, privateRoot, trustedRoot, profile, imageRef, signal,
   } = options;
 
   // Attempt identity is supplied and preserved verbatim; it is never minted here.
   const candidateDigest = demoCandidateDigest(job);
   // THE REASON REACHES THE CUSTOMER and never holds a path of this server, so it takes no words from
   // Git, Node or Docker. Those go to `detail`, which is kept in the logs for the operator.
-  const refuse = (status: DemoStatus, setupReason: string, detail = ""): DemoRunResult => ({
-    candidateDigest,
-    attemptId,
-    status,
-    checks: [],
-    logs: publicLogs(detail, "", 1 << 16),
-    setupReason: visible(setupReason),
-  });
+  const refuse = (status: DemoStatus, setupReason: string, detail = ''): DemoRunResult =>
+    ({ candidateDigest, attemptId, status, checks: [], logs: publicLogs(detail, '', 1 << 16),
+      setupReason: visible(setupReason) });
 
-  for (const [label, value] of [
-    ["work folder (privateRoot)", privateRoot],
-    ["trusted files folder (trustedRoot)", trustedRoot],
-    ["starting repository (baselineRepository)", baselineRepository],
-  ] as const) {
-    if (typeof value !== "string" || !isAbsolute(value)) {
-      return refuse(
-        "setup_required",
-        `the server's ${label} must be an absolute path; the operator needs to change it`,
-      );
+  for (const [label, value] of [['work folder (privateRoot)', privateRoot], ['trusted files folder (trustedRoot)', trustedRoot],
+    ['starting repository (baselineRepository)', baselineRepository]] as const) {
+    if (typeof value !== 'string' || !isAbsolute(value)) {
+      return refuse('setup_required', `the server's ${label} must be an absolute path; the operator needs to change it`);
     }
   }
-  if (isAborted(signal))
-    return { candidateDigest, attemptId, status: "cancelled", checks: [], logs: "" };
-  if (
-    typeof job.baseCommit !== "string" ||
-    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(job.baseCommit)
-  ) {
-    return refuse(
-      "setup_required",
-      "the room's starting commit is not a full Git commit id; the operator needs to set it again",
-    );
+  if (isAborted(signal)) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
+  if (typeof job.baseCommit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(job.baseCommit)) {
+    return refuse('setup_required',
+      "the room's starting commit is not a full Git commit id; the operator needs to set it again");
   }
 
   // The profile must be the one the job pins, for the image the job pins.
   if (String(profile.runnerImageDigest) !== String(job.runnerImageDigest)) {
-    return refuse(
-      "setup_required",
-      "the server's check names another image than the room's approved check; " +
-        "the operator needs to configure the approved one, or the approver needs to approve the new one",
-    );
+    return refuse('setup_required', "the server's check names another image than the room's approved check; "
+      + 'the operator needs to configure the approved one, or the approver needs to approve the new one');
   }
 
   // The SUPPLIED profile must be the one the job pins. Recomputing a digest over
@@ -952,89 +760,63 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   try {
     supplied = demoCheckProfileDigest(profile);
   } catch {
-    return refuse(
-      "setup_required",
-      operator("holds a value that is not a whole number or text where one belongs"),
-    );
+    return refuse('setup_required', operator('holds a value that is not a whole number or text where one belongs'));
   }
   if (supplied !== String(job.checkProfileDigest)) {
-    return refuse(
-      "setup_required",
-      "the server's check is not the one approved for this room; " +
-        "the operator needs to configure the approved one, or the approver needs to approve the new one",
-    );
+    return refuse('setup_required', "the server's check is not the one approved for this room; "
+      + 'the operator needs to configure the approved one, or the approver needs to approve the new one');
   }
 
   // The trusted inventory is an EXPLICIT caller input, from the coordinator's
   // recorded preparation. It is never guessed from a sidecar file next to the
   // trusted root: provenance must be supplied, not inferred from a path.
-  const trustedFiles = (options.trustedInventory ??
-    (profile.trustedInventory as { path: string; sha256: string }[] | undefined) ??
-    []) as { path: string; sha256: string }[];
+  const trustedFiles = (options.trustedInventory
+    ?? (profile.trustedInventory as { path: string; sha256: string }[] | undefined)
+    ?? []) as { path: string; sha256: string }[];
   // And it must still be a shape that can be run safely, however consistent the pair is.
-  const violation = checkProfileViolation(profile, imageRef, trustedFiles);
-  if (violation !== null) return refuse("setup_required", violation);
+  const violation = shapeViolation(profile, imageRef, trustedFiles);
+  if (violation !== null) return refuse('setup_required', violation);
 
-  const verification = await verifyTrustedInventoryInterruptible(trustedRoot, trustedFiles, {
-    signal,
-  });
+  const verification = await verifyTrustedInventoryInterruptible(trustedRoot, trustedFiles, { signal });
   if (!verification.verified) {
-    return refuse(
-      "setup_required",
-      "the trusted check files on the server are not the approved ones: " +
-        `${verification.observations
-          .slice(0, 5)
-          .map((o) => `${o.path} (${o.problem})`)
-          .join(", ")}; ` +
-        "the operator needs to restore them",
-      `${trustedRoot}: ${verification.observations.map((o) => `${o.path}: ${o.detail}`).join("\n")}`,
-    );
+    return refuse('setup_required',
+      'the trusted check files on the server are not the approved ones: '
+      + `${verification.observations.slice(0, 5).map((o) => `${o.path} (${o.problem})`).join(', ')}; `
+      + 'the operator needs to restore them',
+      `${trustedRoot}: ${verification.observations.map((o) => `${o.path}: ${o.detail}`).join('\n')}`);
   }
   let unlisted: string[];
   try {
     unlisted = unlistedEntries(trustedRoot, trustedFiles);
   } catch (error) {
-    return refuse(
-      "setup_required",
-      "the trusted check folder on the server cannot be read in full; " +
-        "the operator needs to look at it",
-      `${trustedRoot}: ${ownWords(error)}`,
-    );
+    return refuse('setup_required', 'the trusted check folder on the server cannot be read in full; '
+      + 'the operator needs to look at it', `${trustedRoot}: ${ownWords(error)}`);
   }
   if (unlisted.length > 0) {
-    return refuse(
-      "setup_required",
-      "the trusted check folder on the server holds what is not on the approved list: " +
-        `${unlisted.join(", ")}; the operator needs to remove it, or add it to the list and have the check approved again`,
-      `${trustedRoot}: ${unlisted.join(", ")}`,
-    );
+    return refuse('setup_required', 'the trusted check folder on the server holds what is not on the approved list: '
+      + `${unlisted.join(', ')}; the operator needs to remove it, or add it to the list and have the check approved again`,
+      `${trustedRoot}: ${unlisted.join(', ')}`);
   }
+  // Read only now: the files are known to be the listed ones, ordinary files all.
+  const check = readTrustedCheck(trustedFiles, trustedFiles.some((file) => file.path === CHECK_FILE)
+    ? readFileSync(join(trustedRoot, CHECK_FILE)) : undefined);
+  if (typeof check === 'string') return refuse('setup_required', check);
 
   // ---- private assembly, from the job's pinned baseline -----------------
   // Every stage boundary hands the event loop back, so a timer or an abort
   // delivered by the embedding server is observed DURING preparation rather
   // than only once the container stage is reached.
-  await stageBoundary(signal, "assembly");
+  await stageBoundary(signal, 'assembly');
   mkdirSync(privateRoot, { recursive: true });
-  const store = createPrivateStore(join(privateRoot, "private.git"));
+  const store = createPrivateStore(join(privateRoot, 'private.git'));
   try {
-    await importBaselineInterruptible(
-      store,
-      baselineRepository,
-      job.baseCommit,
-      job.baseCommit,
-      { projectId: String(job.projectId), epochId: String(job.epochId) },
-      signal,
-    );
+    await importBaselineInterruptible(store, baselineRepository, job.baseCommit, job.baseCommit,
+      { projectId: String(job.projectId), epochId: String(job.epochId) }, signal);
   } catch (error) {
-    if (isAborted(signal))
-      return { candidateDigest, attemptId, status: "cancelled", checks: [], logs: "" };
-    return refuse(
-      "setup_required",
-      "the room's starting commit could not be read from the server's starting " +
-        "repository; the operator needs to check that it holds that commit",
-      `${baselineRepository}: ${ownWords(error)}`,
-    );
+    if (isAborted(signal)) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
+    return refuse('setup_required', "the room's starting commit could not be read from the server's starting "
+      + 'repository; the operator needs to check that it holds that commit',
+      `${baselineRepository}: ${ownWords(error)}`);
   }
 
   // EXACT BIJECTION between the job's selected participant tuples and the
@@ -1042,17 +824,13 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   // somewhere admits an omitted participant, a duplicate, or a snapshot whose
   // session or sequence contradicts the selection. Invalid input is refused; it
   // is never repaired by inventing or dropping a participant.
-  const jobParticipants = (job.participants as Record<string, unknown>[]) ?? [];
-  if (jobParticipants.length === 0)
-    return refuse("setup_required", "no participant is selected; someone needs to join and save");
+  const jobParticipants = (job.participants as Record<string, unknown>[] ?? []);
+  if (jobParticipants.length === 0) return refuse('setup_required', 'no participant is selected; someone needs to join and save');
   const outstanding = new Map<string, number>();
   for (const p of jobParticipants) {
     const key = tupleKey(p.sessionId, p.manifestHash, p.sequence);
     if (outstanding.has(key)) {
-      return refuse(
-        "setup_required",
-        `${String(p.sessionId)} is selected more than once; the operator needs to look at the room`,
-      );
+      return refuse('setup_required', `${String(p.sessionId)} is selected more than once; the operator needs to look at the room`);
     }
     outstanding.set(key, 1);
   }
@@ -1063,27 +841,21 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
 
     // The manifest must agree with the job about the source position it claims.
     for (const [field, jobValue] of [
-      ["projectId", job.projectId],
-      ["epochId", job.epochId],
-      ["baseCommit", job.baseCommit],
-      ["specRevision", job.specRevision],
+      ['projectId', job.projectId], ['epochId', job.epochId],
+      ['baseCommit', job.baseCommit], ['specRevision', job.specRevision],
     ] as const) {
       if (String(manifest[field]) !== String(jobValue)) {
-        return refuse(
-          "setup_required",
-          `a saved change has ${field} ${String(manifest[field])} and the room is at ${String(jobValue)}; ` +
-            "its participant needs to save again",
-        );
+        return refuse('setup_required',
+          `a saved change has ${field} ${String(manifest[field])} and the room is at ${String(jobValue)}; `
+          + 'its participant needs to save again');
       }
     }
 
     const key = tupleKey(manifest.sessionId, manifest.manifestHash, manifest.sequence);
     if (!outstanding.has(key)) {
-      return refuse(
-        "setup_required",
-        `the saved change ${String(manifest.sequence)} of session ${String(manifest.sessionId)} is not one selected ` +
-          "for this check; its participant needs to save again",
-      );
+      return refuse('setup_required',
+        `the saved change ${String(manifest.sequence)} of session ${String(manifest.sessionId)} is not one selected `
+        + 'for this check; its participant needs to save again');
     }
     outstanding.delete(key); // consumed: a second identical submission is extra
 
@@ -1092,139 +864,89 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       blobs = await loadBlobsInterruptible(manifest, snapshot.blobsDir, signal);
     } catch (error) {
       if (error instanceof PreparationCancelledError) throw error;
-      const why =
-        error instanceof DemoRunnerError ? error.message : "the list of saved files cannot be read";
-      return refuse(
-        "setup_required",
-        `the saved files of session ${String(manifest.sessionId)} are incomplete ` +
-          `(${why}); its participant needs to save again`,
-        `${snapshot.blobsDir}: ${ownWords(error)}`,
-      );
+      const why = error instanceof DemoRunnerError ? error.message : 'the list of saved files cannot be read';
+      return refuse('setup_required', `the saved files of session ${String(manifest.sessionId)} are incomplete `
+        + `(${why}); its participant needs to save again`, `${snapshot.blobsDir}: ${ownWords(error)}`);
     }
     try {
       // Yields INSIDE the participant, so a large snapshot no longer admits
       // every file before cancellation can be observed.
-      commits.push(
-        await writeSnapshotCommitInterruptible(
-          store,
-          manifest,
-          blobs,
-          join(privateRoot, `admit-${index}.index`),
-          () => stageBoundary(signal, "admission"),
-        ),
-      );
+      commits.push(await writeSnapshotCommitInterruptible(
+        store, manifest, blobs, join(privateRoot, `admit-${index}.index`),
+        () => stageBoundary(signal, 'admission'),
+      ));
     } catch (error) {
       if (error instanceof PreparationCancelledError) throw error;
       // Only the admission rules' own words: a Node or Git error names folders of this server. Node's
       // TypeErrors carry a `code`, the rules' do not.
-      const rule =
-        error instanceof AdmissionError || (error instanceof TypeError && !("code" in error));
-      if (error instanceof AdmissionError && error.code === "unstorable_start") {
-        return refuse(
-          "setup_required",
-          `${error.message}; whoever maintains the project needs to rename it and set ` +
-            "the room to that starting commit",
-        );
+      const rule = error instanceof AdmissionError || (error instanceof TypeError && !('code' in error));
+      if (error instanceof AdmissionError && error.code === 'unstorable_start') {
+        return refuse('setup_required', `${error.message}; whoever maintains the project needs to rename it and set `
+          + 'the room to that starting commit');
       }
-      return refuse(
-        "setup_required",
-        `the saved change of session ${String(manifest.sessionId)} was not accepted ` +
-          (rule
-            ? `(${(error as Error).message}); its participant needs to fix it and save again`
-            : "because the server could not store it; the operator needs to look at the server"),
-        ownWords(error),
-      );
+      return refuse('setup_required', `the saved change of session ${String(manifest.sessionId)} was not accepted `
+        + (rule ? `(${(error as Error).message}); its participant needs to fix it and save again`
+          : 'because the server could not store it; the operator needs to look at the server'), ownWords(error));
     }
-    await stageBoundary(signal, "admission");
+    await stageBoundary(signal, 'admission');
   }
   if (outstanding.size > 0) {
-    const missing = [...outstanding.keys()].map((k) => k.split("\u0000")[0]).join(", ");
-    return refuse(
-      "setup_required",
-      `nothing was received from ${missing}; the participant needs to save again`,
-    );
+    const missing = [...outstanding.keys()].map((k) => k.split('\u0000')[0]).join(', ');
+    return refuse('setup_required', `nothing was received from ${missing}; the participant needs to save again`);
   }
-  if (commits.length === 0)
-    return refuse("setup_required", "nothing was saved yet; a participant needs to save");
+  if (commits.length === 0) return refuse('setup_required', 'nothing was saved yet; a participant needs to save');
 
-  await stageBoundary(signal, "assembly");
+  await stageBoundary(signal, 'assembly');
   const assembled = assemble(store, commits);
-  await stageBoundary(signal, "assembly");
-  if (assembled.status !== "assembled") {
+  await stageBoundary(signal, 'assembly');
+  if (assembled.status !== 'assembled') {
     // A conflict has NO runnable tree, so nothing is materialized or executed.
     return {
-      candidateDigest,
-      attemptId,
-      status: "conflict",
-      checks: [],
-      logs: publicLogs(
-        visible(
-          assembled.messages.map((m) => String((m as { message?: unknown }).message)).join("\n"),
-        ),
-        "",
-        Number((profile.limits as Record<string, unknown>).maxOutputBytes),
-      ),
+      candidateDigest, attemptId, status: 'conflict', checks: [],
+      logs: publicLogs(visible(assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n')),
+        '', Number((profile.limits as Record<string, unknown>).maxOutputBytes)),
     };
   }
 
   let materialized;
   try {
+    // The project as the check sees it: with a check.json, laid out with the protected files.
+    const tree = check === null ? assembled.tree : await layOut({
+      store, tree: assembled.tree, check, indexFile: join(privateRoot, `layout-${attemptId}.index`), signal,
+      guarded: guardedPaths(trustedFiles).map((path) => ({ path, source: join(trustedRoot, 'protected', path) })),
+    });
     materialized = await materializeTreeInterruptible({
-      store,
-      tree: assembled.tree,
-      destinationParent: privateRoot,
-      destinationName: `candidate-${attemptId}`,
+      store, tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
       limits: TREE_LIMITS,
       baseline: job.baseCommit,
       signal,
     });
+    if (check !== null) await makeFolders(materialized.destination, materialized.files, check.folders, signal);
   } catch (error) {
     // Cancellation is NOT a materialization refusal and must never be reported
     // as a check outcome. It ends the attempt with no container created.
     if (error instanceof PreparationCancelledError) {
-      return {
-        candidateDigest,
-        attemptId,
-        status: "cancelled",
-        checks: [],
-        logs: "",
-        assembledTree: assembled.tree,
-      };
+      return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
     }
     const partial = error instanceof MaterializationError ? error.partialDirectory : null;
-    return refuse(
-      "setup_required",
-      error instanceof MaterializationError
-        ? error.message
-        : "the project's files could not be read on the server; the operator needs to look at the server",
-      `${partial ?? join(privateRoot, `candidate-${attemptId}`)}: ${ownWords((error as Error).cause ?? error)}`,
-    );
+    return refuse('setup_required', error instanceof MaterializationError || error instanceof LayoutError ? error.message
+      : "the project's files could not be read on the server; the operator needs to look at the server",
+      `${partial ?? join(privateRoot, `candidate-${attemptId}`)}: ${ownWords((error as Error).cause ?? error)}`);
   }
 
   if (isAborted(signal)) {
-    return {
-      candidateDigest,
-      attemptId,
-      status: "cancelled",
-      checks: [],
-      logs: "",
-      assembledTree: assembled.tree,
-    };
+    return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
   }
 
   // ---- real container execution -----------------------------------------
   const limits = profile.limits as Record<string, unknown>;
   const command = (profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
   const plan: ContainerPlan = {
-    platform: String(limits.platform),
-    imageRef,
+    platform: String(limits.platform), imageRef,
     createArgv: dockerCreateArgv({
-      imageRef,
-      name: `cc-demo-${attemptId}-${Date.now().toString(36)}`,
-      platform: String(limits.platform ?? "linux/arm64"),
-      candidateDir: materialized.destination,
-      trustedRoot,
-      profile,
+      imageRef, name: `cc-demo-${attemptId}-${Date.now().toString(36)}`,
+      platform: String(limits.platform ?? 'linux/arm64'),
+      candidateDir: materialized.destination, trustedRoot, profile, writable: check?.folders ?? [],
       label: options.containerLabel,
     }),
     timeoutMs: Number(limits.timeoutMs ?? 10_000),
@@ -1233,90 +955,37 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   };
   const outcome = await (options.containerRunner ?? runContainer)(plan, signal);
 
-  const logs = publicLogs(
-    outcome.stdout,
-    outcome.stderr,
-    plan.maxOutputBytes,
-    outcome.truncated,
-    outcome.cleanupFailed,
-  );
+  const logs = publicLogs(outcome.stdout, outcome.stderr, plan.maxOutputBytes, outcome.truncated, outcome.cleanupFailed);
 
   if (!outcome.started) {
-    if (outcome.termination === "cancelled") {
-      return {
-        candidateDigest,
-        attemptId,
-        status: "cancelled",
-        checks: [],
-        logs,
-        assembledTree: assembled.tree,
-      };
+    if (outcome.termination === 'cancelled') {
+      return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs, assembledTree: assembled.tree };
     }
     // Docker's own words can hold server paths; they are in the logs. The expiry command finds these
     // reasons by their first words.
-    const why =
-      outcome.termination === "setup_required"
-        ? outcome.stderr
-        : "Docker refused it; the operator needs to check the check's limits and image against this server";
-    return {
-      candidateDigest,
-      attemptId,
-      status: "setup_required",
-      checks: [],
-      logs,
-      assembledTree: assembled.tree,
-      setupReason: `container could not be created: ${why}`,
-    };
+    const why = outcome.termination === 'setup_required' ? outcome.stderr
+      : "Docker refused it; the operator needs to check the check's limits and image against this server";
+    return { candidateDigest, attemptId, status: 'setup_required', checks: [], logs,
+      assembledTree: assembled.tree, setupReason: `container could not be created: ${why}` };
   }
-  if (isAborted(signal) || outcome.termination === "cancelled") {
-    return {
-      candidateDigest,
-      attemptId,
-      status: "cancelled",
-      assembledTree: assembled.tree,
-      logs,
-      checks: [
-        {
-          checkId: String(command.checkId),
-          result: "cancelled",
-          exitCode: outcome.exitCode,
-          termination: outcome.termination ?? "cancelled",
-        },
-      ],
-    };
+  if (isAborted(signal) || outcome.termination === 'cancelled') {
+    return { candidateDigest, attemptId, status: 'cancelled', assembledTree: assembled.tree, logs,
+      checks: [{ checkId: String(command.checkId), result: 'cancelled', exitCode: outcome.exitCode,
+        termination: outcome.termination ?? 'cancelled' }] };
   }
   if (outcome.termination !== null) {
-    return {
-      candidateDigest,
-      attemptId,
-      status: "incomplete",
-      assembledTree: assembled.tree,
-      logs,
-      checks: [
-        {
-          checkId: String(command.checkId),
-          result: "incomplete",
-          exitCode: outcome.exitCode,
-          termination: outcome.termination,
-        },
-      ],
-    };
+    return { candidateDigest, attemptId, status: 'incomplete', assembledTree: assembled.tree, logs,
+      checks: [{ checkId: String(command.checkId), result: 'incomplete', exitCode: outcome.exitCode,
+        termination: outcome.termination }] };
   }
 
   // Trusted process facts only: the harness's own exit code decides, never a
   // candidate-written file or a line of candidate stdout.
   const passed = outcome.exitCode === 0;
   return {
-    candidateDigest,
-    attemptId,
-    status: passed ? "passed" : "failed",
-    checks: [
-      {
-        checkId: String(command.checkId),
-        result: passed ? "passed" : "failed",
-        exitCode: outcome.exitCode,
-      },
-    ],
+    candidateDigest, attemptId,
+    status: passed ? 'passed' : 'failed',
+    checks: [{ checkId: String(command.checkId), result: passed ? 'passed' : 'failed', exitCode: outcome.exitCode }],
     logs,
     assembledTree: assembled.tree,
   };

@@ -292,7 +292,7 @@ function* writeSnapshotCommitSteps(store, snapshot, blobs, indexFile) {
 }
 
 /** `mode oid` of every entry, by the bytes of its path (latin1 keeps each byte as it is). */
-function entriesOf(store, treeish, twice) {
+export function entriesOf(store, treeish, twice) {
   const entries = new Map();
   for (const entry of treeEntries(store, treeish)) {
     const key = entry.pathBytes.toString('latin1');
@@ -403,7 +403,9 @@ export function assemble(store, snapshotCommits) {
   let aggregate = ordered[0].commit;
   for (let i = 1; i < ordered.length; i += 1) {
     const next = ordered[i];
-    const res = git(store, ['merge-tree', '-z', '--write-tree', aggregate, next.commit],
+    // A file added to a folder that another side renamed stays where it was saved. File renames are
+    // still followed (merge-tree of Git 2.39 cannot be told not to); notAsSaved catches what moves.
+    const res = git(store, ['-c', 'merge.directoryRenames=false', 'merge-tree', '-z', '--write-tree', aggregate, next.commit],
       { allowed: [0, 1] });
     const parsed = parseMergeTree(res.stdout, res.status);
     if (res.status === 1) {

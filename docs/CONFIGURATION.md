@@ -131,7 +131,10 @@ files, 25 MiB each, 1 GiB together. Size `memoryBytes` to include the scratch
 the check really uses (`tmpfsBytes` is memory), and the Docker host to include
 `memoryBytes`. Before a run the service wants two copies of the project and 2 GiB free on the
 volume of `privateRoot`; with less the run waits, and the room and the Checks page say so.
-The starting harness copies the `candidate` paths into scratch once per command.
+With a `check.json` the project is mounted, not copied into memory: what counts
+towards `memoryBytes` is what the commands use and what they write into the
+`writable` and `produces` folders and `/tmp`, each of which holds at most
+`tmpfsBytes`.
 
 A check for a customer's project:
 
@@ -145,7 +148,58 @@ A check for a customer's project:
    `package.json`.
 3. `trustedInventory` lists every file of that folder. Before each run the
    runner refuses the check if the folder holds anything else but folders (a
-   `.DS_Store` counts), because the approver approves only the listed files. Joins always follow the project's room
+   `.DS_Store` counts), because the approver approves only the listed files.
+
+The project is **read-only** while the check runs. A command writes only to
+`/tmp` (emptied before every command) and to the folders `check.json` names:
+
+- `produces` (per command): folders the command builds into. Each is emptied
+  before it, must hold a file afterwards and stays for the later commands. It
+  may lie inside a candidate path (generated code).
+- `writable` (once, at the top): folders for caches and scratch, emptied before
+  every command, outside every candidate and protected path.
+
+At most 32 folders in all, none inside another, none in, around or at a
+protected file, and nothing in `node_modules` but a `.name` cache. None of them
+can execute a binary (`noexec`): a tool that compiles an executable or a native
+addon and runs it from the project cannot, and neither can a tool that insists
+on writing beside its sources. A failed command whose output names a read-only
+error says so; some tools report another error, such as `ENOENT` on `mkdir`.
+What holds and what does not is in
+[SECURITY.md](SECURITY.md#what-holds-in-the-starting-harnesss-check-and-what-does-not).
+
+`check.json` files that ran, each with its tests under `protected/test/`,
+`package.json` (and the tool's configuration) under `protected/`, and the tool
+installed in the image at `/node_modules`:
+
+Vitest 5.0.3. It writes its bundled configuration into `node_modules/.vite-temp`,
+so that folder has to be writable:
+
+```json
+{ "candidate": ["src"],
+  "writable": ["node_modules/.vite-temp"],
+  "commands": [ { "name": "test", "minPassed": 2,
+    "run": ["node", "/node_modules/vitest/vitest.mjs", "run", "--reporter=json", "--outputFile={report}"] } ] }
+```
+
+Jest 30 (its cache is in `/tmp`):
+
+```json
+{ "candidate": ["src"],
+  "commands": [ { "name": "test", "minPassed": 2,
+    "run": ["node", "/node_modules/jest/bin/jest.js", "--ci", "--json", "--outputFile={report}"] } ] }
+```
+
+A judge of its own that starts the candidate's server as a child process and
+calls it over `127.0.0.1` (`node --test`, nothing installed):
+
+```json
+{ "candidate": ["src"],
+  "commands": [ { "name": "test", "exitCodeIsEnough": true,
+    "run": ["node", "--test", "test/server.test.mjs"] } ] }
+```
+
+Joins always follow the project's room
 settings (`settingsJoinPolicy`, company dashboard D9): project members whose
 role is in `rooms.join` (PM and engineer by default; viewers never). There is
 no variable that changes who may join.
