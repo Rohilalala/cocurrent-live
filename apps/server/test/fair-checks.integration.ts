@@ -12,7 +12,9 @@ import {
   type RunnerJob,
 } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
-import { CollabVerification } from "../src/collab/verification.js";
+import { CollabVerification, roomVerificationView } from "../src/collab/verification.js";
+import { freshRoom } from "../src/collab/participants.js";
+import { OWNERSHIP_LOCK_NAMESPACE, ownerBackendQuery, projectLockKey } from "../src/ownership.js";
 import type { RoomRunner } from "../src/collab/checks.js";
 import { approveConfiguredCheck } from "../src/collab/spec.js";
 import { testChecks } from "./support/checks.js";
@@ -613,6 +615,15 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
     const done = await finish(a, candidate);
     expect(done.status, JSON.stringify(done.json)).toBe(200);
     expect(done.json.data.retained.candidateId).toBe(candidate);
+    // Nothing is offered to a session that has finished, though the check still holds its work.
+    // `status` itself no longer answers it, so the view is asked directly.
+    const after = await roomVerificationView(
+      pool,
+      await freshRoom(pool, room.id),
+      verification.checks,
+      { sessionId: a.pt },
+    );
+    expect(after.verification.finishCandidateId).toBeNull();
     newer.end();
     const last = await running(room);
     expect(last.job.participants.map((p) => p.sessionId).toSorted()).toEqual(
@@ -761,8 +772,8 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
     expect(await newer()).toEqual([b.pt]);
   });
 
-  /** The room's PM releases `p`, whose laptop has not been seen for an hour, through the route. */
-  async function releaseByPm(room: Room, p: Party) {
+  /** The lead, signed in to the dashboard as the project's PM. */
+  async function pm() {
     await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [fx.lead]);
     const lead = await pool.query<{ username: string }>(
       "SELECT username FROM pilot_users WHERE id = $1",
@@ -778,15 +789,30 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
       }),
     });
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] as string;
-    const released = await fetch(
-      `${server.origin}/pilot/v1/projects/${fx.project}/rooms/${room.id}/participants/${p.pt}/release`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json", origin, cookie },
-        body: JSON.stringify({ reason: "laptop closed" }),
-      },
-    );
-    expect(released.status, await released.clone().text()).toBe(200);
+    return async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${server.origin}/pilot/v1${path}`, {
+        method,
+        headers: {
+          origin,
+          cookie,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, any> };
+    };
+  }
+  type Pm = Awaited<ReturnType<typeof pm>>;
+
+  const release = (send: Pm, room: Room, p: Party) =>
+    send("POST", `/projects/${fx.project}/rooms/${room.id}/participants/${p.pt}/release`, {
+      reason: "laptop closed",
+    });
+
+  /** The room's PM releases `p`, whose laptop has not been seen for an hour, through the route. */
+  async function releaseByPm(room: Room, p: Party) {
+    const released = await release(await pm(), room, p);
+    expect(released.status, JSON.stringify(released.json)).toBe(200);
   }
 
   const away = (p: Party) =>
@@ -857,6 +883,25 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
     const [result] = await recorded(room, 1);
     expect(result?.status).toBe("passed");
     expect(why(await finish(a, result?.attempt_id as string))).toMatch(/^INCOMPLETE: /);
+    // What agents are told uses the same word as `status`, not the runner's.
+    expect((await viewOf(a)).lastCompleted.status).toBe("incomplete");
+    const events = await pool.query<{ summary: string; payload: Record<string, unknown> }>(
+      `SELECT summary, payload FROM collab_events WHERE room_id = $1 AND type = 'candidate.updated'
+        AND summary LIKE '%recorded%'`,
+      [room.id],
+    );
+    expect(events.rows).toEqual([
+      {
+        summary: "A verification result was recorded for this room: incomplete",
+        payload: { attemptId: result?.attempt_id, status: "incomplete" },
+      },
+    ]);
+    const context = JSON.stringify(
+      (await call(server.origin, a.device, "GET", "/collab/context?afterSeq=0")).json,
+    );
+    expect(context).toContain("recorded for this room: incomplete");
+    expect(context).toContain("ordinal 1, incomplete, 1 required contribution(s) excluded");
+    expect(context).not.toMatch(/passed/);
   });
 
   /**
@@ -1026,5 +1071,264 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
     );
     expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
     expect([refused.status, why(refused)]).toEqual([409, expect.stringMatching(/^NOT_CURRENT/)]);
+  });
+
+  test("a database connection lost in the middle of a run stores nothing; it is checked again", async () => {
+    const room = await newRoom();
+    const a = await joinAs(room, "task.api");
+    await save(room, a);
+    const cut = await running(room);
+    const owner = await pool.query<{ pid: number }>(ownerBackendQuery(), [
+      OWNERSHIP_LOCK_NAMESPACE,
+      projectLockKey(room.ws) >>> 0,
+    ]);
+    expect(owner.rows).toHaveLength(1);
+    await pool.query("SELECT pg_terminate_backend($1)", [owner.rows[0]?.pid]);
+    // The room is owned again by itself, and the same attempt runs once more.
+    const again = (await until(
+      () => held.find((r) => r.room === room.ws && r !== cut),
+      (r) => r !== undefined,
+    )) as Run;
+    expect(cut.signal?.aborted).toBe(true);
+    expect(await results(room)).toEqual([]);
+    again.end();
+    expect((await recorded(room, 1))[0]?.status).toBe("passed");
+    expect(await attempts(room)).toBe(1);
+  });
+
+  test("a check that cannot be started says so, to people and agents, while retried and after", async () => {
+    const retried = "The check could not be started. It is tried again by itself.";
+    const givenUp =
+      "The check could not be started after several tries. The next save tries again.";
+    const room = await newRoom();
+    const a = await joinAs(room, "task.api");
+    const send = await pm();
+    const said = async () =>
+      ((await viewOf(a)).reasons as { detail: string }[]).map((r) => r.detail);
+    broken = room.ws;
+    await save(room, a);
+    await until(said, (d) => d.includes(retried));
+    await until(said, (d) => d.includes(givenUp));
+    const view = await viewOf(a);
+    expect([view.state, view.check]).toEqual(["pending", null]);
+    const page = await send("GET", `/projects/${fx.project}/rooms/${room.id}`);
+    expect(page.json.data.verification.reasons).toContainEqual({
+      code: "CHECK_GIVEN_UP",
+      detail: givenUp,
+    });
+    // Nothing more happens by itself here; a save, with no heartbeat, does try again.
+    broken = null;
+    const post = await nextSave(room, a);
+    expect(await said()).toContain(givenUp);
+    expect((await post()).status).toBe(200);
+    (await running(room)).end();
+    await recorded(room, 1);
+    expect(await said()).toEqual([]);
+  });
+
+  test("finish sent twice with one request id: the same answer, one retained contribution", async () => {
+    const { room, a, candidate } = await passedRoom();
+    const send = () =>
+      operation(
+        server.origin,
+        a.device,
+        "finish",
+        { candidateId: candidate },
+        { requestId: "rq.fair.twice" },
+      );
+    const answers = [...(await Promise.all([send(), send()])), await send()];
+    expect(answers.map((x) => x.status)).toEqual([200, 200, 200]);
+    const data = answers.map((x) => x.json.data);
+    expect(data.map((d) => d.replayed).toSorted()).toEqual([false, true, true]);
+    for (const d of data) {
+      expect([d.retained, d.binding, d.eventCursor]).toEqual([
+        data[0].retained,
+        data[0].binding,
+        data[0].eventCursor,
+      ]);
+    }
+    const kept = await pool.query<{ retained: string; finished: string }>(
+      `SELECT (SELECT count(*) FROM collab_contributions WHERE room_id = $1) AS retained,
+              (SELECT count(*) FROM collab_events
+                WHERE room_id = $1 AND type = 'participant.finished') AS finished`,
+      [room.id],
+    );
+    expect(kept.rows[0]).toEqual({ retained: "1", finished: "1" });
+  });
+
+  test("a PM's release and the person's own finish never both take", async () => {
+    const send = await pm();
+    for (const releaseFirst of [true, false]) {
+      const r = await passedRoom();
+      await away(r.a);
+      const free = () => release(send, r.room, r.a);
+      const done = () => finish(r.a, r.candidate);
+      const [released, finished] = releaseFirst
+        ? await inOrder(r.room, free, done)
+        : (await inOrder(r.room, done, free)).toReversed();
+      expect(released?.status, JSON.stringify(released?.json)).toBe(200);
+      // Away, one cannot finish anyway; released, one is no longer there to.
+      expect(finished?.status).toBe(releaseFirst ? 404 : 409);
+      if (!releaseFirst) expect(why(finished as never)).toMatch(/companion_absent/);
+    }
+    for (const releaseFirst of [true, false]) {
+      const r = await passedRoom();
+      const free = () => release(send, r.room, r.a);
+      const done = () => finish(r.a, r.candidate);
+      const [released, finished] = releaseFirst
+        ? await inOrder(r.room, free, done)
+        : (await inOrder(r.room, done, free)).toReversed();
+      expect(finished?.status, JSON.stringify(finished?.json)).toBe(200);
+      expect([released?.status, why(released as never)]).toEqual([
+        409,
+        releaseFirst ? "PARTICIPANT_PRESENT" : expect.stringMatching(/PARTICIPANT_/),
+      ]);
+      // Once finished, going quiet does not make them releasable.
+      await away(r.a);
+      expect(why(await release(send, r.room, r.a))).toBe("PARTICIPANT_NOT_WORKING");
+    }
+  });
+
+  const cutOff = {
+    "their device is revoked": (send: Pm, p: Party) =>
+      send("POST", `/devices/${p.device.id}/revoke`),
+    "they are removed from the project": async (send: Pm, p: Party) => {
+      const m = await pool.query<{ id: string }>(
+        "SELECT id FROM pilot_memberships WHERE project_id = $1 AND user_id = $2",
+        [fx.project, p.device.userId],
+      );
+      return send("DELETE", `/projects/${fx.project}/members/${String(m.rows[0]?.id)}`);
+    },
+  };
+
+  test.each(
+    Object.keys(cutOff).flatMap((how) =>
+      ["being checked", "waiting"].map((when) => [how as keyof typeof cutOff, when] as const),
+    ),
+  )("%s while their work is %s", async (how, when) => {
+    const send = await pm();
+    const { room, a, b, candidate } = await passedRoom();
+    let blocking: Run | undefined;
+    if (when === "waiting") {
+      const other = await newRoom();
+      await save(other, await joinAs(other, "task.api"));
+      blocking = await running(other);
+    }
+    await save(room, a);
+    await (when === "waiting" ? waiting(room) : running(room));
+    const gone = await cutOff[how](send, b);
+    expect(gone.status, JSON.stringify(gone.json)).toBe(200);
+    expect((await beat(room, b)).status).toBe(401);
+    blocking?.end();
+    const run = await running(room);
+    // Still seen a moment ago: their saved work counts, and the others pass and could finish.
+    expect(sequenceOf(run.job, b)).toBe(1);
+    run.end();
+    const counted = await until(
+      () => viewOf(a),
+      (v) => v.state === "complete_passed",
+    );
+    expect(counted.finishCandidateId).not.toBe(candidate);
+    expect(counted.finishCandidateId).toBe(counted.candidate.attemptId);
+    // Silent past the window: left out, and nobody can finish until a PM releases them.
+    auto = "passed";
+    await away(b);
+    await beat(room, a);
+    const without = await until(
+      () => viewOf(a),
+      (v) => v.state === "incomplete",
+    );
+    expect(without.candidate.excluded).toEqual([{ sessionId: b.pt, reason: "companion_absent" }]);
+    expect(why(await finish(a, without.candidate.attemptId as string))).toMatch(/^INCOMPLETE/);
+    expect((await release(send, room, b)).status).toBe(200);
+    const after = await until(
+      () => viewOf(a),
+      (v) => v.state === "complete_passed",
+    );
+    expect(after.lastCompleted.covers.toSorted()).toEqual([a.pt, b.pt].toSorted());
+    expect((await finish(a, after.finishCandidateId as string)).status).toBe(200);
+  });
+
+  test("a hand-off accepted and returned: no check from before either accept allows finish", async () => {
+    const room = await newRoom();
+    const a = await joinAs(room, "task.api");
+    const b = await joinAs(room, "task.ui");
+    const shared = "export const handed = 1;\n";
+    const put = async (p: Party, files: [string, string][]) => {
+      await beat(room, p);
+      const pins = { epochId: EPOCH, baseCommit: base };
+      const sent = await saveSnapshot(server.origin, p.device, room.ws, pins, files);
+      expect(sent.posted.status, JSON.stringify(sent.posted.json)).toBe(200);
+    };
+    // B holds what A will offer, and A what B hands back, so both offers can be accepted.
+    const saveA = () => put(a, [[a.path, shared]]);
+    const saveB = () =>
+      put(b, [
+        [b.path, "ui();\n"],
+        [a.path, shared],
+      ]);
+    const passed = async (after: string | null) =>
+      (
+        await until(
+          () => viewOf(a),
+          (v) => v.state === "complete_passed" && v.candidate.attemptId !== after,
+        )
+      ).candidate.attemptId as string;
+    const offer = async (from: Party, to: Party) => {
+      const claim = await pool.query<{ id: string }>(
+        `SELECT id FROM collab_claims
+          WHERE owner_participant_id = $1 AND state = 'live' AND value = $2`,
+        [from.pt.slice(3), a.path],
+      );
+      const res = await operation(server.origin, from.device, "handoff", {
+        summary: "Handing this file over.",
+        nextTaskIds: [],
+        to: { kind: "participant", participantId: to.pt },
+        claimIds: claim.rows.map((c) => `cl.${c.id}`),
+      });
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      return res.json.data.handoff as { handoffId: string; revision: number };
+    };
+    const accept = async (by: Party, h: { handoffId: string; revision: number }) => {
+      const res = await operation(server.origin, by.device, "handoff.accept", {
+        handoffId: h.handoffId,
+        decision: "accept",
+        expectedRevision: h.revision,
+      });
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+    };
+    const offered = async () => (await viewOf(a)).finishCandidateId as string | null;
+    const refused = async (candidateId: string) => why(await finish(a, candidateId));
+
+    auto = "passed";
+    await saveA();
+    await saveB();
+    const before = await passed(null);
+    const out = await offer(a, b);
+    // An offer moves nothing.
+    expect(await offered()).toBe(before);
+    await accept(b, out);
+    expect(await offered()).toBeNull();
+    expect(await refused(before)).toMatch(/stale_intent_revision/);
+
+    await saveA();
+    await saveB();
+    const between = await passed(before);
+    expect(await offered()).toBe(between);
+    const back = await offer(b, a);
+    expect(await offered()).toBe(between);
+    await accept(a, back);
+    expect(await offered()).toBeNull();
+    expect(await refused(between)).toMatch(/stale_intent_revision/);
+    expect(await refused(before)).toMatch(/is not the room's latest finished check/);
+
+    // Returned is not enough: both save against their new intent, and only that check serves.
+    await saveA();
+    await quiet(room);
+    expect(await offered()).toBeNull();
+    await saveB();
+    const after = await passed(between);
+    expect(await offered()).toBe(after);
+    expect((await finish(a, after)).status).toBe(200);
   });
 });
