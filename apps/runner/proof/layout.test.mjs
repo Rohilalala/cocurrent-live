@@ -305,6 +305,27 @@ describe('milestone 2 case 3: renames, expressed as existing delete/upsert entri
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
+  test('a file added to a folder that another renamed stays where it was saved', () => {
+    const s = scenario();
+    try {
+      const store = runner(s.scratch, s.baseCommit, s.a);
+      const added = Buffer.from('export const added = 1;\n');
+      // Everything under src/ moves to lib/.
+      const rest = pathsOf(store, s.baseCommit).filter((p) => p.startsWith('src/'));
+      const contents = rest.map((p) => readAssembled(store, s.baseCommit, p));
+      const moved = [...rest.map((p, i) => up(p.replace('src/', 'lib/'), contents[i])), ...rest.map((p) => del(p))]
+        .toSorted((a, b) => comparePathsByCodePoint(a.path, b.path));
+      const result = assemble(store, [
+        admit(store, s.scratch, 'session.a', s.baseCommit, moved, blobsOf(...contents)),
+        admit(store, s.scratch, 'session.b', s.baseCommit, [up('src/added.ts', added)], blobsOf(added)),
+      ]);
+      assert.equal(result.status, 'assembled', JSON.stringify(result.messages));
+      const paths = pathsOf(store, result.tree);
+      assert.deepEqual(paths.filter((p) => p.startsWith('src/')), ['src/added.ts']);
+      assert.ok(!paths.includes('lib/added.ts'));
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
   test('a rename to a quoted, spaced and non-ASCII destination still round-trips exactly', () => {
     const s = scenario();
     try {
