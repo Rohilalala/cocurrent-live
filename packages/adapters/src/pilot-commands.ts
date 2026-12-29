@@ -11,7 +11,7 @@
  */
 
 import "@cocurrent/contracts/socket-guard";
-import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
+import { PilotRefusal, canonicalServerOrigin } from "./pilot-client.js";
 import {
   PILOT_MAX_RESPONSE_BYTES,
   PILOT_REQUEST_TIMEOUT_MS,
@@ -236,7 +236,7 @@ export async function uploadFile(
   }
   const declaredType: string = mediaType;
 
-  const origin = canonicalLoopbackOrigin(options.origin);
+  const origin = canonicalServerOrigin(options.origin);
   const target = new URL(`${origin}${project(projectId)}/files`);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS);

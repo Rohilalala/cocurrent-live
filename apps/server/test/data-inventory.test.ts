@@ -144,7 +144,8 @@ describe("data inventory (docs/DATA-INVENTORY.md)", () => {
   });
 
   it("reads the stored device credential only to authenticate requests", () => {
-    expect(filesMatching(ADAPTERS_SRC, /\breadSecretFile\(/)).toEqual([
+    // `readCredential` is `readSecretFile` held to the address the key was made for.
+    expect(filesMatching(ADAPTERS_SRC, /\bread(?:SecretFile|Credential)\(/)).toEqual([
       "pilot-cli.ts",
       "pilot-client.ts", // the definition
       "pilot-mcp-server.ts",

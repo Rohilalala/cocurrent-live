@@ -127,6 +127,13 @@ separate rows. Activation is never `ok` (per-hook review is invisible here) and 
 delivery` is always `unknown`: never derive delivery from file presence or trust. Never auto-trust
 a hook or write a client's global configuration. Adding a version to `QUALIFIED_VERSIONS` needs
 a retained operator run of that exact version.
+`join` (join.ts), the user-level client settings (client-setup.ts, json-edit.ts) and the
+repository settings file (settings-file.ts): nothing inside a repository decides whether it is
+approved or whether protection is on. Git reads `.git` (git-folder.ts), never us; workspace
+installs are remembered in the pilot home, not inferred from the project's files; no lookup or
+request happens before a yes read from `/dev/tty` (`test/join.test.ts` counts both). A credential
+goes only through `readCredential`, which holds it to the address it was made for. Client files
+are added to by splicing text, never re-serialised.
 
 # Last updated
-2026-10-06
+2026-12-29

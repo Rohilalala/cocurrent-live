@@ -2,6 +2,8 @@
 // An answer is returned as {status, body}; only a missing answer (network failure) throws.
 // Without the guard a peer that resets a new connection ends the process (build contracts first).
 import '../../../packages/contracts/dist/socket-guard.js';
+// The same rule as the connector's: this is the part that sends source with the credential.
+import { serverOrigin } from '../../../packages/contracts/dist/server-origin.js';
 
 export class TransportUnavailable extends Error {
   constructor(cause) {
@@ -23,7 +25,8 @@ const PIN_TIMEOUT_MS = 5_000;
 const MAX_TIMEOUT_MS = 30_000;
 
 /** @param {{origin: string, credential: string, fetchImpl?: typeof fetch}} options */
-export function createTransport({ origin, credential, fetchImpl = fetch }) {
+export function createTransport({ origin: named, credential, fetchImpl = fetch }) {
+  const origin = serverOrigin(named);
   const timeoutMs = { ...FIRST_TIMEOUT_MS };
   // Aborted once, by a companion that is stopping: every request still waiting ends unanswered.
   const cut = new AbortController();
@@ -45,6 +48,8 @@ export function createTransport({ origin, credential, fetchImpl = fetch }) {
           ...extra,
         },
         ...(body === undefined ? {} : { body: raw ? new Uint8Array(body) : JSON.stringify(body) }),
+        // The body is this person's source: it goes to the address they accepted and no other.
+        redirect: 'error',
         signal,
       });
     } catch (cause) {

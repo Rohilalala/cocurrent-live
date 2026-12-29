@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./server-origin": {
+      "types": "./dist/server-origin.d.ts",
+      "default": "./dist/server-origin.js"
+    },
     "./socket-guard": {
       "types": "./dist/socket-guard.d.ts",
       "default": "./dist/socket-guard.js"

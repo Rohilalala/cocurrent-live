@@ -46,6 +46,40 @@ viewers never join. A project can change who creates and joins rooms in its sett
 
 Other versions of either client are **unqualified**: they may work, but nobody has checked.
 
+## Quick start: one command (from a release)
+
+> No release is published yet. Until one is, use the checkout steps below. The release address
+> comes from whoever runs your project.
+
+If your repository has a `.cocurrent.json`, run this in your clone:
+
+```bash
+curl -fsSL <release address>/install.sh | COCURRENT_RELEASE_URL=<release address> sh
+```
+
+It needs `git`, `curl` and `tar` (macOS or Linux), brings its own Node, installs under
+`~/.cocurrent` without sudo, and then runs `cocurrent join`. A downloaded `install.sh` works the
+same way (`sh install.sh`).
+
+`join` shows the server, the project and what is sent, lists the client settings it will add to,
+and asks **at your terminal** (a server new to this computer must be typed by name). Then approve
+the code in the dashboard. Nothing contacts the server before your yes.
+
+The settings file holds three things and nothing else:
+
+```json
+{"version":1,"server":"https://cocurrent.example.com","project":"<project uuid>"}
+```
+
+A file that later names another server is not followed: your folder stays with the one you
+accepted until you run `join` again. `cocurrent uninstall` puts your client settings back.
+
+Still by hand in this version: ask your agent to join the room, and run `cocurrent companion`.
+A linked worktree shares the connection but its saved files are not watched yet.
+
+In Claude Code, a project whose settings say `"disableAllHooks": true` switches off **every**
+hook, yours included, so Cocurrent cannot speak there. `join` and `status` say so.
+
 ## Before you start
 
 Ask the person running the project for these. Do not guess any of them.
@@ -92,9 +126,10 @@ installs nothing on its own:
 
 ## Reach the server
 
-The connector accepts only a **literal loopback origin**: `http://127.0.0.1:<port>` or
-`http://[::1]:<port>`. `localhost` is refused on purpose. A remote server is always reached
-through a local forward:
+The connector accepts `https://<host>` to any server, and plain `http` only to a **literal
+loopback address**: `http://127.0.0.1:<port>` or `http://[::1]:<port>` (`localhost` is refused on
+purpose). A certificate your computer does not trust is refused, and plain `http` is refused
+while a proxy is switched on for Node. Behind a tunnel, or on your own computer:
 
 ```bash
 ssh -N -L 127.0.0.1:4325:127.0.0.1:4325 <user>@<host>       # keep it running
@@ -268,9 +303,10 @@ When a room is configured, run the companion in your workspace after joining and
 It watches only that worktree and uploads every saved file except: anything under `.git`,
 `node_modules`, `.cocurrent-local`, `dist` or `coverage`; any file named `HEAD`; and every `.env*`
 file except `.env.example`; credential locations such as `.npmrc`, `.aws` or `.ssh`; and a file holding
-a recognised credential ([../SECURITY.md](../SECURITY.md)). It does **not** read `.gitignore`. Of a submodule it sees only which commit is checked
-out: edits inside it that are not committed there belong to that other repository and are not
-watched. The server then checks everyone's
+a recognised credential ([../SECURITY.md](../SECURITY.md)). New files that Git ignores are not
+sent; a tracked file is sent when it changed, whatever `.gitignore` says. Of a submodule it sees
+only which commit is checked out: edits inside it that are not committed there belong to that other
+repository and are not watched. The server then checks everyone's
 latest saved work together and reports the result in `cocurrent_status` and on the room page.
 
 ## Reading the states
@@ -452,7 +488,7 @@ Command-line refusals print as `cocurrent-pilot: <message>`; tool refusals as
 | `This workspace is already bound to project <id>.` | it is paired already | reuse it; `logout` forces a fresh approval |
 | `Pairing expired before it was approved.` | 10 minutes passed | pair again |
 | `This pairing was already claimed by another connector, and its credential is not re-issued.` | someone else's poll took it | pair again; tell the operator |
-| `the server origin must be a literal loopback address (127.0.0.1 or ::1); ...` | a hostname, LAN address or `localhost` | use `127.0.0.1` and an SSH forward |
+| `the server address must be https:// (plain http is for loopback only: 127.0.0.1 or ::1)` | plain http to a hostname, LAN address or `localhost` | use `https`, or `127.0.0.1` and an SSH forward |
 | `refusing a group- or world-readable credential file; run \`chmod 600\` on it` | permissions widened | `chmod 600` that file |
 | `UNAUTHENTICATED` blocking a prompt | the device was revoked or you left the project | ask a PM or admin; then `logout` and pair |
 | `UNREACHABLE` / `TIMEOUT` | forward down or server stopped | restart the forward; do not re-pair |

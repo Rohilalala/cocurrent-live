@@ -8,7 +8,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -190,7 +190,7 @@ beforeAll(async () => {
               projectId: "p1",
               projectName: "Proj",
               expiresAt: new Date(Date.now() + 600_000).toISOString(),
-              deviceId: state.pairingApproved ? "dev-1" : null,
+              deviceId: state.pairingApproved ? "11111111-1111-4111-8111-111111111111" : null,
               deviceCredential: claimedNow ? state.credential : null,
             },
           });
@@ -576,7 +576,11 @@ describe("pairing", () => {
     expect(result.stdout).not.toContain("poll-secret");
     expect(result.stderr).not.toContain(state.credential);
 
-    const credentialFile = path.join(home, "credentials", "dev-1.cred");
+    const credentialFile = path.join(
+      home,
+      "credentials",
+      "11111111-1111-4111-8111-111111111111.cred",
+    );
     expect(fs.readFileSync(credentialFile, "utf8")).toBe(state.credential);
     expect(fs.statSync(credentialFile).mode & 0o077).toBe(0);
   });
@@ -991,6 +995,30 @@ describe("quiet unless it matters", () => {
 });
 
 describe("protection that stopped somewhere else", () => {
+  it("says a linked worktree's files are not watched, whatever the server sees of the clone", async () => {
+    const real = fs.realpathSync(workspace);
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd: real,
+        stdio: "ignore",
+      });
+    git("init", "-q");
+    git("commit", "-qm", "one", "--allow-empty");
+    bindWorkspace();
+    const file = path.join(home, "bindings.json");
+    const [binding] = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>[];
+    fs.writeFileSync(file, JSON.stringify([{ ...binding, commonDir: path.join(real, ".git") }]));
+    const tree = `${real}-tree`;
+    git("worktree", "add", "-q", tree);
+    try {
+      const said = await run(["hook", "session-start"], hookInput("tree", { cwd: tree }));
+      expect(said.stdout).toContain("NOT protecting this session (WORKTREE)");
+      expect(said.stdout).toContain(real);
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+    }
+  });
+
   it("says once that no companion watches the folder, and once that one does again", async () => {
     bindWorkspace();
     await runHook("session-start", "u1");

@@ -1,0 +1,60 @@
+name: Connector release files
+
+# Started by hand only, and publishes nothing: the archives, install.sh, their checksums and the
+# build attestation are artifacts of the run. Where they are published is the owner's decision.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Address the release files will be served from (written into install.sh; may be empty)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Archives, checksums, attestation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @cocurrent/contracts build && pnpm --filter @cocurrent/adapters build
+      - name: Archive each platform with the pinned Node
+        run: |
+          mkdir node-downloads release
+          while read -r _ file; do
+            curl -fsS --retry 3 -o "node-downloads/$file" "https://nodejs.org/dist/v24.20.0/$file"
+          done < scripts/connector-release/node.sha256
+          (cd node-downloads && sha256sum -c ../scripts/connector-release/node.sha256)
+          for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+            name="node-v24.20.0-$target"
+            tar -xJf "node-downloads/$name.tar.xz" -C node-downloads "$name/bin/node"
+            node scripts/connector-release/build.mjs archive --target "$target" \
+              --node "node-downloads/$name/bin/node" --out release
+          done
+      - name: Install script and checksums
+        env:
+          RELEASE_URL: ${{ inputs.url }}
+        run: node scripts/connector-release/build.mjs installer --out release --url "$RELEASE_URL"
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: release/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connector-release
+          path: release/
+          if-no-files-found: error

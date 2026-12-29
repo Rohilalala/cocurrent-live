@@ -232,47 +232,81 @@ export const PROTECTION_BACK = "Cocurrent is protecting this session again.";
  * to do. `reason` groups codes that are the same news, so it is not said again. Only the code and
  * the bound origin go in: a server's own message never reaches a conversation through this line.
  */
-export function protectionOff(code: string, origin: string): { reason: string; line: string } {
+export function protectionOff(
+  code: string,
+  origin: string,
+  join = "cocurrent join",
+  main = "the folder that was connected",
+): { reason: string; line: string } {
   const unheard = "so clashes and changes by others will not reach you";
   const [reason, why, action, meaning = unheard] =
-    code === "UNREACHABLE" || code === "TIMEOUT"
+    code === "WORKTREE"
       ? [
-          "unreachable",
-          `the server at ${origin} cannot be reached`,
-          "Check your connection to it: cocurrent-pilot status",
+          "worktree",
+          "the saved files of a linked worktree are not watched yet",
+          `Work in ${main} to be watched`,
+          "so your work is not checked against others'",
         ]
-      : code === "UNAUTHENTICATED"
+      : code === "NOT_CONNECTED"
         ? [
-            "device",
-            "the server no longer accepts this device",
-            "Pair it again: cocurrent-pilot logout, then cocurrent-pilot pair",
+            "not connected",
+            `this repository names a Cocurrent server (${origin}) and this folder is not connected to it`,
+            `To connect, run yourself: ${join}`,
           ]
-        : code === "FORBIDDEN" || code === "NOT_FOUND"
+        : code === "BAD_SETTINGS_FILE"
           ? [
-              "access",
-              "your access to the project or room has changed",
-              "Ask a PM, then run: cocurrent-pilot status",
+              "settings",
+              ".cocurrent.json here cannot be used, so this folder is not connected",
+              `To see why, run yourself: ${join}`,
             ]
-          : code === "CONTEXT_TOO_LARGE"
+          : code === "BAD_CERTIFICATE"
             ? [
-                "size",
-                "the approved context is too large for a session",
-                "A PM can shorten the approved records",
+                "certificate",
+                `the certificate of ${origin} is not trusted, so nothing is sent`,
+                "Ask whoever runs the server",
               ]
-            : code === "NOT_WATCHED"
+            : code === "UNREACHABLE" || code === "TIMEOUT"
               ? [
-                  "unwatched",
-                  "no companion is watching the saved files of this folder",
-                  "Start it: cocurrent-pilot companion",
-                  "so your work is not checked against others'",
+                  "unreachable",
+                  `the server at ${origin} cannot be reached`,
+                  "Check your connection to it: cocurrent-pilot status",
                 ]
-              : code === "LOGGED_OUT"
+              : code === "UNAUTHENTICATED"
                 ? [
-                    "logout",
-                    "this folder is no longer paired",
-                    "Pair it again: cocurrent-pilot pair",
+                    "device",
+                    "the server no longer accepts this device",
+                    "Pair it again: cocurrent-pilot logout, then cocurrent-pilot pair",
                   ]
-                : ["fault", "it could not complete its check", "Run: cocurrent-pilot status"];
+                : code === "FORBIDDEN" || code === "NOT_FOUND"
+                  ? [
+                      "access",
+                      "your access to the project or room has changed",
+                      "Ask a PM, then run: cocurrent-pilot status",
+                    ]
+                  : code === "CONTEXT_TOO_LARGE"
+                    ? [
+                        "size",
+                        "the approved context is too large for a session",
+                        "A PM can shorten the approved records",
+                      ]
+                    : code === "NOT_WATCHED"
+                      ? [
+                          "unwatched",
+                          "no companion is watching the saved files of this folder",
+                          "Start it: cocurrent-pilot companion",
+                          "so your work is not checked against others'",
+                        ]
+                      : code === "LOGGED_OUT"
+                        ? [
+                            "logout",
+                            "this folder is no longer paired",
+                            "Pair it again: cocurrent-pilot pair",
+                          ]
+                        : [
+                            "fault",
+                            "it could not complete its check",
+                            "Run: cocurrent-pilot status",
+                          ];
   const shown = /^[A-Z_]{1,40}$/.test(code) ? code : "UNKNOWN";
   return {
     reason,

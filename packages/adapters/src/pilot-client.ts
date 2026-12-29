@@ -13,10 +13,8 @@
  *  - The credential is a bearer secret. It is written to an owner-only file outside any Git
  *    worktree, is never printed, never logged, never returned from a tool, and never placed
  *    anywhere a model can read it.
- *  - The origin is pinned to an explicit loopback address. Name resolution must not be able to
- *    move the target, so the `localhost` hostname is refused along with every non-loopback host:
- *    the demo reaches a private server through an SSH/Tailscale forward, and a credential must
- *    never be offered to whatever else might answer on a resolvable name.
+ *  - The origin is pinned when the person connects the folder: https, where the certificate says
+ *    who answers, or plain http to a literal loopback address (an SSH forward).
  */
 
 import { createHash } from "node:crypto";
@@ -24,6 +22,10 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+import { serverOrigin } from "@cocurrent/contracts/server-origin";
+
+import { gitFolder } from "./git-folder.js";
 
 /* ------------------------------------------------------------------ origins */
 
@@ -39,44 +41,13 @@ export class PilotRefusal extends Error {
   }
 }
 
-const LOOPBACK_V4 = /^127(?:\.\d{1,3}){3}$/;
-
-/**
- * Validate and canonicalise a base origin.
- *
- * Accepts only `http(s)://` on a literal loopback address. The `localhost` hostname is refused
- * on purpose even though it usually resolves to a loopback address: "usually" is not a security
- * property, and DNS or an `/etc/hosts` entry could point it elsewhere after the binding was
- * written. Embedded credentials (`http://user:pass@host`) are refused so a credential can never
- * be smuggled through the origin. A path, query or fragment is refused so a stored binding
- * cannot silently redirect requests to a different prefix.
- */
-export function canonicalLoopbackOrigin(raw: string): string {
-  let url: URL;
+/** `serverOrigin` of the contracts, refusing as this connector does. */
+export function canonicalServerOrigin(raw: string): string {
   try {
-    url = new URL(raw);
-  } catch {
-    throw new PilotRefusal("INVALID_ORIGIN", "the server origin is not a valid URL");
+    return serverOrigin(raw);
+  } catch (cause) {
+    throw new PilotRefusal("INVALID_ORIGIN", (cause as Error).message);
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new PilotRefusal("INVALID_ORIGIN", "the server origin must be http or https");
-  }
-  if (url.username !== "" || url.password !== "") {
-    throw new PilotRefusal("INVALID_ORIGIN", "the server origin must not embed credentials");
-  }
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  const isLoopback = LOOPBACK_V4.test(host) || host === "::1";
-  if (!isLoopback) {
-    throw new PilotRefusal(
-      "INVALID_ORIGIN",
-      "the server origin must be a literal loopback address (127.0.0.1 or ::1); " +
-        "the localhost hostname is refused so name resolution cannot move the target",
-    );
-  }
-  if ((url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "") {
-    throw new PilotRefusal("INVALID_ORIGIN", "the server origin must not carry a path or query");
-  }
-  return url.port === "" ? `${url.protocol}//${url.host}` : `${url.protocol}//${url.host}`;
 }
 
 /* ------------------------------------------------------------------ storage */
@@ -207,6 +178,36 @@ export function readSecretFile(
   return { value, permissionCheck: process.platform === "win32" ? "skipped" : "enforced" };
 }
 
+/** Keep the address a key was made for beside it. */
+export function writeCredential(target: string, value: string, origin: string): void {
+  writeSecretFile(target, value);
+  writeSecretFile(`${target}.origin`, `${canonicalServerOrigin(origin)}\n`);
+}
+
+/**
+ * A binding's device credential and the only address it may be sent to. bindings.json is a file
+ * anybody here can edit, so the address is compared with the one the key was made for. A key made
+ * before that was recorded could only have been made on this computer's loopback address.
+ */
+export function readCredential(binding: { origin: string; credentialFile: string }): {
+  value: string;
+  origin: string;
+  permissionCheck: "enforced" | "skipped";
+} {
+  const origin = canonicalServerOrigin(binding.origin);
+  const recorded = `${binding.credentialFile}.origin`;
+  const madeFor = fs.existsSync(recorded) ? readSecretFile(recorded).value : null;
+  const loopback = origin.startsWith("http:");
+  if (madeFor === null ? !loopback : madeFor !== origin) {
+    throw new PilotRefusal(
+      "CREDENTIAL_ELSEWHERE",
+      "this folder's connection names a server its key was not made for, so nothing is sent; " +
+        "run `cocurrent-pilot logout`, then connect it again",
+    );
+  }
+  return { ...readSecretFile(binding.credentialFile), origin };
+}
+
 /* ----------------------------------------------------------------- bindings */
 
 /**
@@ -224,6 +225,15 @@ export interface PilotBinding {
   readonly deviceName: string;
   readonly credentialFile: string;
   readonly pairedAt: string;
+  /**
+   * The Git directory of the clone `join` was answered in. Its worktrees share the answer, and a
+   * different clone does not, wherever it lies. Absent for a folder paired with `pair`.
+   */
+  readonly commonDir?: string;
+  /** Made by `join`, and so taken away by `uninstall`. */
+  readonly joined?: true;
+  /** Set only on an answer: this folder is a worktree using the connection made there. */
+  readonly inheritedFrom?: string;
 }
 
 function bindingsFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -295,14 +305,25 @@ export function bindingForWorkspace(
   env: NodeJS.ProcessEnv = process.env,
 ): PilotBinding | null {
   const root = canonicalRoot(dir);
-  const matches = readBindings(env).filter((binding) => {
+  const bindings = readBindings(env);
+  let here: ReturnType<typeof gitFolder> | undefined;
+  const clone = () => (here === undefined ? (here = gitFolder(root)) : here);
+  const matches = bindings.filter((binding) => {
     const bound = binding.workspaceRoot;
-    return root === bound || root.startsWith(`${bound}${path.sep}`);
+    if (root !== bound && !root.startsWith(`${bound}${path.sep}`)) return false;
+    // Another clone put inside a joined folder has not been accepted.
+    return binding.commonDir === undefined || clone()?.common === binding.commonDir;
   });
-  if (matches.length === 0) return null;
-  return matches.reduce((best, candidate) =>
-    candidate.workspaceRoot.length > best.workspaceRoot.length ? candidate : best,
-  );
+  if (matches.length > 0) {
+    return matches.reduce((best, candidate) =>
+      candidate.workspaceRoot.length > best.workspaceRoot.length ? candidate : best,
+    );
+  }
+  const shared = bindings.find((b) => b.commonDir !== undefined && b.commonDir === clone()?.common);
+  const top = clone()?.top;
+  return shared === undefined || top === undefined
+    ? null
+    : { ...shared, workspaceRoot: top, inheritedFrom: shared.workspaceRoot };
 }
 
 /* -------------------------------------------------------- session-local state */

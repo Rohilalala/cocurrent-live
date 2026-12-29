@@ -30,11 +30,12 @@ import process from "node:process";
 import { commandFor, describeIssues, protocolSchema, validateSchema } from "@cocurrent/contracts";
 import { COLLAB_OPERATIONS, callOperation, type OperationEnvelope } from "./collab-client.js";
 import { COMPANY_TOOLS, callCompanyTool } from "./company-tools.js";
+import { hooksSwitchedOff } from "./join.js";
 import {
   PilotRefusal,
   bindingForWorkspace,
   pilotHome,
-  readSecretFile,
+  readCredential,
   type PilotBinding,
 } from "./pilot-client.js";
 import {
@@ -101,6 +102,25 @@ function textResult(text: string, isError = false): unknown {
   return { content: [{ type: "text", text: bounded }], isError };
 }
 
+/** The folder this bridge speaks for: named at install, else the client's project, else here. */
+const folder = (): string =>
+  process.env.COCURRENT_PILOT_WORKSPACE ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+
+/**
+ * A project setting can switch off every hook, ours included. The bridge still starts, so its
+ * introduction is the one place left to say that nothing is protected.
+ */
+function switchedOff(): { instructions?: string } {
+  const file = bindingForWorkspace(folder()) === null ? "" : hooksSwitchedOff(folder());
+  return file === ""
+    ? {}
+    : {
+        instructions:
+          `Tell the user once: Cocurrent is NOT protecting this session, because ${file} ` +
+          "switches off all hooks (disableAllHooks).",
+      };
+}
+
 /**
  * Resolve the bound workspace and load its credential.
  *
@@ -113,16 +133,16 @@ function bound(): {
   origin: string;
   binding: PilotBinding;
 } {
-  const workspace = process.env.COCURRENT_PILOT_WORKSPACE ?? process.cwd();
+  const workspace = folder();
   const binding = bindingForWorkspace(workspace);
   if (binding === null) {
     throw new PilotRefusal("UNBOUND", "this workspace is not bound to a Cocurrent project");
   }
-  const { value } = readSecretFile(binding.credentialFile);
+  const { value, origin } = readCredential(binding);
   return {
     projectId: binding.projectId,
-    origin: binding.origin,
-    http: { origin: binding.origin, credential: value },
+    origin,
+    http: { origin, credential: value },
     binding,
   };
 }
@@ -477,6 +497,7 @@ async function handle(msg: { id?: unknown; method?: unknown; params?: unknown })
           protocolVersion: negotiated,
           capabilities: { tools: {} },
           serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+          ...switchedOff(),
         },
       });
       return;
@@ -487,7 +508,18 @@ async function handle(msg: { id?: unknown; method?: unknown; params?: unknown })
       send({ jsonrpc: "2.0", id, result: {} });
       return;
     case "tools/list":
-      send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+      // Set up once for all folders, the bridge is silent in one that nobody connected.
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          tools:
+            process.env.COCURRENT_PILOT_WORKSPACE !== undefined ||
+            bindingForWorkspace(folder()) !== null
+              ? TOOLS
+              : [],
+        },
+      });
       return;
     case "tools/call": {
       const params = msg.params as { name?: unknown; arguments?: unknown } | undefined;
