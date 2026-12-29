@@ -1,0 +1,78 @@
+name: End to end
+
+# apps/server/test/*.e2e.ts: the built server, bridges and companions as real processes, the real
+# container runner and PostgreSQL. Run for pull requests that touch what they exercise, and by hand.
+on:
+  pull_request:
+    branches: [uat, staging, production]
+    paths:
+      - apps/server/**
+      - apps/runner/**
+      - apps/companion/**
+      - packages/adapters/**
+      - packages/analysis/**
+      - packages/context/**
+      - packages/contracts/**
+      - specs/**
+      - demo/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig.base.json
+      - .node-version
+      - .npmrc
+      - .github/workflows/e2e.yml
+      - '!**/AGENTS.md'
+      - '!**/README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: End-to-end suites (PostgreSQL 17, Docker, linux/arm64)
+    # The demo profile and its image are linux/arm64.
+    runs-on: ubuntu-24.04-arm
+    # Rests on local runs only (32 tests in about 6 minutes on arm64, much of it waiting), with room
+    # for the checks service's suites. Set about twice the real time once GitHub has run it.
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          # The leakage audit runs pg_dump in this container as this user.
+          POSTGRES_USER: collab
+          POSTGRES_PASSWORD: collab
+          POSTGRES_DB: cocurrent_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U collab -d cocurrent_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          # v5 caches automatically from packageManager, before corepack has installed pnpm.
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # pilot-serve-verification reads the server's listening sockets with lsof.
+      - run: command -v lsof || (sudo apt-get update -q && sudo apt-get install -yq lsof)
+      # The runner creates its containers with --pull never.
+      - run: docker pull node@sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb
+      # The suites skip themselves without a database URL, so it is set here and nowhere optional.
+      - run: pnpm --filter @cocurrent/server test:e2e
+        env:
+          # Job-private disposable database; not a credential.
+          COCURRENT_TEST_DATABASE_URL: postgresql://collab:collab@127.0.0.1:5432/cocurrent_test
+          COCURRENT_A48_CONTAINER: ${{ job.services.postgres.id }}
