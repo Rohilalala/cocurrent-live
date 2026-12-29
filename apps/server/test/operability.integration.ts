@@ -207,6 +207,8 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     ops.register(app, operator, {
       pool: appPool,
       storage,
+      // As the pilot server with its checks service (D07): the alert rules name these gauges.
+      checksService: () => ({ up: true, waitingForSpace: 0 }),
       // Every read fresh, so a flip is visible on the next request.
       cacheMs: 0,
       readiness: async () => [
@@ -276,9 +278,9 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     // CC-027: the disk, and the fullest company as a share with no name or id on it.
     expect(metric(text, "cocurrent_data_volume_free_bytes")).toBeGreaterThan(0);
     await vi.waitFor(async () =>
-      expect(metric(await scrape(), "cocurrent_company_storage_fullest_ratio")).toBeGreaterThanOrEqual(
-        0,
-      ),
+      expect(
+        metric(await scrape(), "cocurrent_company_storage_fullest_ratio"),
+      ).toBeGreaterThanOrEqual(0),
     );
     const lostBefore = metric(text, "cocurrent_db_connections_lost_total") ?? 0;
 

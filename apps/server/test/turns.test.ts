@@ -1,7 +1,6 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, test, vi } from "vitest";
 import { Turns } from "../src/collab/turns.js";
-import { resolveConcurrentChecks } from "../src/pilot-serve-cli.js";
 
 async function line(places: number, asks: readonly (readonly [string, string])[]) {
   const turns = new Turns(places);
@@ -23,9 +22,6 @@ async function line(places: number, asks: readonly (readonly [string, string])[]
   };
   return { turns, order, releases, drain };
 }
-
-const of = (v?: string) =>
-  resolveConcurrentChecks(v === undefined ? {} : { COCURRENT_COLLAB_CONCURRENT_CHECKS: v });
 
 /** The line for the host's runner places (PLAN §7.10). */
 describe("turns", () => {
@@ -92,12 +88,5 @@ describe("turns", () => {
     turns.close();
     await third;
     expect(listeners()).toBe(0);
-  });
-
-  test("how many run at once is one setting, default 1; nonsense is refused", () => {
-    expect([of(), of(""), of("1"), of("32")]).toEqual([1, 1, 1, 32]);
-    for (const bad of ["0", "33", "-1", "1.5", "2x", " 2", "1e1", "many"]) {
-      expect(of(bad), bad).toBeNull();
-    }
   });
 });

@@ -1,23 +1,25 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
-import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm, statfs } from "node:fs/promises";
 import { isAbsolute, join, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   candidateDigest,
-  canonicalHash,
   checkProfileDigest,
   findCredentials,
   validateCheckProfile,
   type CheckProfile,
   type RunnerJob,
 } from "@cocurrent/contracts";
+import { DISK_RESERVE_BYTES } from "../pilot/storage.js";
 
 /**
- * The operator's checks: `COCURRENT_COLLAB_RUNNER_CONFIG` and everything it points at (the trusted
- * harness files, the baseline repository, the runner and its container). `RoomChecks` is the ONLY
- * way the routes and CollabVerification reach any of it, so that the next step can move it into a
- * separate process without network access. Nothing else reads these paths.
+ * The operator's checks: the checks file and everything it points at (the trusted harness files,
+ * the baseline repository, the runner and its container). `RoomChecks` is the ONLY way the routes
+ * and CollabVerification reach any of it. `createRoomChecks` here runs in the checks service
+ * (checks-service.ts), a process of its own without a network or a database; the web server holds
+ * the other implementation, which asks that service over a Unix socket (checks-client.ts).
  */
 
 /** One project's entry in the checks file. */
@@ -70,8 +72,20 @@ export type RoomRunner = (input: {
   readonly trustedRoot: string;
   readonly trustedInventory: readonly { readonly path: string; readonly sha256: string }[];
   readonly imageRef: string;
+  readonly containerLabel?: string;
   readonly signal?: AbortSignal;
 }) => Promise<unknown>;
+
+/** Why a configured check cannot be approved or run as it stands. */
+export interface CheckProblem {
+  readonly code: "HARNESS_CHANGED" | "HARNESS_CREDENTIAL" | "IMAGE_MISMATCH" | "CHECK_UNAVAILABLE";
+  readonly detail: string;
+}
+
+/** What a page says while the checks service does not answer (checks-client.ts). */
+export const UNREACHABLE =
+  "the checks service is not reachable, so nothing can be checked or confirmed now; " +
+  "the person who runs the server starts it again";
 
 export interface RunInput {
   readonly job: RunnerJob;
@@ -82,6 +96,16 @@ export interface RunInput {
 }
 
 export interface RoomChecks {
+  /** False while nothing can be confirmed: the checks service is not answering. */
+  reachable(): boolean;
+  /** How many runs the service does at once. */
+  concurrency(): number;
+  /** Something the operator has to put right that blocks no approval and no run, or null. */
+  note(): string | null;
+  /** Why a run of this project is waiting instead of running, or null. */
+  waiting(pilotProjectId: string): string | null;
+  /** Looked at now: the files, the folders and the image. [] when the check can run. */
+  problems(pilotProjectId: string): Promise<CheckProblem[]>;
   configured(pilotProjectId: string): ConfiguredCheck | undefined;
   /**
    * The harness files, each re-hashed against the inventory as it is read, and what is wrong with
@@ -108,6 +132,8 @@ export const COMMITS_LISTED = 20;
 const SHOWN_FILE_BYTES = 64 * 1024;
 const SHOWN_TOTAL_BYTES = 512 * 1024;
 export const COMMITS_REMEMBERED = 1_000;
+/** Harness files known by hash to be clean: as many as a trusted folder may well hold. */
+const CLEAN_REMEMBERED = 50_000;
 
 /**
  * Other people's text (commit subjects, harness files, titles) with every control and direction
@@ -150,7 +176,7 @@ export function readChecksFile(path: string): CheckEntry[] {
   return entries;
 }
 
-function readEntry(value: unknown): CheckEntry {
+export function readEntry(value: unknown): CheckEntry {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TypeError("runner config entries must be objects");
   }
@@ -183,16 +209,6 @@ function readEntry(value: unknown): CheckEntry {
   if (!validateCheckProfile(raw["profile"]).ok) {
     throw new TypeError("runner config profile is not a valid check profile");
   }
-  // What the runner would refuse on every run is refused here, before anyone can approve it.
-  const profile = raw["profile"] as CheckProfile;
-  if (raw["imageRef"].split("@")[1] !== profile.runnerImageDigest) {
-    throw new TypeError("runner config imageRef is not the image the profile names");
-  }
-  if (fixtureDigest(inventory as CheckEntry["trustedInventory"]) !== profile.fixtureDigest) {
-    throw new TypeError(
-      "runner config trustedInventory is not the set of files the profile's fixtureDigest names",
-    );
-  }
   return { ...(raw as unknown as CheckEntry), pilotProjectId: project.toLowerCase() };
 }
 
@@ -223,27 +239,13 @@ function checkInventory(inventory: readonly unknown[]): void {
   }
 }
 
-/**
- * The trusted files' aggregate the profile pins (apps/runner `demoFixtureDigest`).
- * ponytail: a copy. The runner exports one gate, `checkProfileViolation(profile, imageRef,
- * inventory)`, that covers this and the image comparison in `readEntry`; the change that moves the
- * checks into their own process wires it and deletes both.
- */
-const fixtureDigest = (files: CheckEntry["trustedInventory"]) =>
-  canonicalHash({
-    version: "demo-trusted-inventory-1",
-    files: files
-      .toSorted((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
-      .map((f) => ({ path: f.path, sha256: f.sha256 })),
-  });
-
 interface GitAnswer {
   readonly code: number | null;
   readonly stdout: string;
 }
 
 /** Read-only git, argv only, no user or system configuration, bounded output and time. */
-function git(repository: string, args: readonly string[]): Promise<GitAnswer> {
+function git(repository: string, args: readonly string[], maxBuffer = 1 << 20): Promise<GitAnswer> {
   return new Promise((resolve) => {
     execFile(
       "git",
@@ -261,7 +263,7 @@ function git(repository: string, args: readonly string[]): Promise<GitAnswer> {
           GIT_GRAFT_FILE: "/dev/null",
         },
         timeout: 10_000,
-        maxBuffer: 1 << 20,
+        maxBuffer,
       },
       (error, stdout) =>
         resolve({
@@ -306,6 +308,21 @@ async function isCommit(repository: string, commit: string): Promise<boolean> {
   if (!COMMIT_PATTERN.test(commit)) return false;
   const out = await git(repository, ["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
   return out.code === 0 && out.stdout.trim() === commit;
+}
+
+/** Why no room can start from the entry's branch, or null: it is not there, or git will not read it. */
+export async function branchProblem(entry: CheckEntry): Promise<string | null> {
+  const out = await git(entry.baselineRepository, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "--end-of-options",
+    `${entry.baselineRef}^{commit}`,
+  ]);
+  return out.code === 0
+    ? null
+    : `the starting repository cannot be read at ${entry.baselineRef}; the operator needs to check that ` +
+        "it has that branch and that uid 1000 owns it";
 }
 
 async function sha256Of(path: string): Promise<string> {
@@ -360,6 +377,17 @@ async function scan(path: string): Promise<{ sha256: string; credential: boolean
   return { sha256: hash.digest("hex"), credential };
 }
 
+/** What is wrong with a listed file, when it keeps the check from being approved or run. */
+const FILE_PROBLEMS = {
+  mismatch: ["HARNESS_CHANGED", "no longer matches its recorded hash"],
+  missing: ["HARNESS_CHANGED", "is not a file in the harness folder"],
+  unreadable: ["HARNESS_CHANGED", "cannot be read by the server"],
+  credential: [
+    "HARNESS_CREDENTIAL",
+    "holds what looks like a credential; the operator needs to take it out",
+  ],
+} as const;
+
 const UNLISTED_NAMED = 5;
 
 /**
@@ -394,14 +422,90 @@ async function folderProblem(
   return `the trusted check folder on the server holds what is not on the approved list: ${named.join(", ")}${all}; the operator needs to remove it, or add it to the list and have the check approved again`;
 }
 
-export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRunner): RoomChecks {
+/** The bytes of a commit's files; 0 when git cannot say. */
+async function sizeOf(repository: string, commit: string): Promise<number> {
+  const out = await git(
+    repository,
+    ["ls-tree", "-r", "-l", "--full-tree", "--end-of-options", commit],
+    64 << 20,
+  );
+  let total = 0;
+  // `<mode> <type> <object> <size>\t<path>`; a submodule's size is "-".
+  for (const line of out.stdout.split("\n"))
+    total += Number(line.split("\t")[0]?.split(/ +/)[3]) || 0;
+  return total;
+}
+
+/** What people read while a run waits for space. */
+const WAITING_FOR_SPACE =
+  "the check is waiting for free space on the server; the person who runs the server frees space";
+
+const gib = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+
+const freeBytesOf = async (folder: string): Promise<number> => {
+  const volume = await statfs(folder);
+  return volume.bavail * volume.bsize;
+};
+
+export interface RoomChecksOptions {
+  /** What only the service can look at: the gate, the folders and the image. */
+  readonly inspect?: (entry: CheckEntry) => Promise<CheckProblem[]>;
+  readonly concurrency?: number;
+  /** `key=value` for every container of a run, so a restarted service finds what a crash left. */
+  readonly containerLabel?: string;
+  /** Test seams: the free bytes of the work folder's volume, and how often a short one is re-read. */
+  readonly freeBytes?: (folder: string) => Promise<number>;
+  readonly retryMs?: number;
+  /** A run starts to wait; `detail` holds the server's own numbers, for its log only. */
+  readonly onWait?: (pilotProjectId: string, detail: string) => void;
+  /** Where the waits are kept, so that they outlive a re-read of the checks file. */
+  readonly waits?: Map<string, string>;
+}
+
+/** Every run's folder starts with this, so that a restarted service knows its own. */
+export const RUN_FOLDER = "cocurrent-run-";
+
+export function createRoomChecks(
+  entries: readonly CheckEntry[],
+  runner: RoomRunner,
+  options: RoomChecksOptions = {},
+): RoomChecks {
   const byProject = new Map(
     entries.map((e) => [e.pilotProjectId, { entry: e, digest: checkProfileDigest(e.profile) }]),
   );
+  const waiting = options.waits ?? new Map<string, string>();
+
+  /** Wait while the work folder has less than two copies of the project and the reserve free. */
+  async function spaceFor(
+    pilotProjectId: string,
+    entry: CheckEntry,
+    input: RunInput,
+  ): Promise<void> {
+    const saved = (input.snapshots as { manifest?: { files?: { size?: unknown }[] } }[])
+      .flatMap((s) => s.manifest?.files ?? [])
+      .reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+    const project = (await sizeOf(entry.baselineRepository, input.job.baseCommit)) + saved;
+    const needed = 2 * project + DISK_RESERVE_BYTES;
+    await mkdir(entry.privateRoot, { recursive: true });
+    try {
+      for (;;) {
+        const free = await (options.freeBytes ?? freeBytesOf)(entry.privateRoot);
+        if (free >= needed) return;
+        if (!waiting.has(pilotProjectId)) {
+          options.onWait?.(pilotProjectId, `it needs ${gib(needed)} and ${gib(free)} is free`);
+          waiting.set(pilotProjectId, WAITING_FOR_SPACE);
+        }
+        await delay(options.retryMs ?? 5_000, undefined, { signal: input.signal });
+      }
+    } finally {
+      waiting.delete(pilotProjectId);
+    }
+  }
+
   const clean = new Set<string>();
   const remember = (sha256: string) => {
-    // ponytail: forgets everything at once; a folder has a handful of files.
-    if (clean.size >= COMMITS_REMEMBERED) clean.clear();
+    // ponytail: forgets everything at once; only past the files of every configured folder.
+    if (clean.size >= CLEAN_REMEMBERED) clean.clear();
     clean.add(sha256);
   };
   // Commits already read, oldest first out. A commit's hash, subject and time never change, and a
@@ -421,6 +525,25 @@ export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRun
     return found;
   };
   return {
+    reachable: () => true,
+    concurrency: () => options.concurrency ?? 1,
+    note: () => null,
+    waiting: (pilotProjectId) => waiting.get(pilotProjectId) ?? null,
+
+    async problems(pilotProjectId) {
+      const entry = byProject.get(pilotProjectId)?.entry;
+      if (entry === undefined) return [];
+      const { files, folder } = await this.harness(pilotProjectId);
+      const changed: CheckProblem[] = [];
+      for (const f of files) {
+        if (f.note === null || f.note === "binary" || f.note === "too_large") continue;
+        const [code, words] = FILE_PROBLEMS[f.note];
+        changed.push({ code, detail: `${visible(f.path)} ${words}` });
+      }
+      if (folder !== null) changed.push({ code: "HARNESS_CHANGED", detail: folder });
+      return [...changed, ...((await options.inspect?.(entry)) ?? [])];
+    },
+
     configured(pilotProjectId) {
       const found = byProject.get(pilotProjectId);
       if (found === undefined) return undefined;
@@ -530,14 +653,22 @@ export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRun
         );
       }
       const { entry } = found;
+      // Thrown, not `setup_required`: git can time out, the disk can be full and a fetch can be
+      // behind. A thrown run records nothing, so the work stays pending and is tried again.
       if (!(await isCommit(entry.baselineRepository, input.job.baseCommit))) {
-        return setup("the room's baseline commit is not in the operator baseline repository");
+        throw new Error(
+          `the room's starting commit ${input.job.baseCommit} could not be read from ${entry.baselineRepository}`,
+        );
       }
       // Every run gets its own private directory, removed when the run ends however it ends: a
       // cancelled run leaves an exclusive candidate directory behind, and the attempt's next run
       // must not find it (CC-016).
-      const privateRoot = join(entry.privateRoot, `${input.attemptId}-${randomUUID()}`);
+      const privateRoot = join(
+        entry.privateRoot,
+        `${RUN_FOLDER}${input.attemptId}-${randomUUID()}`,
+      );
       try {
+        await spaceFor(pilotProjectId, entry, input);
         return await runner({
           job: input.job,
           attemptId: input.attemptId,
@@ -548,8 +679,15 @@ export function createRoomChecks(entries: readonly CheckEntry[], runner: RoomRun
           trustedRoot: entry.trustedRoot,
           trustedInventory: entry.trustedInventory,
           imageRef: entry.imageRef,
+          ...(options.containerLabel === undefined
+            ? {}
+            : { containerLabel: options.containerLabel }),
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
+      } catch (error) {
+        // Cancelled while it waited for space: a cancelled attempt, as one cancelled while running.
+        if (input.signal?.aborted !== true) throw error;
+        return { ...setup(""), status: "cancelled", setupReason: undefined };
       } finally {
         // Best effort: a directory that cannot be removed never collides (unique) and never
         // decides the result.

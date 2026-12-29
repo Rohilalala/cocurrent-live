@@ -206,9 +206,9 @@ Current retention: **collected only by the operator expiry** (§7b): a blob no k
 
 ### 3.3 Runner private area (when a runner is configured)
 
-`<privateRoot>/<attemptId>-<random id>/`, one per run (`collab/checks.ts` `run`), holds `private.git` (a private Git object store with the imported baseline and one commit per admitted snapshot, `apps/runner/src/demo-runner.ts`), `admit-<n>.index` files and `candidate-<attemptId>/`, the materialized candidate tree (up to 2,000 files and 64 MiB). Containers are removed after each run (`docker rm -f`). **The whole run directory is removed when the run ends, however it ends** (`collab/checks.ts`; `test/operability.integration.ts`). That is best effort: a failed removal is ignored, and a process killed mid-run leaves the directory, which nothing collects later. `baselineRepository` and `trustedRoot` are operator inputs, read only.
+`<privateRoot>/cocurrent-run-<attemptId>-<random id>/`, one per run, made and removed by the checks service (`collab/checks.ts` `run`), holds `private.git` (a private Git object store with the imported baseline and one commit per admitted snapshot, `apps/runner/src/demo-runner.ts`), `admit-<n>.index` files and `candidate-<attemptId>/`, the materialized candidate tree (up to 50,000 files and 1 GiB). Containers are removed after each run (`docker rm -f`). **The whole run directory is removed when the run ends, however it ends**; what a killed service left is removed when it starts again. `baselineRepository` and `trustedRoot` are operator inputs, read only.
 
-`pilot-serve-cli.ts` wires the runner when `COCURRENT_COLLAB_RUNNER_CONFIG` names a config, and must otherwise be told `COCURRENT_COLLAB_VERIFICATION=off`. `infra/compose.product.yaml` and `infra/compose.staging.yaml` set it off, so on those stacks nothing is run and this area does not exist.
+The web server is told `COCURRENT_CHECKS_SOCKET` or `COCURRENT_COLLAB_VERIFICATION=off`. `infra/compose.product.yaml` and `infra/compose.staging.yaml` alone set it off, so nothing is run and this area does not exist; `infra/compose.checks.yaml` adds the service.
 
 ## 4. Files on a participant's machine
 

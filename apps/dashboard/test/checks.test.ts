@@ -34,6 +34,7 @@ const view = (over: Partial<CheckView> = {}): CheckView => ({
   approver: "Priya",
   youApprove: false,
   canApprove: false,
+  note: null,
   approval: null,
   check: {
     digest: "d".repeat(64),
@@ -56,6 +57,7 @@ const view = (over: Partial<CheckView> = {}): CheckView => ({
       { path: "key.mjs", sha256: "b".repeat(64), size: 40, text: null, note: "credential" },
     ],
     problems: [],
+    waiting: null,
   },
   ...over,
 });
@@ -89,6 +91,14 @@ describe("the Checks page", () => {
     );
     const check = { ...view().check!, problems: ["x"] };
     expect(detail({ youApprove: true, check })).toContain("until what is listed below");
+  });
+
+  test("a note is shown and changes neither the state nor what it says", () => {
+    const approval = { by: "Priya", at: "2026-12-01T00:00:00Z" };
+    const page = detail({ state: "approved", approval, note: "the checks file was not taken" });
+    expect(page).toContain("the checks file was not taken.");
+    expect(page).toContain("Rooms opened from now on are checked with it.");
+    expect(page).not.toContain("can't run");
   });
 
   test("says the limits in words, and leaves none out", () => {
@@ -146,6 +156,20 @@ describe("the Checks page", () => {
     expect(page).toContain("Not shown: it holds what looks like a credential.");
   });
 
+  test("a silent checks service is its own state, never a missing check", () => {
+    const page = detail({ state: "unreachable", check: null });
+    expect(page).toContain("Checks service not reachable");
+    expect(page).toContain("The person who runs the server starts it again");
+    expect(page).not.toContain("No check is configured");
+    expect(page).not.toContain("is configured with a check");
+    expect(say("CHECKS_UNREACHABLE")).toContain("isn't reachable");
+  });
+
+  test("says why a run waits", () => {
+    const check = { ...view().check!, waiting: "the check is waiting for free space" };
+    expect(detail({ check })).toContain("the check is waiting for free space.");
+  });
+
   test("says why a check cannot be approved", () => {
     const check = { ...view().check!, problems: ["run.mjs no longer matches its recorded hash"] };
     expect(detail({ check })).toContain("<li>run.mjs no longer matches its recorded hash</li>");
@@ -186,7 +210,9 @@ describe("the Checks page", () => {
     }
     const one = { ...unseen, files: unseen.files.slice(1) };
     expect(detail({ check: one })).toContain("You approve it by name and hash.");
-    expect(detail({ state: "approved", check: one })).toContain("It was approved by name and hash.");
+    expect(detail({ state: "approved", check: one })).toContain(
+      "It was approved by name and hash.",
+    );
   });
 
   test("loading and failing are states of their own", () => {
@@ -252,7 +278,7 @@ describe("the starting commit", () => {
 });
 
 describe("what a room is checked against", () => {
-  const room = (checks: RoomChecksView, state = "open") => {
+  const room = (checks: RoomChecksView, state = "open", verdict = "setup_required", more = {}) => {
     vi.mocked(useApi).mockReturnValue(
       ready({
         room: {
@@ -266,7 +292,7 @@ describe("what a room is checked against", () => {
         participants: [],
         plan: [],
         handoffs: [],
-        verification: { state: "setup_required", reasons: [], candidate: null },
+        verification: { state: verdict, reasons: [], candidate: null, ...more },
         checks,
       }),
     );
@@ -278,6 +304,41 @@ describe("what a room is checked against", () => {
     canPin: true,
     pinned: null,
   };
+
+  test("while the checks service is silent no verdict is confirmed, and a failure stays one", () => {
+    const silent: RoomChecksView = { ...unpinned, state: "unreachable" };
+    for (const verdict of ["pending", "setup_required", "stale", "awaiting_participants"]) {
+      expect(room(silent, "open", verdict), verdict).toContain("Checks service not reachable");
+    }
+    expect(room(silent, "open", "complete_failed")).toContain("Checks failed");
+    expect(room(unpinned, "open", "pending")).not.toContain("Checks service not reachable");
+    const gone: NonNullable<RoomChecksView["pinned"]> = {
+      baseCommit: "3".repeat(40),
+      subject: null,
+      committedAt: null,
+      check: {
+        digest: "d".repeat(64),
+        commands: ["node run.mjs"],
+        approvedBy: null,
+        approvedAt: "2026-12-01T00:00:00Z",
+        configured: false,
+      },
+    };
+    expect(room({ ...silent, pinned: gone })).not.toContain("no longer configured");
+    expect(room({ ...unpinned, pinned: gone })).toContain("no longer configured");
+  });
+
+  test("while the checks service is silent nothing is said to be running or current", () => {
+    const at = "2026-12-01T00:00:00Z";
+    const lines = {
+      check: { state: "running", since: at },
+      lastCheck: { status: "passed", at, current: true, covers: [], newer: [] },
+    };
+    expect(room(unpinned, "open", "pending", lines)).toContain("being checked now");
+    const silent = room({ ...unpinned, state: "unreachable" }, "open", "pending", lines);
+    expect(silent).not.toContain("being checked");
+    expect(silent).not.toContain("as it is now");
+  });
 
   test("a room without checks offers to set them up only to someone who may, once approved", () => {
     expect(room(unpinned)).toContain(">Set up checks</button>");

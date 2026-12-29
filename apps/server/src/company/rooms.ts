@@ -23,6 +23,7 @@ import {
 } from "../pilot/routes.js";
 import { can, type Access } from "./access.js";
 import { approvalOf } from "./checks.js";
+import { ChecksUnreachable } from "../collab/checks-client.js";
 import { requireDashboard } from "./review.js";
 import { inTransaction } from "./members.js";
 import { approverOf, people, projectAccess } from "./routes.js";
@@ -51,10 +52,17 @@ async function startingCommit(deps: PilotDeps, access: Access, requested: unknow
     }
   }
   const checks = deps.collab?.verification?.checks;
+  // One look, which everything after goes by: the service may fall silent or come back in between.
+  // `configured` first, so that one going silent between the two reads counts as silent.
   const configured = checks?.configured(access.projectId);
-  if (checks === undefined || configured === undefined) return { configured, commit: null };
+  const reachable = checks?.reachable() ?? true;
+  if (!reachable && requested !== undefined) throw new ChecksUnreachable();
+  if (!reachable || checks === undefined || configured === undefined) {
+    return { configured, reachable, commit: null };
+  }
   if (requested === undefined) {
-    return { configured, commit: (await checks.commits(access.projectId))[0] ?? null };
+    const [newest] = await checks.commits(access.projectId);
+    return { configured, reachable, commit: newest ?? null };
   }
   const commit = await checks.find(access.projectId, requested);
   if (commit?.onBranch !== true) {
@@ -62,7 +70,7 @@ async function startingCommit(deps: PilotDeps, access: Access, requested: unknow
       "COMMIT_NOT_ON_BRANCH",
     ]);
   }
-  return { configured, commit };
+  return { configured, reachable, commit };
 }
 
 interface Pins {
@@ -92,7 +100,12 @@ async function recordPin(pool: Pool, access: Access, roomId: string, pins: Pins)
 async function roomChecksView(deps: PilotDeps, access: Access, room: RoomRow) {
   const checks = deps.collab?.verification?.checks;
   const configured = checks?.configured(access.projectId);
-  const approval = await approvalOf(deps.pool, access.projectId, configured);
+  const approval = await approvalOf(
+    deps.pool,
+    access.projectId,
+    configured,
+    checks?.reachable() ?? true,
+  );
   const approver = await approverOf(deps.pool, access.projectId);
   let pinned = null;
   if (room.base_commit !== null) {
@@ -108,7 +121,8 @@ async function roomChecksView(deps: PilotDeps, access: Access, room: RoomRow) {
         [room.profile_id, access.projectId],
       )
     ).rows[0];
-    const commit = await checks?.commit(access.projectId, room.base_commit);
+    // A silent service leaves the subject out; the commit itself is the room's own.
+    const commit = await checks?.commit(access.projectId, room.base_commit).catch(() => null);
     const by = await people(deps.pool, row === undefined ? [] : [row.approved_by_user], true);
     pinned = {
       baseCommit: room.base_commit,
@@ -229,7 +243,17 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         wireId.member(memberId),
       ]);
       // Under the lead lock: an approval of the check committed before this is seen here.
-      const approval = await approvalOf(db, access.projectId, start.configured);
+      const approval = await approvalOf(db, access.projectId, start.configured, start.reachable);
+      // A project that has approved a check gets a checked room or none: opened now it would be
+      // unchecked with nothing saying so.
+      if (approval.state === "unreachable" && approval.latest !== null) {
+        throw new PilotError(
+          "CONFLICT",
+          "the checks service is not reachable, so the room would open without its check; " +
+            "try again in a moment",
+          ["CHECKS_UNREACHABLE"],
+        );
+      }
       const pins =
         approval.profileId === null || start.commit === null
           ? null
@@ -309,6 +333,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       if (room.rows[0]?.epoch_id !== null) {
         throw refuse("this room already has its checks; open a new room instead", "ROOM_PINNED");
       }
+      if (!start.reachable) throw new ChecksUnreachable();
       const approval = await approvalOf(db, access.projectId, start.configured);
       if (start.configured === undefined) {
         throw refuse("no check is configured for this project", "CHECKS_NOT_CONFIGURED");
@@ -449,7 +474,9 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       who.get(byParticipant.get(wireId.participant(participantId)) ?? "") ?? null;
     const { room, verification } = view;
     /** The last finished check as the page says it: its outcome, its time and whose work. */
-    const lastCheckView = (last: NonNullable<typeof verification.verification.lastCompleted> | null) => {
+    const lastCheckView = (
+      last: NonNullable<typeof verification.verification.lastCompleted> | null,
+    ) => {
       const names = (ids: readonly string[]) => [
         ...new Set(ids.map((id) => listed.get(byParticipant.get(id) ?? "")?.name ?? "A session")),
       ];

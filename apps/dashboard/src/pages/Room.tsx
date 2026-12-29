@@ -72,6 +72,12 @@ export function verdict(
   };
 }
 
+const UNREACHABLE = {
+  word: "Checks service not reachable",
+  text: "Nothing can be checked or confirmed now. The person who runs the server starts it again.",
+  dot: "grey",
+} as const;
+
 const OUTCOME: Record<string, string> = {
   passed: "passed",
   failed: "failed",
@@ -82,7 +88,9 @@ const OUTCOME: Record<string, string> = {
 };
 
 const listed = (names: readonly string[]) =>
-  names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
+  names.length < 2
+    ? (names[0] ?? "")
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
 
 /**
  * The check line in words: what the last finished check found and about whose work, and what is
@@ -147,7 +155,11 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
   const { room, participants, plan, handoffs, verification, canClose, canRelease, checks } =
     load.data;
   const { current } = load;
-  const v = verdict(verification.state, current);
+  // A silent checks service is its own headline: nothing was taken away, nothing can be confirmed.
+  // A failure that was recorded stays one.
+  const silent =
+    current && checks?.state === "unreachable" && verification.state !== "complete_failed";
+  const v = silent ? UNREACHABLE : verdict(verification.state, current);
   // Setup reasons name server configuration; the headline already says checks aren't set up.
   const reasons = verification.reasons.filter((r) => r.code !== "SETUP_REQUIRED");
   const nameOf = (participantId: string) =>
@@ -182,7 +194,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                 <div className="status">
                   <Dot color={v.dot} />
                   <span className="word">{v.word}</span>
-                  {current && (verification.candidate?.excluded ?? 0) > 0 && (
+                  {current && !silent && (verification.candidate?.excluded ?? 0) > 0 && (
                     <span className="meta">
                       {plural(verification.candidate?.excluded ?? 0, "session")} left out
                     </span>
@@ -192,8 +204,10 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                   {v.text}
                   {!current && ` ${staleness(load.at, load.unconfirmed)}`}
                 </div>
-                {/* Only from an answer that is current: "being checked now" must be true. */}
+                {/* Only from an answer that is current: "being checked now" must be true. With the
+                    checks service silent nothing is being checked or confirmed. */}
                 {current &&
+                  !silent &&
                   checkLines(verification).map((line) => (
                     <div key={line} className="item-sub">
                       {line}
@@ -459,12 +473,15 @@ function CheckedAgainst({
                 </>
               )}
             </dl>
-            {pinned.check !== null && !pinned.check.configured && !closed && (
-              <p className="pad-all hint">
-                The server is no longer configured with this check, so new work here isn't checked.
-                Open a new room.
-              </p>
-            )}
+            {pinned.check !== null &&
+              !pinned.check.configured &&
+              !closed &&
+              state !== "unreachable" && (
+                <p className="pad-all hint">
+                  The server is no longer configured with this check, so new work here isn't
+                  checked. Open a new room.
+                </p>
+              )}
           </>
         )}
       </section>
@@ -508,7 +525,11 @@ function SetUpChecks({
           <button className="btn-line caps" type="button" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn-dark caps" type="submit" disabled={pin.busy || commit === undefined}>
+          <button
+            className="btn-dark caps"
+            type="submit"
+            disabled={pin.busy || commit === undefined}
+          >
             Set up checks
           </button>
         </div>

@@ -19,6 +19,11 @@ export function testChecks(
     runner,
   );
   return {
+    reachable: () => true,
+    concurrency: () => 1,
+    note: () => null,
+    waiting: () => null,
+    problems: () => one.problems("any"),
     configured: () => one.configured("any"),
     harness: () => one.harness("any"),
     commits: () => one.commits("any"),

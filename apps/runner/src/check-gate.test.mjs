@@ -147,6 +147,7 @@ async function prepare(baseline, changes = { 'src/a.ts': 'export const a = 2;\n'
     return { path: rel, operation: 'upsert', sha256: sha256Hex(bytes), size: bytes.byteLength, mode: '100644' };
   });
   files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+  over.tamper?.(blobsDir);
   const ids = { projectId: 'proj.shop', epochId: 'epoch.1' };
   const manifest = {
     protocolVersion: '0.2.0', ...ids, sessionId: 'session.a', baseCommit: source.baseCommit,
@@ -255,12 +256,10 @@ describe('what an accepted check gets', () => {
     assert.equal(held.toString().trim(), '1');
   });
 
-  test('a starting commit the repository does not hold is refused without server paths', async () => {
+  test('a starting commit the repository does not hold is thrown, to be tried again', async () => {
     const source = createParticipantRepo(path.join(SCRATCH, 'other'), BASE);
-    const { result } = await prepare(null, undefined, { source: { ...source, baseCommit: 'c'.repeat(40) } });
-    assert.equal(result.status, 'setup_required');
-    assert.match(result.setupReason, /starting commit could not be read.*operator/);
-    assert.ok(!result.setupReason.includes(SCRATCH));
+    await assert.rejects(prepare(null, undefined, { source: { ...source, baseCommit: 'c'.repeat(40) } }),
+      /starting repository/);
   });
 
   // A partial clone fetches what it lacks by running what its settings name, when its objects are read.
@@ -280,11 +279,8 @@ describe('what an accepted check gets', () => {
     // The runner's own reads; fetch's other end refuses by itself in this Git.
     assert.throws(() => gitRun(path.join(dir, '.git'), ['cat-file', 'blob', blob]));
     assert.equal(existsSync(ran), false, 'the program its settings name ran');
-    const { result, plan } = await prepare(null, undefined, { source });
+    await assert.rejects(prepare(null, undefined, { source }), /starting repository/);
     assert.equal(existsSync(ran), false, 'the program its settings name ran');
-    assert.equal(result.status, 'setup_required');
-    assert.match(result.setupReason, /starting commit could not be read.*operator/);
-    assert.equal(plan, null);
   });
 
   test("Docker's own words stay in the logs, out of the reason", async () => {
@@ -732,5 +728,32 @@ describe('what was saved is what is checked, or nothing is', () => {
   test('a file name in a reason is written out, so none of it acts where it is shown', async () => {
     const result = await refused(BASE, { 'a\u202eb\u009b/git~1': 'x\n' }, /a\\u\{202E\}b\\u\{9B\}/);
     assert.doesNotMatch(result.setupReason, /[\u202e\u009b]/);
+  });
+});
+
+describe('the saved files folder is written by another process', () => {
+  // The web server writes it; the checks service reads it. A link or a pipe put where a saved file
+  // belongs must neither read something else nor hold this process for ever.
+  for (const [what, plant] of [
+    ['a link', (at, dir) => { writeFileSync(path.join(dir, 'elsewhere'), 'export const a = 2;\n'); symlinkSync(path.join(dir, 'elsewhere'), at); }],
+    ['a pipe', (at) => execFileSync('mkfifo', [at])],
+    ['a file over 1 MiB', (at) => writeFileSync(at, 'x'.repeat((1 << 20) + 1))],
+  ]) {
+    test(`${what} where a saved file belongs is refused`, { timeout: 20_000 }, async () => {
+      const content = 'export const a = 2;\n';
+      const { result, plan } = await prepare(BASE, { 'src/a.ts': content }, { tamper: (blobsDir) => {
+        const at = path.join(blobsDir, sha256Hex(Buffer.from(content)));
+        rmSync(at);
+        plant(at, blobsDir);
+      } });
+      assert.equal(result.status, 'setup_required', result.logs);
+      assert.match(result.setupReason, /incomplete/);
+      assert.equal(plan, null);
+    });
+  }
+
+  test('the container carries the label its owner gave', async () => {
+    const { plan } = await prepare(BASE, undefined, { options: { containerLabel: 'io.cocurrent.checks=abc' } });
+    assert.equal(plan.createArgv[plan.createArgv.indexOf('--label') + 1], 'io.cocurrent.checks=abc');
   });
 });

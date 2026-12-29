@@ -40,7 +40,7 @@ import { readCurrentDispatch } from "../dispatch.js";
 import { acquireProjectOwnership, type ProjectOwnership } from "../ownership.js";
 import type { DeviceActor } from "../pilot/auth.js";
 import { ServiceScheduler, type ServiceState } from "../service.js";
-import type { RoomChecks } from "./checks.js";
+import { UNREACHABLE, type RoomChecks } from "./checks.js";
 import { appendEvent } from "./events.js";
 import { runLedgered } from "./ledger.js";
 import {
@@ -623,9 +623,7 @@ export class RoomSelectionSource implements SelectionSource {
     if (chosen.included.length === 0) {
       return {
         ok: false,
-        problems: [
-          awaiting(chosen.excluded),
-        ],
+        problems: [awaiting(chosen.excluded)],
       };
     }
     const rows = await db.query<{
@@ -921,7 +919,7 @@ export interface CollabVerificationOptions {
   /** The operator's checks (checks.ts); absent means every room is setup_required. */
   readonly checks?: RoomChecks | undefined;
   readonly onEvent?: ((event: string, payload: Record<string, unknown>) => void) | undefined;
-  /** How many checks run at once on this host (COCURRENT_COLLAB_CONCURRENT_CHECKS); 1. */
+  /** How many checks run at once; 1. A server takes the checks service's number (`limit`). */
   readonly concurrentChecks?: number | undefined;
 }
 
@@ -1150,10 +1148,9 @@ export class CollabVerification {
     if (current.dispatch === null) return null;
     const { attemptId } = current.dispatch.attempt;
     if ((await source.identityOf(attemptId)) !== fresh.digest) return null;
-    const stored = await this.o.pool.query(
-      "SELECT 1 FROM attempt_results WHERE attempt_id = $1",
-      [attemptId],
-    );
+    const stored = await this.o.pool.query("SELECT 1 FROM attempt_results WHERE attempt_id = $1", [
+      attemptId,
+    ]);
     return stored.rowCount === 0 ? null : [];
   }
 
@@ -1514,7 +1511,7 @@ export interface RoomVerificationView {
 export async function roomVerificationView(
   db: Queryable,
   room: RoomRow,
-  checks: Pick<RoomChecks, "configured"> | undefined,
+  checks: Pick<RoomChecks, "configured" | "reachable" | "waiting"> | undefined,
   /** What this server's line and scheduler hold for the room, and the session asking, if one is. */
   {
     turn,
@@ -1565,16 +1562,24 @@ export async function roomVerificationView(
 
   // Per project: this server checks a room only with the check configured for its project, and
   // only while that is still the check the room was pinned to.
+  // With the checks service silent nothing is confirmed: that is its own reason, never "no check",
+  // and a pass is not shown as current.
+  // `configured` first, so that a service going silent between the two reads counts as silent.
   const configured = checks?.configured(room.pilot_project_id);
+  const unconfirmed = checks !== undefined && !checks.reachable();
   const ready =
-    configured !== undefined &&
-    (fresh.pins === null || fresh.pins.checkProfileDigest === configured.digest);
+    unconfirmed ||
+    (configured !== undefined &&
+      (fresh.pins === null || fresh.pins.checkProfileDigest === configured.digest));
   const reasons: BoundaryProblem[] = [...fresh.setup];
+  if (unconfirmed) reasons.push({ code: "CHECKS_UNREACHABLE", detail: UNREACHABLE });
+  const waits = checks?.waiting(room.pilot_project_id) ?? null;
+  if (waits !== null) reasons.push({ code: "CHECKS_WAITING", detail: waits });
   if (!ready) {
     reasons.push(
       setupProblem(
         configured === undefined
-          ? "no check is configured for this project on this server (COCURRENT_COLLAB_RUNNER_CONFIG)"
+          ? "no check is configured for this project on this server (the checks file)"
           : "the configured check is not the one this room was set up with",
       ),
     );
@@ -1587,7 +1592,8 @@ export async function roomVerificationView(
         ? "current"
         : "stale";
     const projection = current.projection;
-    const authoritative = currency === "current" && projection?.["current"] === true;
+    const authoritative =
+      !unconfirmed && currency === "current" && projection?.["current"] === true;
     const covered = authoritative ? strings(projection?.["coveredAcceptanceIds"]) : [];
     const mappedIds = [
       ...new Set(approvedProfile?.commands.flatMap((c) => [...c.acceptanceIds]) ?? []),
@@ -1645,7 +1651,9 @@ export async function roomVerificationView(
               : candidate.coverageLimited
                 ? "incomplete"
                 : candidate.status === "passed"
-                  ? "complete_passed"
+                  ? unconfirmed
+                    ? "pending"
+                    : "complete_passed"
                   : candidate.status === "failed"
                     ? "complete_failed"
                     : "incomplete";
@@ -1672,17 +1680,20 @@ export async function roomVerificationView(
   const verification: RoomVerification = {
     state,
     // Never how many others wait: that is other companies' business.
-    check: turn === undefined ? null : { state: turn.state, since: turn.since.toISOString() },
+    // With the service silent nothing is being checked; a run that waits for space is waiting.
+    check:
+      turn === undefined || unconfirmed
+        ? null
+        : { state: waits === null ? turn.state : "waiting", since: turn.since.toISOString() },
     lastCompleted:
       last === null || last.recordedAt === null
         ? null
         : {
             attemptId: last.attemptId,
             ordinal: last.ordinal,
-            status: candidateStatus(
-              last.status as string,
-              last.excluded,
-            ) as NonNullable<RoomVerification["lastCompleted"]>["status"],
+            status: candidateStatus(last.status as string, last.excluded) as NonNullable<
+              RoomVerification["lastCompleted"]
+            >["status"],
             recordedAt: last.recordedAt.toISOString(),
             currency: last.selectionDigest === fresh.digest ? "current" : "earlier",
             covers: [...covered.keys()],

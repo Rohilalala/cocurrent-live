@@ -237,9 +237,10 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
   const attempts = async (room: Room) =>
     Number(
       (
-        await pool.query<{ n: string }>("SELECT count(*) AS n FROM attempts WHERE project_id = $1", [
-          room.ws,
-        ])
+        await pool.query<{ n: string }>(
+          "SELECT count(*) AS n FROM attempts WHERE project_id = $1",
+          [room.ws],
+        )
       ).rows[0]?.n,
     );
   const results = async (room: Room) =>
@@ -700,7 +701,9 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
   });
 
   /** As the schema's owner with triggers off: no product code moves a room's pins. */
-  async function behindTheBack(statements: (q: (sql: string, v: unknown[]) => Promise<unknown>) => Promise<unknown>) {
+  async function behindTheBack(
+    statements: (q: (sql: string, v: unknown[]) => Promise<unknown>) => Promise<unknown>,
+  ) {
     const client = await pool.connect();
     try {
       await client.query("SET session_replication_role = replica");
@@ -950,8 +953,9 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
       `/rooms/${room.ws}/blobs/${sha256}`,
       Buffer.from(content),
     );
-    const latest = (await call(server.origin, p.device, "GET", `/rooms/${room.ws}/snapshots/latest`))
-      .json.data;
+    const latest = (
+      await call(server.origin, p.device, "GET", `/rooms/${room.ws}/snapshots/latest`)
+    ).json.data;
     const manifest = signManifest({
       protocolVersion: "0.2.0",
       projectId: room.ws,
@@ -1035,7 +1039,13 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
     // B already holds what A will offer, so the offer can be accepted as it is.
     for (const [p, files] of [
       [a, [[a.path, shared]]],
-      [b, [[b.path, "ui();\n"], [a.path, shared]]],
+      [
+        b,
+        [
+          [b.path, "ui();\n"],
+          [a.path, shared],
+        ],
+      ],
     ] as const) {
       await beat(room, p);
       const sent = await saveSnapshot(server.origin, p.device, room.ws, pins, files as never);

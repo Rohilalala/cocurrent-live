@@ -43,9 +43,7 @@ export interface ServiceSchedulerOptions {
    */
   readonly turn?: (
     signal: AbortSignal,
-  ) => Promise<
-    { readonly release: () => void } | { readonly idle: readonly BoundaryProblem[] }
-  >;
+  ) => Promise<{ readonly release: () => void } | { readonly idle: readonly BoundaryProblem[] }>;
 }
 
 export const SERVICE_STATES = [
@@ -341,7 +339,11 @@ export class ServiceScheduler {
           }
           prepared = await this.o.runtime.prepareCurrent();
           // A save between selection and dispatch: take the newer work now, not after the line.
-          for (let again = this.o.turn === undefined ? 3 : 0; again < 3 && !prepared.ok; again += 1) {
+          for (
+            let again = this.o.turn === undefined ? 3 : 0;
+            again < 3 && !prepared.ok;
+            again += 1
+          ) {
             if (!prepared.problems.some((p) => p.code === "SELECTION_CHANGED")) break;
             prepared = await this.o.runtime.prepareCurrent();
           }

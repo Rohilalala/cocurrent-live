@@ -454,7 +454,9 @@ describe.skipIf(DATABASE_URL === "")(
         failedCheckIds: ["check.email"],
         cleared: false,
       });
-      expect(failed.verification.failures.every((x: { cleared: boolean }) => !x.cleared)).toBe(true);
+      expect(failed.verification.failures.every((x: { cleared: boolean }) => !x.cleared)).toBe(
+        true,
+      );
       expect(
         failed.participants.every(
           (p: { fresh: boolean; included: boolean }) => p.included && p.fresh,
@@ -900,7 +902,7 @@ describe.skipIf(DATABASE_URL === "")(
       expect(observe(repo.api)).toEqual(untouched);
     });
 
-    test("profile and baseline binding: a mismatching operator profile or an absent baseline is setup_required", async () => {
+    test("profile and baseline binding: a mismatching operator profile is setup_required, an absent baseline stays pending", async () => {
       const other = {
         ...structuredClone(DEMO_PROFILE),
         limits: { ...(DEMO_PROFILE.limits as object), timeoutMs: 9000 },
@@ -919,7 +921,7 @@ describe.skipIf(DATABASE_URL === "")(
             baselineRepository: buildOperator(`unrelated ${randomBytes(8).toString("hex")}`)
               .baseline,
           },
-          reason: /baseline commit is not in the operator baseline repository/,
+          reason: null,
         },
       ];
       for (const { tag, config, reason } of cases) {
@@ -964,13 +966,17 @@ describe.skipIf(DATABASE_URL === "")(
         });
         write(repo.api, "src/producer.ts", PRODUCER_OK);
         startCompanion(p, room.ws);
+        // A commit that cannot be read is the server's fault: thrown, retried, never a result.
         const s = await until(
           p,
-          (x) => x.verification?.candidate?.status === "setup_required",
-          `${tag} setup_required`,
+          (x) =>
+            reason === null
+              ? x.verification?.reasons?.some((r: any) => r.code === "CHECK_GIVEN_UP")
+              : x.verification?.candidate?.status === "setup_required",
+          `${tag} ${reason === null ? "given up" : "setup_required"}`,
         );
-        expect(s.verification.state).toBe("setup_required");
-        expect(s.verification.candidate.setupReason).toMatch(reason);
+        expect(s.verification.state).toBe(reason === null ? "pending" : "setup_required");
+        if (reason !== null) expect(s.verification.candidate.setupReason).toMatch(reason);
         expect(s.verification.candidate.checks).toEqual([]);
         expect(runs.length).toBe(before);
         evidence.push({ scenario: `binding ${tag}`, candidate: s.verification.candidate });
