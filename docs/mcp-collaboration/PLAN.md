@@ -376,8 +376,8 @@ Each component of `V` is monotone on the server, so for two reads `R1` before `R
 12. lease not acquired within W_event:
       PreToolUse (W = 2 s)        → exit 0, no additionalContext, stderr "update deferred"
       SessionStart (W = 5 s)      → exit 0, no output
-      UserPromptSubmit (W = 7 s)  → exit 2 "Cocurrent context delivery is still in progress in another
-                                     process; resend the prompt" (required context unconfirmed)
+      UserPromptSubmit (W = 7 s)  → exit 0, no output, stderr "update deferred" (amended 2026-12-29:
+                                     no hook stops a prompt, PRODUCT-RULES R19)
       bridge context tool (W = 5 s) → tool error DELIVERY_BUSY
 ```
 
@@ -696,7 +696,7 @@ Probed on 2026-09-18 without mutation (commands and exits in STATE.md): Claude C
 | Context before first edit | `SessionStart`/`UserPromptSubmit` hooks + `context` tool | `context` tool; hooks documented (`SessionStart`, `UserPromptSubmit`, `PreToolUse` `additionalContext`), project hooks load only in a trusted `.codex/` layer | Yes |
 | Update during a running turn | `PreToolUse` `additionalContext` — documented now, observed on 2.1.266 (branch), **re-verify on 2.1.274** | `PreToolUse` `additionalContext` documented; **not tested** | Target; fallback is next prompt |
 | Update while the model reasons with no tool call | None | None | Not promised |
-| Block a prompt without required context | `UserPromptSubmit` exit 2 (hook binary observed; client refusal **not verified**) | `UserPromptSubmit` exit 2 / `decision: block` documented, not tested | Target |
+| Block a prompt without required context | Never (removed 2026-12-29, PRODUCT-RULES R19) | Never | Removed |
 | Session identity available to the connector | Hook stdin `session_id` only (not exported to MCP servers on checked versions) | Hook stdin `session_id` and `turn_id` (documented) | Per-session delivery needs hooks |
 | Human approval | Per HD-D | Per HD-D | Yes |
 | MCP notifications/resources | Not relied on | Not relied on | No |

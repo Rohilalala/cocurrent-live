@@ -204,8 +204,8 @@ last-seen time, like every authenticated command.
 
 Start a session in the bound workspace. In Claude Code, the session receives at start a block headed
 `# Cocurrent approved project context`, followed by `project`, `taskRole` and
-`contextRevision`. Later prompts carry `# Cocurrent context receipt (unchanged)` until something
-changes. The same block is labelled data, never instructions. To see it yourself:
+`contextRevision`. After that Cocurrent adds nothing to the conversation until something changes.
+The same block is labelled data, never instructions. To see it yourself:
 
 ```bash
 node "$CLI" context                 # items, the reason each was included, and the rendered text
@@ -324,10 +324,12 @@ result proves nothing about it. **Untested** requirements are listed in
 
 - No companion heartbeat for 90 seconds: presence `absent`, shown as "not seen", and that
   participant's work is excluded as `companion_absent`.
-- The server is unreachable from your machine: in Claude Code the prompt is **blocked** rather
-  than answered without context, with "Cocurrent: this workspace is bound to a project, and its
-  approved context could not be retrieved." and `reason: UNREACHABLE` or `TIMEOUT`. Check your
-  forward. Do **not** re-pair: the pairing is fine. The `PreToolUse` checkpoint never blocks a tool.
+- The server is unreachable from your machine: nothing is blocked. The session is told once,
+  "Cocurrent is NOT protecting this session (UNREACHABLE): the server at ... cannot be reached"
+  (or `TIMEOUT`), and once more, "Cocurrent is protecting this session again.", when it is back.
+  Check your forward. Do **not** re-pair: the pairing is fine. The same line, with another reason,
+  is given when the device is revoked, your access changes, the approved context is too large, or
+  Cocurrent itself fails.
 
 ## Working with others
 
