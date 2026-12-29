@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyzePair, loadLanguages, Workspace } from "../src/index.js";
 
 const made: string[] = [];
+const overlay = (session: string, files: Record<string, string | null>) => ({ session, snapshot: `${session}1`, files: new Map(Object.entries(files)) });
 beforeAll(async () => {
   await loadLanguages();
 });
@@ -24,7 +25,6 @@ function run(originals: Record<string, string>, a: Record<string, string | null>
     mkdirSync(join(dir, dirname(rel)), { recursive: true });
     writeFileSync(join(dir, rel), text);
   }
-  const overlay = (session: string, files: Record<string, string | null>) => ({ session, snapshot: `${session}1`, files: new Map(Object.entries(files)) });
   return analyzePair(new Workspace(dir), overlay("a", a), overlay("b", b), { types: false });
 }
 const broken = (r: ReturnType<typeof run>) => r.findings.filter((f) => f.kind === "api_break").map((f) => `${f.cause.symbol}@${f.effect.file}`);

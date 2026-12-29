@@ -47,11 +47,12 @@ const TIMEOUT_MS = 30_000;
 const KINDS = new Set(["text_conflict", "same_symbol_edit", "api_break"]);
 const name = (v: unknown): boolean => v === undefined || (typeof v === "string" && v.length <= MAX_NAME);
 
+const side = (s: unknown): boolean => s === "a" || s === "b";
+
 function checked(input: CompareInput, body: unknown): CompareResult {
   const paths = new Set([...Object.keys(input.a), ...Object.keys(input.b)]);
   const answer = body as CompareResult;
   const list = (v: unknown) => Array.isArray(v) && v.length <= MAX_FINDINGS;
-  const side = (s: unknown) => s === "a" || s === "b";
   const fine =
     list(answer?.findings) &&
     list(answer?.unparsed) &&

@@ -18,6 +18,10 @@ export interface Diagnostic {
 export const diagnosticKey = (d: Diagnostic): string => `${d.file}\0${d.code}\0${d.message}\0${d.lineText}`;
 
 export const SOURCE = /\.(?:[cm]?tsx?|[cm]?jsx?)$/;
+/** The specifier of a `require("…")` call. */
+const requireOf = (n: ts.Node | undefined): ts.Node | undefined =>
+  n && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require" ? n.arguments[0] : undefined;
+
 /** Whether a TypeScript or JavaScript file parses; anything else is taken as fine. */
 export function parses(rel: string, text: string): boolean {
   if (!SOURCE.test(rel)) return true;
@@ -368,8 +372,6 @@ export class Workspace {
       });
     };
     const from = (specifier: ts.Node | undefined) => specifier !== undefined && ts.isStringLiteralLike(specifier) && gives(this.target(user, specifier.text, files));
-    const requireOf = (n: ts.Node | undefined): ts.Node | undefined =>
-      n && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require" ? n.arguments[0] : undefined;
     const sf = ts.createSourceFile(user, this.read(files, user) ?? "", ts.ScriptTarget.Latest, true);
     /** Local names that stand for the whole module. */
     const whole = new Set<string>();

@@ -3,10 +3,11 @@
  * The service is the BUILT one (`pnpm build` first): its worker is a file of its own.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, get, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, describe, expect, test } from "vitest";
 import { createCompareService } from "../src/compare-service.js";
@@ -22,6 +23,7 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+const silence = (): void => undefined;
 const USER = `export function getUser(id: string) {\n  return { id };\n}\n`;
 const RENAME: CompareInput = {
   originals: { "src/user.ts": USER },
@@ -59,6 +61,8 @@ async function start(env: NodeJS.ProcessEnv): Promise<{ socket: string; child: C
   return { socket, child };
 }
 
+const many = (n: number) => Array.from({ length: 3_000 }, (_, i) => `export function f${String(i)}() {\n  return ${String(n)};\n}\n`).join("\n");
+
 describe("the compare service", () => {
   test("finds a rename still in use and the same lines changed, and runs nothing but git merge-file", async () => {
     const watched = spy();
@@ -84,7 +88,6 @@ describe("the compare service", () => {
 
   test("a file with hundreds of changed functions still reports its overlapping lines", async () => {
     const { socket } = await start({ PATH: process.env["PATH"] });
-    const many = (n: number) => Array.from({ length: 3_000 }, (_, i) => `export function f${String(i)}() {\n  return ${String(n)};\n}\n`).join("\n");
     const result = await compareClient(socket).compare({ originals: { "m.ts": many(0) }, a: { "m.ts": many(1) }, b: { "m.ts": many(2) } });
     expect(result.findings.filter((f) => f.kind === "text_conflict")).toHaveLength(1);
   }, 60_000);
@@ -108,8 +111,57 @@ describe("the compare service", () => {
     expect((await client.compare(RENAME)).findings).toHaveLength(1);
   }, 60_000);
 
+  test("ten comparisons stopped at their time limit leave no source behind, and the eleventh is compared", async () => {
+    // A worker that writes where it is told and never ends: stopped mid-comparison every time.
+    const stuck = join(dir, "stuck-worker.mjs");
+    const seen = join(dir, "stuck.log");
+    writeFileSync(
+      stuck,
+      `import { appendFileSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path"; import { parentPort } from "node:worker_threads";
+parentPort.on("message", ({ dir }) => {
+  process.env.TMPDIR = dir;
+  writeFileSync(join(dir, "source.ts"), "secret source");
+  writeFileSync(join(tmpdir(), "merge"), "secret source");
+  appendFileSync(${JSON.stringify(seen)}, dir + "\\n");
+  for (;;);
+});`,
+    );
+    const root = join(dir, "tmp-root");
+    let hang = true;
+    const service = createCompareService({ root, timeoutMs: () => (hang ? 1_000 : 20_000), ...{ entry: () => (hang ? pathToFileURL(stuck) : undefined) } });
+    const socket = join(dir, "stuck.sock");
+    await service.listen(socket);
+    servers.push(service);
+    const client = compareClient(socket);
+    for (let i = 0; i < 10; i += 1) await expect(client.compare(RENAME)).rejects.toThrow();
+    expect(new Set(readFileSync(seen, "utf8").trim().split("\n")).size).toBe(10);
+    expect(readdirSync(root)).toEqual([]);
+    hang = false;
+    expect((await client.compare(RENAME)).findings).toHaveLength(1);
+    expect(readdirSync(root)).toEqual([]);
+  }, 60_000);
+
+  test("what an earlier process left is swept at start, and a folder that cannot be written fails the health check", async () => {
+    const root = join(dir, "swept");
+    mkdirSync(join(root, "pair-old"), { recursive: true });
+    writeFileSync(join(root, "pair-old", "a.ts"), "left by a killed process");
+    const service = createCompareService({ root });
+    const socket = join(dir, "health.sock");
+    await service.listen(socket);
+    servers.push(service);
+    expect(readdirSync(root)).toEqual([]);
+    const health = () =>
+      new Promise<number>((done, failed) => {
+        get({ socketPath: socket, path: "/healthz" }, (res) => (res.resume(), done(res.statusCode!))).once("error", failed);
+      });
+    expect(await health()).toBe(200);
+    chmodSync(root, 0o500);
+    expect(await health()).toBe(503);
+    chmodSync(root, 0o700);
+  }, 30_000);
+
   test("what answers on the socket is not trusted: huge, garbage, a foreign path or silence", async () => {
-    let answer: (res: import("node:http").ServerResponse) => void = () => undefined;
+    let answer: (res: import("node:http").ServerResponse) => void = silence;
     const hostile: Server = createServer((req, res) => {
       req.resume();
       req.on("end", () => answer(res));
@@ -129,7 +181,7 @@ describe("the compare service", () => {
       answer = (res) => res.end(body);
       await expect(client.compare(RENAME)).rejects.toThrow();
     }
-    answer = () => undefined;
+    answer = silence;
     await expect(client.compare(RENAME)).rejects.toThrow();
   });
 });

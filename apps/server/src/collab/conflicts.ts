@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
@@ -38,6 +38,27 @@ import { wireId } from "./participants.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const MAX_CHANGES = 5_000;
+/**
+ * What one pair may hold: both sides and their originals, counted before anything is read. Far
+ * under the compare process's limits and this process's, which every company shares.
+ */
+export const BUDGET_BYTES = 8 * 1_048_576;
+
+/** A stored file's size, or null when it is not there. */
+const sizeOf = async (dir: string, sha: string): Promise<number | null> =>
+  SHA256.test(sha) ? stat(join(dir, sha)).then((s) => s.size, () => null) : null;
+
+/** The bytes these versions would take together, each name looked at once. */
+async function totalBytes(dir: string, shas: readonly string[]): Promise<number> {
+  const sizes = new Map<string, number>();
+  let total = 0;
+  for (const sha of shas) {
+    let size = sizes.get(sha);
+    if (size === undefined) sizes.set(sha, (size = (await sizeOf(dir, sha)) ?? 0));
+    total += size;
+  }
+  return total;
+}
 export const QUIET_MS = 30_000;
 export const HOLD_MS = 120_000;
 const RETRY_MS = 5_000;
@@ -62,9 +83,10 @@ const safePath = (p: unknown): p is string =>
 /** The two routes a companion adds for comparing. A refusal here never blocks its saves. */
 export function registerConflictRoutes(
   app: FastifyInstance,
-  deps: { pool: Pool; blobRoot: string; storage: Storage },
+  deps: { pool: Pool; blobRoot: string; storage: Storage; budgetBytes?: number | undefined },
 ): void {
   const { pool, blobRoot, storage } = deps;
+  const budget = deps.budgetBytes ?? BUDGET_BYTES;
   void app.register(async (scope: FastifyInstance) => {
     scope.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_req, body, done) => {
       done(null, body);
@@ -105,6 +127,10 @@ export function registerConflictRoutes(
       }
       const { participant, room } = await roomParticipant(pool, actor, req.params.roomId, true);
       if (ended(participant.state)) throw finishedRefusal();
+      const starts = files.flatMap((f) => (f.start === null ? [] : [f.start]));
+      if ((await totalBytes(roomBlobDir(blobRoot, room.project_id), starts)) > budget) {
+        throw refuse("PAYLOAD_TOO_LARGE", "CHANGES_TOO_LARGE", "these changes are too large to compare");
+      }
       const kept = files.map(({ path, start, context }) => ({ path, start, ...(context === true ? { context } : {}) }));
       await withRoomLock(pool, room.id, actor.userId, async (db) => {
         await db.query(
@@ -209,6 +235,9 @@ interface FindingRow {
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+/** Path → starting version of what the person changed. */
+const ownStarts = (s: Saved) => new Map((s.changes ?? []).filter((c) => !c.context).map((c) => [c.path, c.start]));
+
 /** Of the saved bytes of these files on both sides: unchanged means nobody has fixed anything. */
 const contentOf = (files: readonly string[], a: Saved, b: Saved) =>
   hash(files.map((f) => [a, b].map((s) => (s.files.has(f) ? s.files.get(f) : "base"))));
@@ -221,6 +250,7 @@ export interface ConflictsOptions {
   readonly quietMs?: number;
   readonly holdMs?: number;
   readonly retryMs?: number;
+  readonly budgetBytes?: number;
   /** Ids and states only. */
   readonly onEvent?: (event: string, payload: Record<string, unknown>) => void;
 }
@@ -234,8 +264,11 @@ export class CollabConflicts {
   private readonly failures = new Map<string, number>();
   private readonly under = new Set<Promise<unknown>>();
   private readonly stop = new AbortController();
+  readonly budgetBytes: number;
 
-  constructor(private readonly o: ConflictsOptions) {}
+  constructor(private readonly o: ConflictsOptions) {
+    this.budgetBytes = o.budgetBytes ?? BUDGET_BYTES;
+  }
 
   /** A snapshot of this room was admitted. Returns at once and never throws. */
   admitted(roomId: string): void {
@@ -252,7 +285,7 @@ export class CollabConflicts {
 
   /** Nothing is waiting or running; timers for later words may still be set. */
   async idle(): Promise<void> {
-    while (this.under.size > 0) await Promise.allSettled([...this.under]);
+    while (this.under.size > 0) await Promise.allSettled(this.under);
   }
 
   async close(): Promise<void> {
@@ -406,50 +439,85 @@ export class CollabConflicts {
     const done = last !== undefined && last.failure === null && Number(last.a_sequence) === a.sequence && Number(last.b_sequence) === b.sequence;
     if (!done) {
       // A companion that sent no change list cannot be judged: nothing is concluded.
-      if (a.changes === null || b.changes === null) return null;
+      if (a.changes === null || b.changes === null) {
+        await this.notCompared(pair, a, b, "no list of changes");
+        return null;
+      }
       if (await this.o.storage.belowFloor()) throw new Error("the disk is nearly full");
-      await this.compare(pair, a, b);
+      if (!(await this.compare(pair, a, b))) return null;
     }
     return this.say(pair);
   }
 
-  private async compare(pair: Pair, a: Saved, b: Saved): Promise<void> {
+  /** The pair was looked at and left: said on its row, and no finding is touched. */
+  private async notCompared(pair: Pair, a: Saved, b: Saved, reason: string): Promise<void> {
+    await this.o.pool.query(
+      `INSERT INTO collab_pairs (room_id, participant_a, participant_b, a_sequence, b_sequence, failure)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (room_id, participant_a, participant_b) DO UPDATE
+         SET a_sequence = excluded.a_sequence, b_sequence = excluded.b_sequence, failure = excluded.failure, checked_at = now()
+       WHERE collab_pairs.a_sequence <= excluded.a_sequence AND collab_pairs.b_sequence <= excluded.b_sequence`,
+      [pair.room, pair.a, pair.b, a.sequence, b.sequence, reason],
+    );
+  }
+
+  /** False when the pair was not compared. */
+  private async compare(pair: Pair, a: Saved, b: Saved): Promise<boolean> {
     const res = await this.o.pool.query<{ ws: string }>("SELECT project_id AS ws FROM collab_rooms WHERE id = $1", [pair.room]);
     const dir = roomBlobDir(this.o.blobRoot, res.rows[0]!.ws);
-    const read = async (sha: string): Promise<string | null> => {
-      if (!SHA256.test(sha)) return null;
-      return readFile(join(dir, sha), "utf8").catch(() => null);
-    };
     const leftOut = new Set<string>();
-    const own = (s: Saved) => new Map((s.changes ?? []).filter((c) => !c.context).map((c) => [c.path, c.start]));
-    const [mine, theirs] = [own(a), own(b)];
+    const [mine, theirs] = [ownStarts(a), ownStarts(b)];
     for (const [path, start] of mine) if (theirs.has(path) && theirs.get(path) !== start) leftOut.add(path);
-    const starts = new Map([...(a.changes ?? []), ...(b.changes ?? [])].map((c) => [c.path, c.start]));
-    const originals: Record<string, string> = {};
-    for (const [path, start] of starts) {
-      if (start === null || leftOut.has(path)) continue;
-      const text = await read(start);
-      // Refused or never sent: without it the path cannot be judged.
-      if (text === null) leftOut.add(path);
-      else originals[path] = text;
-    }
-    const side = async (s: Saved, changed: Map<string, string | null>) => {
-      const files: Record<string, string | null> = {};
+    // Only what an admitted manifest holds is looked at: a list may name anything.
+    const listed = (s: Saved, changed: Map<string, string | null>) => {
+      const files: (readonly [string, string | null])[] = [];
       for (const path of changed.keys()) {
         if (leftOut.has(path) || GENERATED.test(path)) continue;
         const sha = s.files.get(path);
         // Not in the manifest: the saved file is back at the room's base, which the server has not.
         if (sha === undefined) leftOut.add(path);
-        else if (sha === null) files[path] = null;
-        else {
-          const text = await read(sha);
-          if (text === null) leftOut.add(path);
-          else files[path] = text;
-        }
+        else files.push([path, sha]);
       }
       return files;
     };
-    const input: CompareInput = { originals, a: await side(a, mine), b: await side(b, theirs) };
+    const [savedA, savedB] = [listed(a, mine), listed(b, theirs)];
+    const wanted = new Set([...savedA, ...savedB].map(([path]) => path));
+    const starts = [...new Map([...(a.changes ?? []), ...(b.changes ?? [])].map((c) => [c.path, c]))]
+      .filter(([path, c]) => !leftOut.has(path) && (c.context === true ? /(^|\/)go\.mod$/.test(path) : wanted.has(path)))
+      .flatMap(([path, c]) => (c.start === null ? [] : [[path, c.start] as const]));
+    const shas = [...starts, ...savedA, ...savedB].flatMap(([, sha]) => (sha === null ? [] : [sha]));
+    if ((await totalBytes(dir, shas)) > this.budgetBytes) {
+      await this.notCompared(pair, a, b, "too large to compare");
+      return false;
+    }
+    // One version under many names is read once.
+    const texts = new Map<string, Promise<string | null>>();
+    const read = (sha: string): Promise<string | null> => {
+      let text = texts.get(sha);
+      if (text === undefined) {
+        text = SHA256.test(sha) ? readFile(join(dir, sha), "utf8").catch(() => null) : Promise.resolve(null);
+        texts.set(sha, text);
+      }
+      return text;
+    };
+    const originals: Record<string, string> = {};
+    for (const [path, sha] of starts) {
+      const text = await read(sha);
+      // Refused or never sent: without it the path cannot be judged.
+      if (text === null) leftOut.add(path);
+      else originals[path] = text;
+    }
+    const side = async (saved: readonly (readonly [string, string | null])[]) => {
+      const files: Record<string, string | null> = {};
+      for (const [path, sha] of saved) {
+        if (leftOut.has(path)) continue;
+        const text = sha === null ? null : await read(sha);
+        if (sha !== null && text === null) leftOut.add(path);
+        else files[path] = text;
+      }
+      return files;
+    };
+    const input: CompareInput = { originals, a: await side(savedA), b: await side(savedB) };
     for (const path of leftOut) {
       delete (input.a as Record<string, unknown>)[path];
       delete (input.b as Record<string, unknown>)[path];
@@ -458,6 +526,7 @@ export class CollabConflicts {
     const result = nothing ? { findings: [], unparsed: [] } : await this.o.compare.compare(input, this.stop.signal);
     const unjudged = new Set([...leftOut, ...result.unparsed.map((u) => u.file)]);
     await this.record(pair, a, b, this.named(pair, a, b, result.findings), unjudged, [...leftOut]);
+    return true;
   }
 
   /** The finder's answer as findings with identities of our own: one per place or gone name. */

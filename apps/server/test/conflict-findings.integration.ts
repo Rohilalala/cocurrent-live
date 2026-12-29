@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { createPool } from "../src/pool.js";
 import { compareClient, type Comparer } from "../src/collab/compare-client.js";
 import { CollabConflicts, notice, type ConflictsOptions } from "../src/collab/conflicts.js";
@@ -31,6 +31,19 @@ import {
   type Server,
 } from "./support/m4-fixture.js";
 
+/** Every file read as text: how the comparison reads a version (the upload checks read bytes). */
+const reads: string[] = [];
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    readFile: (path: string, encoding?: "utf8") => {
+      if (encoding === "utf8") reads.push(String(path));
+      return fs.readFile(path, encoding);
+    },
+  };
+});
+
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
 const PINS = { epochId: "epoch.c1", baseCommit: "c".repeat(40) };
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -40,6 +53,8 @@ const LINES_A = USER.replace("return { id };", "return { id, a: 1 };");
 const LINES_B = USER.replace("return { id };", "return { id, b: 2 };");
 const RENAMED = USER.replace("getUser", "fetchUser");
 const CALLER = `import { getUser } from "./user";\nexport const p = getUser("1");\n`;
+
+const big = (n: number) => Array.from({ length: 6_000 }, (_, i) => `export function f${String(i)}(x: number) { return x + ${String(n)}; }\n`).join("");
 
 /** What one save says: path → [the version started from, the saved one]. */
 type Work = Record<string, readonly [string | null, string | null]>;
@@ -120,7 +135,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     rmSync(socketDir, { recursive: true, force: true });
   });
 
-  async function join_(ws: string, name: string, task: string, path: string) {
+  async function joinRoom(ws: string, name: string, task: string, path: string) {
     const device = await member(pool, fx.project, task === "task.api" ? "backend" : "frontend", `${name}-${randomUUID().slice(0, 4)}`);
     await pool.query("UPDATE pilot_users SET display_name = $2 WHERE id = $1", [device.userId, name]);
     const joined = await operation(server.origin, device, "project.join", { projectId: ws });
@@ -129,14 +144,14 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     return device;
   }
 
-  async function room() {
+  async function newRoom() {
     const r = await fixtureRoom(pool, fx.project, { ...PINS, profileId: fx.profileId });
-    const priya = await join_(r.ws, "Priya", "task.api", "src/producer.ts");
-    const arjun = await join_(r.ws, "Arjun", "task.ui", "src/consumer.ts");
+    const priya = await joinRoom(r.ws, "Priya", "task.api", "src/producer.ts");
+    const arjun = await joinRoom(r.ws, "Arjun", "task.ui", "src/consumer.ts");
     return { ...r, priya, arjun };
   }
 
-  async function save(who: Device, ws: string, work: Work, o: { changes?: string[] } = {}) {
+  async function save(who: Device, ws: string, work: Work, o: { changes?: string[]; extra?: { path: string; start: string }[] } = {}) {
     const latest = (await call(server.origin, who, "GET", `/rooms/${ws}/snapshots/latest`)).json.data as { sequence: number | null };
     const files = [];
     for (const [path, [start]] of Object.entries(work)) {
@@ -147,7 +162,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
       }
       files.push({ path, start: start === null ? null : sha(start) });
     }
-    const sent = await call(server.origin, who, "POST", `/rooms/${ws}/changes`, { sequence: (latest.sequence ?? 0) + 1, files });
+    const sent = await call(server.origin, who, "POST", `/rooms/${ws}/changes`, { sequence: (latest.sequence ?? 0) + 1, files: [...files, ...(o.extra ?? [])] });
     expect(sent.status, JSON.stringify(sent.json)).toBe(200);
     const saved = await saveSnapshot(server.origin, who, ws, PINS, Object.entries(work).map(([p, [, now]]) => [p, now] as const));
     expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
@@ -169,8 +184,8 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   const lines = (side: string): Work => ({ "src/user.ts": [USER, side] });
 
   test("the same lines: each of the two is told once, in their own words; nobody else hears it", async () => {
-    const r = await room();
-    const third = await join_(r.ws, "Meera", "task.ui", "src/other.ts");
+    const r = await newRoom();
+    const third = await joinRoom(r.ws, "Meera", "task.ui", "src/other.ts");
     await save(r.priya, r.ws, lines(LINES_A));
     expect(await told(r.priya, r.ws)).toEqual([]);
     await save(r.arjun, r.ws, lines(LINES_B));
@@ -187,7 +202,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("a renamed function still in use: named both ways, and cleared once it is fixed", async () => {
-    const r = await room();
+    const r = await newRoom();
     await save(r.priya, r.ws, { "src/user.ts": [USER, RENAMED] });
     await save(r.arjun, r.ws, { "src/page.ts": [null, CALLER] });
     expect(await told(r.arjun, r.ws)).toEqual(['Conflict: "Priya" renamed "getUser" to "fetchUser" in "src/user.ts"; your "src/page.ts" still uses it. Use the new name, or agree with "Priya".']);
@@ -198,7 +213,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("silence clears nothing: a failed comparison, a half-saved file, work that only landed", async () => {
-    const r = await room();
+    const r = await newRoom();
     await save(r.priya, r.ws, { "src/user.ts": [USER, RENAMED] });
     await save(r.arjun, r.ws, { "src/page.ts": [null, CALLER] });
     const before = await told(r.arjun, r.ws);
@@ -217,7 +232,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("two who started from different versions of a file: that file is not compared, and the pair says so", async () => {
-    const r = await room();
+    const r = await newRoom();
     await save(r.priya, r.ws, lines(LINES_A));
     await save(r.arjun, r.ws, { "src/user.ts": [`${USER}// newer\n`, `${LINES_B}// newer\n`] });
     expect(await told(r.priya, r.ws)).toEqual([]);
@@ -226,17 +241,18 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("an older result that ends late changes nothing, and a restart says nothing twice", async () => {
-    const r = await room();
+    const r = await newRoom();
     let release!: () => void;
     const held = new Promise<void>((done) => (release = done));
-    let calls = 0;
-    const slow = make({ compare: { compare: async (input, signal) => { calls += 1; await held; return real.compare(input, signal); } } });
+    let entered!: () => void;
+    const started = new Promise<void>((done) => (entered = done));
+    const slow = make({ compare: { compare: async (input, signal) => { entered(); await held; return real.compare(input, signal); } } });
     // The first process compares the clashing saves and does not come back.
     active = { admitted: () => undefined, idle: async () => undefined } as unknown as CollabConflicts;
     await save(r.priya, r.ws, lines(LINES_A));
     await save(r.arjun, r.ws, lines(LINES_B));
     slow.admitted(r.id);
-    while (calls === 0) await sleep(20);
+    await started;
     // A second one, started fresh, sees the newer save in which the clash is gone.
     await save(r.arjun, r.ws, lines(USER.replace("return 1;", "return 5;")));
     const fresh = make();
@@ -256,7 +272,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("said only once it holds: not while either saved a moment ago, but after the longer time whatever is saved", async () => {
-    const r = await room();
+    const r = await newRoom();
     const patient = make({ quietMs: 60_000, holdMs: 1_500 });
     active = patient;
     await save(r.priya, r.ws, lines(LINES_A));
@@ -268,7 +284,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("gone before it was said: nothing is ever said", async () => {
-    const r = await room();
+    const r = await newRoom();
     active = make({ quietMs: 60_000, holdMs: 60_000 });
     await save(r.priya, r.ws, lines(LINES_A));
     await save(r.arjun, r.ws, lines(LINES_B));
@@ -278,7 +294,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
 
   test("whoever left, or lost their device, between the comparison and the telling is told nothing", async () => {
     for (const gone of ["left", "revoked"] as const) {
-      const r = await room();
+      const r = await newRoom();
       const patient = make({ quietMs: 800, holdMs: 60_000 });
       active = patient;
       await save(r.priya, r.ws, lines(LINES_A));
@@ -294,8 +310,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("the compare process killed in the middle: saves are still accepted, and it is compared once it is back", async () => {
-    const r = await room();
-    const big = (n: number) => Array.from({ length: 6_000 }, (_, i) => `export function f${String(i)}(x: number) { return x + ${String(n)}; }\n`).join("");
+    const r = await newRoom();
     const c = make({ retryMs: 200 });
     active = { admitted: (id: string) => c.admitted(id), idle: async () => undefined } as unknown as CollabConflicts;
     await save(r.priya, r.ws, { "src/big.ts": [big(0), big(1)] });
@@ -312,8 +327,55 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     expect(await told(r.priya, r.ws)).toHaveLength(1);
   }, 120_000);
 
+  test("a pair too large to hold is not read, not compared and nothing is cleared", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, { "src/user.ts": [USER, RENAMED] });
+    await save(r.arjun, r.ws, { "src/page.ts": [null, CALLER] });
+    let compared = 0;
+    comparer = { compare: (input, signal) => (compared += 1, real.compare(input, signal)) };
+    active = make({ budgetBytes: 2_000 });
+    reads.length = 0;
+    await save(r.arjun, r.ws, { "src/page.ts": [null, `export const p = 1;\n${"// x\n".repeat(600)}`] });
+    expect([compared, reads.filter((p) => p.includes(r.ws)).length]).toEqual([0, 0]);
+    expect(await findings(r.id)).toEqual([{ kind: "name", announced: true, resolved: false }]);
+    const pair = await pool.query<{ failure: string; a_sequence: string; b_sequence: string }>("SELECT failure, a_sequence, b_sequence FROM collab_pairs WHERE room_id = $1", [r.id]);
+    expect(pair.rows[0]?.failure).toBe("too large to compare");
+    expect((await told(r.arjun, r.ws)).filter((t) => t.startsWith("Cleared"))).toEqual([]);
+  });
+
+  test("one version named by many paths is read once, and a path the manifest lacks is never read", async () => {
+    const r = await newRoom();
+    const other = "export const elsewhere = 1;\n";
+    await save(r.priya, r.ws, lines(LINES_A));
+    reads.length = 0;
+    const work: Work = { "src/user.ts": [USER, LINES_B], "src/copy1.ts": [USER, LINES_B], "src/copy2.ts": [USER, LINES_B] };
+    // A list may name more than the manifest holds; that file is uploaded and never looked at.
+    await call(server.origin, r.arjun, "PUT", `/rooms/${r.ws}/originals/${sha(other)}`, Buffer.from(other));
+    await save(r.arjun, r.ws, work, { extra: [{ path: "src/not-saved.ts", start: sha(other) }] });
+    const mine = reads.filter((p) => p.includes(r.ws));
+    expect(mine.filter((p) => p.endsWith(sha(USER)))).toHaveLength(1);
+    expect(mine.filter((p) => p.endsWith(sha(LINES_B)))).toHaveLength(1);
+    expect(mine.filter((p) => p.endsWith(sha(other)))).toHaveLength(0);
+    expect(await told(r.arjun, r.ws)).toHaveLength(1);
+  });
+
+  test("a change list whose originals are over the budget is refused", async () => {
+    const r = await newRoom();
+    const big = await startServer(pool, undefined, undefined, () => make({ budgetBytes: 2 * USER.length + 10 }));
+    try {
+      const put = await call(big.origin, r.priya, "PUT", `/rooms/${r.ws}/originals/${sha(USER)}`, Buffer.from(USER));
+      expect(put.status).toBe(200);
+      const list = (n: number) => ({ sequence: 1, files: Array.from({ length: n }, (_, i) => ({ path: `src/f${String(i)}.ts`, start: sha(USER) })) });
+      expect((await call(big.origin, r.priya, "POST", `/rooms/${r.ws}/changes`, list(2))).status).toBe(200);
+      const over = await call(big.origin, r.priya, "POST", `/rooms/${r.ws}/changes`, list(3));
+      expect([over.status, over.json.error.details[0]]).toEqual([413, "CHANGES_TOO_LARGE"]);
+    } finally {
+      await big.app.close();
+    }
+  });
+
   test("a starting version with a credential is refused and not stored; the save still goes through", async () => {
-    const r = await room();
+    const r = await newRoom();
     const token = `ghp_${sha("conflict original").slice(0, 36)}`;
     const secret = `export const t = "${token}";\n`;
     const put = await call(server.origin, r.priya, "PUT", `/rooms/${r.ws}/originals/${sha(secret)}`, Buffer.from(secret));
@@ -324,7 +386,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("a full company stores no more originals", async () => {
-    const r = await room();
+    const r = await newRoom();
     const storage = createStorage({ pool, dataDir: server.dataDir, limitBytes: 1 });
     const full = await startServer(pool, undefined, () => storage, () => make());
     try {
@@ -336,7 +398,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   test("expiry keeps a starting version that a comparison still reads", async () => {
-    const r = await room();
+    const r = await newRoom();
     await save(r.priya, r.ws, lines(LINES_A));
     await expireData(pool, { dataDir: server.dataDir, days: 1, apply: true });
     const later = await expireData(pool, { dataDir: server.dataDir, days: 1, apply: true });

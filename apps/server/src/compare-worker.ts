@@ -1,11 +1,10 @@
 /**
  * One comparison, on a thread of the compare process. The originals of the changed files are
- * written to a temporary folder with a configuration of our own (the repository's is never read),
- * analysed and removed. `analyzePair` only: it starts `git merge-file` and nothing else, unlike
+ * written to the request's folder with a configuration of our own (the repository's is never read)
+ * and analysed; compare-service.ts owns the folder and removes it. `analyzePair` only: it starts `git merge-file` and nothing else, unlike
  * the checker pass (pyright, go), which is for the local command only.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { parentPort } from "node:worker_threads";
 import { analyzePair, loadLanguages, Workspace, type Overlay } from "@cocurrent/conflicts";
@@ -21,53 +20,55 @@ const TSCONFIG = JSON.stringify({
 const inside = (path: string): boolean =>
   !path.startsWith("/") && !/[\0\\]/.test(path) && path.split("/").every((p) => p !== "" && p !== "." && p !== "..");
 
-function compare({ originals, a, b }: CompareInput): CompareResult {
+const overlay = (session: Side, files: CompareInput["a"]): Overlay => ({ session, snapshot: session, files: new Map(Object.entries(files)) });
+
+function compare({ originals, a, b }: CompareInput, folder: string): CompareResult {
   const paths = [originals, a, b].flatMap(Object.keys);
   if (!paths.every(inside)) throw new Error("a path leaves the folder");
-  const dir = mkdtempSync(join(tmpdir(), "cocurrent-compare-"));
-  try {
-    for (const [path, text] of Object.entries(originals)) {
-      // Project files are ours: a repository's own must not steer what is read.
-      if (/^(tsconfig.*\.json|package\.json)$/.test(basename(path))) continue;
-      mkdirSync(join(dir, dirname(path)), { recursive: true });
-      writeFileSync(join(dir, path), text);
-    }
-    writeFileSync(join(dir, "tsconfig.json"), TSCONFIG);
-    const overlay = (session: Side, files: CompareInput["a"]): Overlay => ({ session, snapshot: session, files: new Map(Object.entries(files)) });
-    const result = analyzePair(new Workspace(dir), overlay("a", a), overlay("b", b), { types: false });
-    // Cut by what matters: a changed function counts only beside overlapping lines of its file.
-    const clashing = new Set(result.findings.filter((f) => f.kind === "text_conflict").map((f) => f.cause.file));
-    const wanted = [
-      ...result.findings.filter((f) => f.kind !== "same_symbol_edit"),
-      ...result.findings.filter((f) => f.kind === "same_symbol_edit" && clashing.has(f.cause.file)),
-    ];
-    return {
-      findings: wanted.slice(0, MAX_FINDINGS).map((f) => {
-        const symbol = f.cause.symbol?.slice(0, MAX_NAME);
-        const renamedTo = f.cause.renamedTo?.slice(0, MAX_NAME);
-        return {
-          kind: f.kind as CompareResult["findings"][number]["kind"],
-          causeSide: f.cause.session as Side,
-          causeFile: f.cause.file,
-          effectFile: f.effect.file,
-          ...(symbol === undefined ? {} : { symbol }),
-          gone: f.cause.gone === true || f.cause.change === "deleted the file",
-          ...(renamedTo === undefined ? {} : { renamedTo }),
-        };
-      }),
-      unparsed: result.unparsed.slice(0, MAX_FINDINGS).map((u) => ({ side: u.session as Side, file: u.file })),
-    };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const dir = join(folder, "repo");
+  mkdirSync(dir);
+  for (const [path, text] of Object.entries(originals)) {
+    // Project files are ours: a repository's own must not steer what is read.
+    if (/^(tsconfig.*\.json|package\.json)$/.test(basename(path))) continue;
+    mkdirSync(join(dir, dirname(path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
   }
+  writeFileSync(join(dir, "tsconfig.json"), TSCONFIG);
+  const result = analyzePair(new Workspace(dir), overlay("a", a), overlay("b", b), { types: false });
+  // Cut by what matters: a changed function counts only beside overlapping lines of its file.
+  const clashing = new Set(result.findings.filter((f) => f.kind === "text_conflict").map((f) => f.cause.file));
+  const wanted = [
+    ...result.findings.filter((f) => f.kind !== "same_symbol_edit"),
+    ...result.findings.filter((f) => f.kind === "same_symbol_edit" && clashing.has(f.cause.file)),
+  ];
+  return {
+    findings: wanted.slice(0, MAX_FINDINGS).map((f) => {
+      const symbol = f.cause.symbol?.slice(0, MAX_NAME);
+      const renamedTo = f.cause.renamedTo?.slice(0, MAX_NAME);
+      return {
+        kind: f.kind as CompareResult["findings"][number]["kind"],
+        causeSide: f.cause.session as Side,
+        causeFile: f.cause.file,
+        effectFile: f.effect.file,
+        ...(symbol === undefined ? {} : { symbol }),
+        gone: f.cause.gone === true || f.cause.change === "deleted the file",
+        ...(renamedTo === undefined ? {} : { renamedTo }),
+      };
+    }),
+    unparsed: result.unparsed.slice(0, MAX_FINDINGS).map((u) => ({ side: u.session as Side, file: u.file })),
+  };
 }
 
 await loadLanguages();
-parentPort!.on("message", ({ id, input }: { id: number; input: CompareInput }) => {
+parentPort!.on("message", ({ id, input, dir }: { id: number; input: CompareInput; dir: string }) => {
   try {
-    parentPort!.postMessage({ id, result: compare(input) });
+    // What the analysis and `git merge-file` write lands in the request's folder too.
+    process.env["TMPDIR"] = dir;
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- worker_threads, not window.postMessage
+    parentPort!.postMessage({ id, result: compare(input, dir) });
   } catch (error) {
     // The kind only: a message can quote the code.
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- worker_threads, not window.postMessage
     parentPort!.postMessage({ id, error: (error as Error).name });
   }
 });
