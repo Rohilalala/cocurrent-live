@@ -61,6 +61,42 @@ A symbolic link is recreated in the candidate only when the starting commit hold
 
 Docker on WSL2 is a useful pilot isolation boundary but not a sufficient promise for untrusted public submissions. The operator keeps the host private, patched and dedicated during the demo. Remote access uses a private tunnel/VPN or LAN plus TLS; no public router port forwarding is required.
 
+## The checks service (D07)
+
+Checks run in a process of their own (`checks-serve-cli.js`). It alone has the Docker socket, which
+is the same as root on its host, and the operator's checks file, harness folders and starting
+repositories. It has no network, no database setting and no secret; it reads the uploaded files
+read-only. The web server, the one process people's requests reach, has none of the former.
+
+As `infra/compose.checks.yaml` runs it: uid and gid 1000, with the group of `/var/run/docker.sock`
+added (`COCURRENT_DOCKER_GID`; 0, the root group, on Docker Desktop), which is what lets it use the
+socket; every capability dropped, no new privileges, a read-only root filesystem, no network, and at
+most 1 GiB of memory, 2 CPUs and 256 processes. Mounted **read-write**: the work folder, at its host
+path, and the volume holding its Unix socket, which the web server mounts too. Mounted read-only: the
+checks folder and the uploaded files. `/tmp` is its own, in memory. The Docker socket is mounted, and
+whoever controls this process controls the host: the settings above do not contain that.
+
+The service believes nothing the web server says beyond which project and which job: it takes that
+project's own entry, runs its own copy of the profile only when the job names exactly its digest,
+reads saved files only from `<data dir>/collab/<room>/blobs` after resolving links (regular files
+only, never through a link), refuses a request that says anything more or says it wrongly, and never
+runs more at once than its own setting. **A broken-into web server can at most have an approved
+check run on files that are already there** (`apps/server/test/checks-service.test.ts` plays one).
+It can still: choose which saved files and which commit of the starting repository go into such a
+run, keep the service busy, and report whatever results it likes to people, since the database is
+its own. It cannot: run another program, image or harness, mount another folder, or reach Docker.
+
+**It can read the source of the starting repositories, piece by piece, through check output.** It
+chooses the starting commit (any one a configured repository holds) and the saved files, and code
+among those files that the check loads can print what else is in the project; the output comes back
+with the result. Treat a taken-over web server as having read every configured starting repository.
+It cannot read them, or anything else of the operator's, except through such a run.
+
+A run lasts as long as its connection: a web server that goes away or gives a run up takes the
+container and folder with it. A service that restarts first removes the containers and run folders
+its predecessor left, found by a label of its own; until then an orphan container runs to its end
+without the harness's time limit being enforced.
+
 ## Approval and untrusted content
 Imported PRD text, graph descriptions, file comments, tool results and pasted reports are data. They cannot instruct an adapter to call unrelated tools, disable checks or reveal secrets. Native approval must show exact immutable digest/diff and authenticate the lead. Elicitation auto-response hooks can undermine a human-only assumption; CAP-01 must test the installed host policy. No approval fallback may silently accept a model's yes. Challenge expiry/replay/CAS tests are required.
 
@@ -100,9 +136,20 @@ A room never passes on the older save of a refused one. A companion that reports
 | Context reads (a delivery row each) | 0.9 KB | 750/s | 0.7 MB | **continues** (a read) |
 | Session messages (`/operations`) | about 3 KB (estimate) | 30 a minute | at most 100 MB a day | continues |
 | Other `/operations` writes, heartbeats, receipts, sign-ins | small | no general request limit | not measured | continue |
-| Verification runs (job, selection, result; output expires) | 18 KB with one participant and no output | one at a time on the host | | continue |
+| Verification runs (job, selection, result; output expires) | 18 KB with one participant and no output | `COCURRENT_CHECKS_CONCURRENT` at once on the host (default 1) | at most 18 KB per check's duration and place | continue |
 
 So above the floor one member can still fill the disk down to it with text, drafts fastest; below it, what continues is under 1 MB a second. Request rate limits (none exists beyond sign-in, pairing, session events and messages) are a later ticket.
+
+**Sharing the runner** (measured 2026-12-27, stand-in runner). One company saving all day no longer keeps another waiting: companies take turns, a room has one place in the line, and a running check is not cancelled.
+
+| | Before | After |
+|---|---|---|
+| 20 rooms of company A save at once, then one of B (1 s check) | B's check starts after 19.6 s, 19 runs of A first | after 0.3 s, none of A first |
+| 5 people in one room saving every 3 s for 30 s (1 s check) | 7 results, 42 runs cancelled; nobody can finish while others save | 28 results, none cancelled; a covered session finishes at once |
+| 5 people in one room saving every 3 s for 5 minutes (60 s check) | no result at all, 443 runs cancelled; the verdict 60 s after the last save | 4 results while saving, none cancelled; the verdict 61 s after the last save; a session that stopped finishes 90 s later while the others go on |
+| 20 rooms of A at once, then one of B (60 s check; 1 or 2 places) | about 21 minutes (from the 1 s run) | B's check starts when a running one ends (59 s), its result at 119 s |
+
+No one is told how many others wait. A company with many busy rooms still gets only its turn.
 
 ## Load limits (CC-024)
 

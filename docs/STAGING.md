@@ -32,7 +32,7 @@ What keeps staging apart from uat and production:
 | Limits | PostgreSQL 1 GiB/1 CPU/256 pids, pilot 512 MiB/1 CPU/128 pids, Caddy 256 MiB/0.5 CPU/128 pids; request body 2 MB at Caddy and 1 MiB in the pilot; container logs 3 × 10 MB |
 | Containers | Every service drops all capabilities (PostgreSQL keeps the five its entrypoint needs to own its data and drop to `postgres`, Caddy keeps `NET_BIND_SERVICE`), runs with `no-new-privileges` and a read-only root filesystem (tmpfs for `/tmp` and PostgreSQL's socket directory) |
 | Logs | Caddy's access and error logs drop `X-Cocurrent-Pairing-Secret`; its default redaction covers only `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie`. Whoever reads a poll secret can take the one-time device credential after approval |
-| Runner | None. `COCURRENT_COLLAB_VERIFICATION=off`: the separate runner worker (D07) does not exist yet, so rooms report `setup_required` and `/readyz` is 503 |
+| Checks | Off with the two files alone (`COCURRENT_COLLAB_VERIFICATION=off`: rooms report `setup_required`, `/readyz` is 503). On with `compose.checks.yaml` added: a checks service of the same image with no network, the only one with the Docker socket ("Turn checks on") |
 | Operator listener | `/metrics` and the per-check `/readyz` on `COCURRENT_OPERATOR_PORT` 9325, bound to `127.0.0.1` inside the pilot container: no published port, no Caddy route, refused from the edge network. Read with `exec` (below) |
 
 **Never expose staging publicly without `COCURRENT_PILOT_TRUST_PROXY`.** Without it every request
@@ -126,6 +126,74 @@ $c up -d --wait --no-deps --force-recreate pilot   # the entrypoint reads the fi
 
 To export a project's, company's or person's data, see [OPERATIONS.md](OPERATIONS.md) "Operator export".
 
+## Turn checks on
+
+The checks service (D07) runs each room's check. It holds the Docker socket, which is the same as
+root on the host: use a host whose only job this is. Copy `compose.checks.yaml` beside the other two
+files.
+
+1. **Kernel.** `sysctl kernel.yama.ptrace_scope` must say 1 or more (Ubuntu's default). Set it with
+   `echo 'kernel.yama.ptrace_scope = 1' | sudo tee /etc/sysctl.d/60-cocurrent.conf && sudo sysctl --system`.
+2. **Folders.** One for what you write (the checks file, harness folders, starting repositories) and
+   one the service writes. Both are mounted under the same path as on the host.
+   `sudo install -d /srv/cocurrent/checks && sudo install -d -o 1000 -g 1000 /srv/cocurrent/work`
+   and `echo '[]' | sudo tee /srv/cocurrent/checks/checks.json`. uid 1000 must be able to read
+   everything under `checks`, and must **own** each starting repository (step 4).
+3. **Inputs** of every `docker compose` command from here on:
+
+   ```sh
+   export COCURRENT_CHECKS_DIR=/srv/cocurrent/checks
+   export COCURRENT_CHECKS_WORK_DIR=/srv/cocurrent/work
+   export COCURRENT_DOCKER_GID="$(stat -c %g /var/run/docker.sock)"   # 0 on Docker Desktop
+   # COCURRENT_CHECKS_CONCURRENT=1 (default); give the host memory and CPUs for that many checks
+   c="docker compose -p cocurrent-staging -f compose.staging.yaml -f compose.checks.yaml"
+   $c up -d --wait
+   ```
+
+4. **A project's check**, once the project exists (its id is in its dashboard address):
+   - *Check image*: a digest-pinned Node 24 image with the project's dependencies at
+     `/node_modules` and no `VOLUME`, built where the network is. Load it on this host
+     (`docker pull <name>@sha256:…`, or `docker save … | ssh host docker load`); the service never
+     pulls.
+   - *Starting repository*, **owned by uid 1000**, the user the service runs as. Git refuses one that
+     belongs to anybody else ("dubious ownership"), which the Checks page reports as a repository it
+     cannot read:
+
+     ```sh
+     sudo git clone --mirror <url> /srv/cocurrent/checks/<project>.git
+     sudo chown -R 1000:1000 /srv/cocurrent/checks/<project>.git
+     ```
+
+     Keep it current yourself, for example from a timer, and fetch **as uid 1000** too, so that what
+     is fetched stays readable and Git does not refuse you in turn:
+     `sudo setpriv --reuid=1000 --regid=1000 --clear-groups env HOME=/tmp git -C /srv/cocurrent/checks/<project>.git fetch --prune`.
+     A private `<url>` needs its credential where uid 1000 can use it (set `HOME` to the folder that
+     holds it). Rooms can only start from commits the repository holds, and a room's starting commit
+     must stay in it.
+   - *Harness folder*: the starting harness is in the image
+     (`docker run --rm --entrypoint cat <pilot image> apps/runner/src/check-harness.mjs > run-check.mjs`);
+     its header says what `check.json` and `protected/` hold.
+   - *Entry* in `checks.json`. This prints it, with the digests of the harness folder and the image
+     (`<acceptance id>` is one from the approved context; repeat `--accept` for more):
+
+     ```sh
+     $c run --rm --no-deps -T checks node apps/server/dist/checks-entry-cli.js \
+       --project <project id> --repository "$COCURRENT_CHECKS_DIR/<project>.git" \
+       --trusted "$COCURRENT_CHECKS_DIR/<project>-harness" --work "$COCURRENT_CHECKS_WORK_DIR" \
+       --image <name>@sha256:… --accept <acceptance id>
+     ```
+
+     Put the printed object into the list in `checks.json`. Write a new file and rename it over the
+     old one; no restart. The fields are in [CONFIGURATION.md](CONFIGURATION.md) "Room verification".
+   - The project's approver then approves it on the Checks page.
+5. **Change a check**: change the files and the entry. A different `profileId`, limit, image or
+   trusted file is a different digest: the approver approves it again, and new rooms use it; rooms
+   already open report `setup_required`.
+
+`$c exec -T checks` reaches the service; `$c logs checks` shows its log (one JSON line each; a
+refused start prints every reason). The web server's operator `/readyz` says which side is wrong:
+`the checks service is not reachable`, or `container daemon unreachable`.
+
 ## Readiness detail and metrics
 
 Besides the API and the dashboard, the pilot's public port (the one Caddy routes) answers only
@@ -139,7 +207,8 @@ $c exec -T pilot node -e 'fetch("http://127.0.0.1:9325/readyz").then(async (r) =
 $c exec -T pilot node -e 'fetch("http://127.0.0.1:9325/metrics").then(async (r) => console.log(await r.text()))'
 ```
 
-Expect 503 with `verification` "off (COCURRENT_COLLAB_VERIFICATION=off)" and the other three
+With checks on, expect 200 with `verification` "checks service reachable; container daemon
+reachable" and `cocurrent_checks_service_up 1`. With checks off, expect 503 with `verification` "off (COCURRENT_COLLAB_VERIFICATION=off)" and the other three
 checks ok, and `cocurrent_build_info{release="…",verification="off"} 1`; the alert rules read that
 label and ignore the verification check ([OPERATIONS.md](OPERATIONS.md) "Failure detection").
 Caddy's upstream health check and the pilot's Compose healthcheck use `/healthz`; route and restart
@@ -165,7 +234,10 @@ context and `.dockerignore` still applies), runs the staging file under the Comp
 `cocurrent-staging-rehearsal` with Caddy on `127.0.0.1:18443` and `127.0.0.1:18480`, a fresh
 random database password in a temporary directory and Caddy's internal CA for
 `staging.cocurrent.test`. It refuses to start if those ports or that project are in use or the
-edge subnet overlaps a Docker or host network, prints one PASS/FAIL line per check (25), exits
+edge subnet overlaps a Docker or host network, prints one PASS/FAIL line per check, turns checks on
+and takes the whole way through the product (company, project, approved context, the check
+approved, a room, two devices, a failing combination, its repair, a pass, the service stopped and
+started), exits
 with the number of failures, and removes every container, network, volume, image and temporary
 secret it made.
 
@@ -173,7 +245,8 @@ secret it made.
 |---|---|
 | Secret only as a file reference in rendered config and absent from `docker inspect`; the documented file mode is readable by uid 1000 when another uid or root owns it, and 0600 is not (Linux ownership emulated on a volume) | Let's Encrypt issuance, renewal and a real DNS name |
 | Explicit migration of an empty database to the ledger's last version | Upgrade migration of existing staging data (RELEASE.md rehearsal covers it on disposable data) |
-| Interactive first-admin bootstrap | Room verification, the runner boundary and the two-client core journey (blocked on D07) |
+| Interactive first-admin bootstrap | Native companions: the journey's two devices save through the API |
+| Room verification through the checks service: the whole journey, on a real container; the web server without Docker or the operator's folders, the service without network, database or secret; a silent service shown as such | A Linux host with its own Docker socket group, work-folder ownership and Yama |
 | `/healthz` over TLS verified against the issuing CA, through Caddy | Native connector access: it accepts only literal loopback origins, so reaching a hostname needs either an authenticated local relay or a reviewed remote-origin change (open decision) |
 | http → https redirect, `/readyz` breakdown, dashboard served; HSTS, `nosniff`, `X-Frame-Options`, `Referrer-Policy` set and no HTTP/3 advertised | Alerts (CC-016). Backup and restore are rehearsed on this topology by `infra/backup-rehearsal.sh` ([BACKUP.md](BACKUP.md)) |
 | Cross-origin sign-in refused; same-origin sign-in sets a `Secure; HttpOnly` cookie that reads `/auth/me` | Client addresses on a real host. On Docker Desktop every client reaches Caddy from the network gateway (10.250.240.8), so the rehearsal shows "not Caddy, not the spoofed header", not distinct clients |

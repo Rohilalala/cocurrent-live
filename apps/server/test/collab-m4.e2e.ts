@@ -447,13 +447,16 @@ describe.skipIf(DATABASE_URL === "")(
       expect([f.specRevision, f.epochId, f.baseCommit]).toEqual([1, "epoch.main", repo.base]);
       expect(f.checkProfileDigest).toBe(fx.profileDigest);
       expect(f.runnerImageDigest).toBe(DEMO_PROFILE.runnerImageDigest);
-      expect(failed.verification.failures).toEqual([
-        expect.objectContaining({
-          attemptId: f.attemptId,
-          failedCheckIds: ["check.email"],
-          cleared: false,
-        }),
-      ]);
+      // A check now runs to its end, so one that began before the second save arrived may have
+      // recorded its own failure first; this candidate's is the newest.
+      expect(failed.verification.failures.at(-1)).toMatchObject({
+        attemptId: f.attemptId,
+        failedCheckIds: ["check.email"],
+        cleared: false,
+      });
+      expect(failed.verification.failures.every((x: { cleared: boolean }) => !x.cleared)).toBe(
+        true,
+      );
       expect(
         failed.participants.every(
           (p: { fresh: boolean; included: boolean }) => p.included && p.fresh,
@@ -514,9 +517,12 @@ describe.skipIf(DATABASE_URL === "")(
       ]);
       expect(p.coveredAcceptanceIds).toEqual(["ac.email"]);
       expect(p.uncoveredAcceptanceIds).toEqual([]);
-      expect(passed.verification.failures).toEqual([
-        expect.objectContaining({ attemptId: f.attemptId, cleared: true, clearedBy: p.attemptId }),
-      ]);
+      expect(passed.verification.failures.at(-1)).toMatchObject({
+        attemptId: f.attemptId,
+        cleared: true,
+        clearedBy: p.attemptId,
+      });
+      expect(passed.verification.failures.every((x: { cleared: boolean }) => x.cleared)).toBe(true);
       expect(passed.verification.history).toContainEqual(
         expect.objectContaining({
           attemptId: f.attemptId,
@@ -697,9 +703,10 @@ describe.skipIf(DATABASE_URL === "")(
             x.s.verification.candidate.currency === "current"),
       );
       expect(green.filter((x) => x.s.verification.state === "complete_passed")).toEqual([]);
+      // A started check runs to its end: the newer save is what the next one takes.
       expect(
         schedulerEvents.some((e) => e["event"] === "superseded" && e["attemptId"] === heldAttempt),
-      ).toBe(true);
+      ).toBe(false);
       expect(samples.length).toBeGreaterThan(2);
     });
 
@@ -895,7 +902,7 @@ describe.skipIf(DATABASE_URL === "")(
       expect(observe(repo.api)).toEqual(untouched);
     });
 
-    test("profile and baseline binding: a mismatching operator profile or an absent baseline is setup_required", async () => {
+    test("profile and baseline binding: a mismatching operator profile is setup_required, an absent baseline stays pending", async () => {
       const other = {
         ...structuredClone(DEMO_PROFILE),
         limits: { ...(DEMO_PROFILE.limits as object), timeoutMs: 9000 },
@@ -914,7 +921,7 @@ describe.skipIf(DATABASE_URL === "")(
             baselineRepository: buildOperator(`unrelated ${randomBytes(8).toString("hex")}`)
               .baseline,
           },
-          reason: /baseline commit is not in the operator baseline repository/,
+          reason: null,
         },
       ];
       for (const { tag, config, reason } of cases) {
@@ -959,13 +966,17 @@ describe.skipIf(DATABASE_URL === "")(
         });
         write(repo.api, "src/producer.ts", PRODUCER_OK);
         startCompanion(p, room.ws);
+        // A commit that cannot be read is the server's fault: thrown, retried, never a result.
         const s = await until(
           p,
-          (x) => x.verification?.candidate?.status === "setup_required",
-          `${tag} setup_required`,
+          (x) =>
+            reason === null
+              ? x.verification?.reasons?.some((r: any) => r.code === "CHECK_GIVEN_UP")
+              : x.verification?.candidate?.status === "setup_required",
+          `${tag} ${reason === null ? "given up" : "setup_required"}`,
         );
-        expect(s.verification.state).toBe("setup_required");
-        expect(s.verification.candidate.setupReason).toMatch(reason);
+        expect(s.verification.state).toBe(reason === null ? "pending" : "setup_required");
+        if (reason !== null) expect(s.verification.candidate.setupReason).toMatch(reason);
         expect(s.verification.candidate.checks).toEqual([]);
         expect(runs.length).toBe(before);
         evidence.push({ scenario: `binding ${tag}`, candidate: s.verification.candidate });

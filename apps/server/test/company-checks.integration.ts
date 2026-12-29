@@ -16,7 +16,10 @@ import { join } from "node:path";
 import type { Pool } from "pg";
 import { canonicalHash, checkProfileDigest, type CheckProfile } from "@cocurrent/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { ChecksUnreachable } from "../src/collab/checks-client.js";
 import { createRoomChecks, type CheckEntry, type RoomChecks } from "../src/collab/checks.js";
+import { inspect, type RunnerModule } from "../src/checks-service.js";
+import { checkProfileViolation } from "../../runner/src/demo-runner.ts";
 import { CollabVerification } from "../src/collab/verification.js";
 import { approveSpecProposal, proposeSpec, specProjectId } from "../src/collab/spec.js";
 import { createPool } from "../src/pool.js";
@@ -108,7 +111,13 @@ function operatorFor(
       version: "demo-trusted-inventory-1",
       files: inventory.toSorted((a, b) => (a.path < b.path ? -1 : 1)),
     }),
-    commands: [{ ...(DEMO_PROFILE as any).commands[0], acceptanceIds }],
+    commands: [
+      {
+        ...(DEMO_PROFILE as any).commands[0],
+        argv: ["/checks/harness/run-check.mjs", "--candidate", "/candidate"],
+        acceptanceIds,
+      },
+    ],
   } as CheckProfile;
   return {
     root,
@@ -138,6 +147,10 @@ const refused = (answer: { status: number; error: Json }) => [
   answer.error?.["details"]?.[0] ?? answer.error?.["code"],
 ];
 
+const notAnswering = () => {
+  throw new ChecksUnreachable();
+};
+
 describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pins", () => {
   let pool: Pool;
   let fx: M4Fixture;
@@ -158,16 +171,20 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
   const users = { approver: "", pm: "", engineer: "", viewer: "", outsider: "" };
   const cookies = new Map<string, string>();
 
-  const checksOf = (entries: CheckEntry[]) =>
-    createRoomChecks(entries, async (input) => {
-      runs.push(input);
-      return {
-        candidateDigest: "",
-        attemptId: input.attemptId,
-        status: "passed",
-        checks: [],
-      };
+  /** As the checks service builds it, with the container stood in for. */
+  const checksOf = (entries: CheckEntry[]) => {
+    const runner: RunnerModule = {
+      checkProfileViolation,
+      imageViolation: async () => null,
+      runDemoCandidate: async (input) => {
+        runs.push(input);
+        return { candidateDigest: "", attemptId: input.attemptId, status: "passed", checks: [] };
+      },
+    };
+    return createRoomChecks(entries, runner.runDemoCandidate, {
+      inspect: (entry) => inspect(entry, runner),
     });
+  };
 
   const serve = async (with_: RoomChecks | undefined) => {
     const verification =
@@ -483,6 +500,7 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     o.write("harness/assert.mjs", "export default 1;\n");
     for (let i = 0; i < 5; i += 1) o.write(`extra/${String(i)}.mjs`, "x\n");
     symlinkSync("/etc", join(o.trustedRoot, "linked"));
+    o.commit("base"); // an empty repository has no branch, which is a problem of its own
     const at = await serve(checksOf([o.entry]));
     const shown = await view(at);
     expect(shown["canApprove"]).toBe(false);
@@ -520,9 +538,12 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       expect(refused(await approve(body, at))).toEqual([409, "HARNESS_CREDENTIAL"]);
     }
     const unseen = operatorFor(project, "profile.unseen", {
+      // The file the command runs: the gate wants it listed.
+      "harness/run-check.mjs": "process.exit(0);\n",
       "big.mjs": Buffer.alloc(70_000, " "),
       "blob.bin": Buffer.from([0, 255]),
     });
+    unseen.commit("base");
     const at = await serve(checksOf([unseen.entry]));
     expect((await view(at))["canApprove"]).toBe(true);
   });
@@ -1038,6 +1059,101 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     expect(runs).toEqual([]);
     expect(await checks.run(project, input)).toMatchObject({ status: "passed" });
     expect(runs).toHaveLength(1);
+  });
+
+  test("a silent checks service is its own state, never no check configured", async () => {
+    await approve();
+    const room = (await openRoom({}, await serve(undefined))).data;
+    let up = false;
+    const silent = await serve({
+      ...checks,
+      reachable: () => up,
+      configured: (id) => (up ? checks.configured(id) : undefined),
+      harness: async (id) => (up ? checks.harness(id) : notAnswering()),
+      commits: async (id) => (up ? checks.commits(id) : notAnswering()),
+      commit: async (id, commit) => (up ? checks.commit(id, commit) : notAnswering()),
+      find: async (id, commit) => (up ? checks.find(id, commit) : notAnswering()),
+      problems: async (id) => (up ? checks.problems(id) : notAnswering()),
+    });
+    const page = () => as("approver", "GET", `${P()}/checks`, undefined, silent);
+    expect((await page()).data).toMatchObject({
+      state: "unreachable",
+      check: null,
+      canApprove: false,
+    });
+    expect(refused(await approve(undefined, silent))).toEqual([409, "CHECKS_UNREACHABLE"]);
+    expect(refused(await pin(room["id"], {}, silent))).toEqual([409, "CHECKS_UNREACHABLE"]);
+    const seen = (await as("pm", "GET", `${P()}/rooms/${room["id"]}`, undefined, silent)).data;
+    expect(seen["checks"]["state"]).toBe("unreachable");
+    expect(seen["verification"]["reasons"].map((r: Json) => r["code"])).toContain(
+      "CHECKS_UNREACHABLE",
+    );
+    expect(JSON.stringify(seen)).not.toMatch(/no check is configured/);
+    // The project has an approved check: no room opens without it, from the page or a session.
+    const rooms = async () =>
+      (await pool.query("SELECT 1 FROM collab_rooms WHERE pilot_project_id = $1", [project]))
+        .rowCount;
+    const before = await rooms();
+    const quiet = await as("pm", "POST", `${P()}/rooms`, { title: "quiet" }, silent);
+    expect(refused(quiet)).toEqual([409, "CHECKS_UNREACHABLE"]);
+    expect(quiet.error?.["message"]).toContain("try again in a moment");
+    const laptop = await device(pool, project, users.pm, "quiet-laptop");
+    const session = await fetch(`${silent.origin}/pilot/v1${P()}/rooms`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${laptop.secret}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: "quiet" }),
+    });
+    expect(session.status).toBe(409);
+    expect(await rooms()).toBe(before);
+    // A project that never approved one opens as before.
+    const theirs = await as("approver", "POST", `/projects/${other}/rooms`, { title: "B" }, silent);
+    expect(theirs.data["checks"]).toEqual({ pinned: null, reason: "unreachable" });
+    // The service dies between the cached configuration and the harness text: still not an error.
+    up = true;
+    const dying = await serve({ ...checks, harness: async () => notAnswering() });
+    expect((await as("approver", "GET", `${P()}/checks`, undefined, dying)).data["state"]).toBe(
+      "unreachable",
+    );
+  });
+
+  test("a service silent at the first look and back at the next opens and pins nothing", async () => {
+    await approve();
+    const room = (await openRoom({}, await serve(undefined))).data;
+    // As the real client: what it says changes only between ticks, never between two reads of one.
+    let armed = false;
+    let back = true;
+    const silent = () => {
+      if (armed) {
+        armed = false;
+        back = false;
+        queueMicrotask(() => (back = true));
+      }
+      return !back;
+    };
+    const at = await serve({
+      ...checks,
+      reachable: () => !silent(),
+      configured: (id) => (silent() ? undefined : checks.configured(id)),
+    });
+    const rooms = async () =>
+      (await pool.query("SELECT 1 FROM collab_rooms WHERE pilot_project_id = $1", [project]))
+        .rowCount;
+    const before = await rooms();
+    armed = true;
+    const opened = await as("pm", "POST", `${P()}/rooms`, { title: "flicker" }, at);
+    expect(refused(opened)).toEqual([409, "CHECKS_UNREACHABLE"]);
+    expect(await rooms()).toBe(before);
+    armed = true;
+    expect(refused(await pin(room["id"], {}, at))).toEqual([409, "CHECKS_UNREACHABLE"]);
+  });
+
+  test("a checks file that was not taken is a note: it blocks nothing", async () => {
+    const at = await serve({ ...checks, note: () => "the checks file was not taken" });
+    const shown = await view(at);
+    expect(shown["note"]).toBe("the checks file was not taken");
+    expect(shown["canApprove"]).toBe(true);
+    expect((await approve(undefined, at)).status).toBe(200);
+    expect((await view(at))["state"]).toBe("approved");
   });
 
   test("one project's approval is no approval for another", async () => {

@@ -1,11 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canonicalHash } from "@cocurrent/contracts";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/pilot-serve-cli.js";
 import { createPool } from "../src/pool.js";
-import { DEMO_PROFILE } from "./support/m4-fixture.js";
 
 vi.mock("../src/pool.js", { spy: true });
 
@@ -29,7 +27,8 @@ const KEYS = [
   "COCURRENT_DATABASE_URL",
   "COCURRENT_PILOT_ENABLED",
   "COCURRENT_PILOT_DATA_DIR",
-  "COCURRENT_COLLAB_RUNNER_CONFIG",
+  "COCURRENT_CHECKS_SOCKET",
+  "COCURRENT_CHECKS_FILE",
   "COCURRENT_COLLAB_VERIFICATION",
   "COCURRENT_REQUEST_TIMEOUT_MS",
   "COCURRENT_DB_STATEMENT_NAMES",
@@ -53,7 +52,8 @@ async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
   process.env.COCURRENT_DATABASE_URL = "postgresql://nobody:nothing@127.0.0.1:1/none";
   process.env.COCURRENT_PILOT_ENABLED = "1";
   process.env.COCURRENT_PILOT_DATA_DIR = dir;
-  delete process.env.COCURRENT_COLLAB_RUNNER_CONFIG;
+  delete process.env.COCURRENT_CHECKS_SOCKET;
+  delete process.env.COCURRENT_CHECKS_FILE;
   delete process.env.COCURRENT_COLLAB_VERIFICATION;
   delete process.env.COCURRENT_REQUEST_TIMEOUT_MS;
   delete process.env.COCURRENT_DB_STATEMENT_NAMES;
@@ -70,46 +70,11 @@ async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
   return { code, stderr, dir };
 }
 
-const PROJECT = "11111111-1111-4111-8111-111111111111";
-const OTHER_PROJECT = "22222222-2222-4222-8222-222222222222";
-
-const INVENTORY = [{ path: "x", sha256: "0".repeat(64) }];
-const profileFor = (files: { path: string; sha256: string }[], profileId?: string) => ({
-  ...DEMO_PROFILE,
-  ...(profileId === undefined ? {} : { profileId }),
-  fixtureDigest: canonicalHash({ version: "demo-trusted-inventory-1", files }),
-});
-
-function entry(dir: string, overrides: Record<string, unknown> = {}) {
-  return {
-    pilotProjectId: PROJECT,
-    baselineRef: "refs/heads/main",
-    baselineRepository: dir,
-    trustedRoot: dir,
-    trustedInventory: INVENTORY,
-    privateRoot: join(dir, "private"),
-    imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
-    profile: profileFor(INVENTORY),
-    ...overrides,
-  };
-}
-
-let written = 0;
-function listFile(dir: string, list: unknown): string {
-  written += 1;
-  const path = join(dir, `runner-config-${String(written)}.json`);
-  writeFileSync(path, JSON.stringify(list));
-  return path;
-}
-
-const configFile = (dir: string, overrides: Record<string, unknown>) =>
-  listFile(dir, [entry(dir, overrides)]);
-
 describe("pilot-serve-cli verification composition (CC-005)", () => {
   it("refuses to start with neither a runner config nor the explicit opt-out", async () => {
     const { code, stderr } = await start({});
     expect(code).toBe(2);
-    expect(stderr).toMatch(/COCURRENT_COLLAB_RUNNER_CONFIG/);
+    expect(stderr).toMatch(/COCURRENT_CHECKS_SOCKET/);
     expect(stderr).toMatch(/COCURRENT_COLLAB_VERIFICATION=off/);
   });
 
@@ -121,102 +86,26 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
   });
 
   it("refuses both at once rather than guessing which was meant", async () => {
-    const dir = folder("cc005-cfg-");
     const { code, stderr } = await start({
-      COCURRENT_COLLAB_RUNNER_CONFIG: configFile(dir, {}),
+      COCURRENT_CHECKS_SOCKET: "/run/cocurrent/checks.sock",
       COCURRENT_COLLAB_VERIFICATION: "off",
     });
     expect(code).toBe(2);
     expect(stderr).toMatch(/not both/);
   });
 
-  it("refuses an unreadable, malformed or unpinned runner config", async () => {
-    const dir = folder("cc005-cfg-");
-    const malformed = join(dir, "malformed.json");
-    writeFileSync(malformed, "{");
-    for (const [path, pattern] of [
-      [join(dir, "absent.json"), /runner config/],
-      [malformed, /runner config/],
-      [configFile(dir, { imageRef: "node:24" }), /imageRef/],
-      [configFile(dir, { baselineRepository: "relative/path" }), /baselineRepository/],
-    ] as const) {
-      const { code, stderr } = await start({ COCURRENT_COLLAB_RUNNER_CONFIG: path });
-      expect(code, path).toBe(2);
-      expect(stderr, path).toMatch(pattern);
+  it("takes an absolute socket path and nothing else as the service", async () => {
+    for (const value of ["", "checks.sock", "./checks.sock"]) {
+      const { code, stderr } = await start({ COCURRENT_CHECKS_SOCKET: value });
+      expect(code, value).toBe(2);
+      expect(stderr, value).toMatch(/COCURRENT_CHECKS_SOCKET/);
     }
-  });
-
-  it("refuses a runner config naming a baseline or trusted root that does not exist", async () => {
-    const dir = folder("cc005-cfg-");
-    for (const key of ["baselineRepository", "trustedRoot"]) {
-      const { code, stderr } = await start({
-        COCURRENT_COLLAB_RUNNER_CONFIG: configFile(dir, { [key]: join(dir, "missing") }),
-      });
-      expect(code, key).toBe(2);
-      expect(stderr, key).toMatch(new RegExp(`${key} is not a directory`));
-    }
-  });
-
-  it("refuses a checks file that is not a list of one entry per project and per check", async () => {
-    const dir = folder("cc012-cfg-");
-    const second = { pilotProjectId: OTHER_PROJECT };
-    const otherProfile = profileFor(INVENTORY, "profile.other");
-    for (const [path, pattern] of [
-      [listFile(dir, entry(dir)), /must be a list/],
-      [
-        listFile(dir, [entry(dir), entry(dir, { profile: otherProfile })]),
-        /two entries for project/,
-      ],
-      [listFile(dir, [entry(dir), entry(dir, second)]), /two entries with one check digest/],
-      [listFile(dir, ["entry"]), /must be objects/],
-      [configFile(dir, { pilotProjectId: "not-a-project" }), /pilotProjectId/],
-      [configFile(dir, { pilotProjectId: undefined }), /pilotProjectId/],
-      [configFile(dir, { trustedInventory: [] }), /trustedInventory/],
-      [configFile(dir, { trustedInventory: [{ path: 1 }] }), /trustedInventory/],
-      [configFile(dir, { profile: { profileId: "x" } }), /not a valid check profile/],
-      [configFile(dir, { privateRoot: "relative" }), /privateRoot/],
-      // The paths the runner's verifier refuses, then what its gate refuses on every run.
-      ...["./x", "a//b", "a/../b", "/x", "a\\b", "c:x", ""].map((bad) => {
-        const files = [{ path: bad, sha256: "0".repeat(64) }];
-        return [
-          configFile(dir, { trustedInventory: files, profile: profileFor(files) }),
-          /must be a plain path/,
-        ] as const;
-      }),
-      [configFile(dir, { trustedInventory: [...INVENTORY, ...INVENTORY] }), /lists x twice/],
-      [configFile(dir, { trustedInventory: [{ path: "x", sha256: "AB" }] }), /sha256 of x/],
-      [configFile(dir, { imageRef: `node@sha256:${"b".repeat(64)}` }), /image the profile names/],
-      [configFile(dir, { profile: DEMO_PROFILE }), /fixtureDigest/],
-      ...[
-        undefined,
-        "main",
-        "refs/tags/v1",
-        "refs/heads/",
-        "refs/heads/-x/..",
-        "refs/heads/a..b",
-        "refs/heads/a b",
-        "refs/heads/a@{1}",
-        "refs/heads/a~1",
-        "refs/heads/a^",
-        "refs/heads/a.lock",
-        "--all",
-      ].map((ref) => [configFile(dir, { baselineRef: ref }), /baselineRef/] as const),
-    ] as const) {
-      const { code, stderr } = await start({ COCURRENT_COLLAB_RUNNER_CONFIG: path });
-      expect(code, path).toBe(2);
-      expect(stderr, path).toMatch(pattern);
-    }
-    // Two projects with their own checks, and an empty list (before the first project exists),
-    // are accepted: the start goes on to the closed database port.
-    for (const list of [
-      [entry(dir), entry(dir, { ...second, profile: otherProfile })],
-      [],
-      [entry(dir, { baselineRef: "refs/heads/release/1.x" })],
-    ]) {
-      await expect(start({ COCURRENT_COLLAB_RUNNER_CONFIG: listFile(dir, list) })).rejects.toThrow(
-        /ECONNREFUSED/,
-      );
-    }
+    // The checks file's variable belongs to the service: naming it here turns nothing on.
+    expect((await start({ COCURRENT_CHECKS_FILE: "/etc/checks.json" })).code).toBe(2);
+    // The service need not be up yet: the start goes on to the closed database port.
+    await expect(start({ COCURRENT_CHECKS_SOCKET: "/tmp/nobody.sock" })).rejects.toThrow(
+      /ECONNREFUSED/,
+    );
   });
 
   it("refuses a request timeout that is not a positive integer", async () => {

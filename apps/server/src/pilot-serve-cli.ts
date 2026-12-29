@@ -1,13 +1,7 @@
-import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
-import {
-  createRoomChecks,
-  readChecksFile,
-  type CheckEntry,
-  type RoomRunner,
-} from "./collab/checks.js";
+import { remoteChecks, type RemoteChecks } from "./collab/checks-client.js";
 import { CollabVerification } from "./collab/verification.js";
 import { settingsJoinPolicy } from "./company/settings-routes.js";
 import { PURGE_PENDING, createPool, purgePending } from "./pool.js";
@@ -23,12 +17,13 @@ import { loadConfig } from "./config.js";
 /**
  * The production composition root (CC-005): /pilot/v1, the static dashboard and
  * room verification, on one origin. Joins follow the project's room settings
- * (`settingsJoinPolicy`, D9); a room is verified by `CollabVerification` with the
- * real constrained runner on THIS host, configured by the operator's trusted
- * runner config. There is no silent mode without verification: the operator
- * either names a runner config or opts out with exactly
- * COCURRENT_COLLAB_VERIFICATION=off, and anything else exits 2 before the
- * database is touched. Opted out, rooms report setup_required and /readyz is 503.
+ * (`settingsJoinPolicy`, D9); a room is verified by `CollabVerification`, which
+ * asks the checks service (checks-serve-cli.ts, D07) to run each check: this
+ * process has no checks file, harness, starting repository or way to Docker.
+ * There is no silent mode without verification: the operator either names the
+ * service's socket or opts out with exactly COCURRENT_COLLAB_VERIFICATION=off,
+ * and anything else exits 2 before the database is touched. Opted out, rooms
+ * report setup_required and /readyz is 503.
  *
  *   COCURRENT_DATABASE_URL=postgresql://... \
  *   COCURRENT_PILOT_ENABLED=1 \
@@ -37,7 +32,7 @@ import { loadConfig } from "./config.js";
  *   COCURRENT_PILOT_WEB_DIR=/absolute/path/to/apps/dashboard/dist \
  *   COCURRENT_PILOT_PORT=4319 \
  *   COCURRENT_PILOT_HOST=127.0.0.1 \
- *   COCURRENT_COLLAB_RUNNER_CONFIG=/absolute/runner-config.json \
+ *   COCURRENT_CHECKS_SOCKET=/run/cocurrent/checks.sock \
  *   node apps/server/dist/pilot-serve-cli.js
  *
  * Behind a TLS reverse proxy, also name the proxy's exact address (never `true`):
@@ -64,57 +59,40 @@ export function resolveHost(
   return ALLOWED_HOSTS.includes(raw) ? raw : null;
 }
 
-/**
- * The runner is apps/runner's TypeScript source, run through Node's type stripping (that package
- * has no build), the same module the end-to-end suites drive. Same depth from src/ and dist/.
- * ponytail: same-host runner; D07's separate bounded worker replaces this import, not the config.
- */
-const RUNNER_MODULE = new URL("../../runner/src/demo-runner.ts", import.meta.url).href;
-
-/** The operator's checks file (one entry per project), or null when explicitly opted out; a string is the refusal. */
-export function resolveRunnerConfig(
+/** The checks service's socket, or null when explicitly opted out; `problem` is the refusal. */
+export function resolveChecks(
   env: NodeJS.ProcessEnv = process.env,
-): CheckEntry[] | null | string {
-  const path = env.COCURRENT_COLLAB_RUNNER_CONFIG ?? "";
-  const opt = env.COCURRENT_COLLAB_VERIFICATION;
-  if (path !== "" && opt !== undefined) {
-    return "set COCURRENT_COLLAB_RUNNER_CONFIG or COCURRENT_COLLAB_VERIFICATION=off, not both";
+): { socket: string } | { problem: string } | null {
+  const socket = env.COCURRENT_CHECKS_SOCKET ?? "";
+  // Empty is unset, so that a Compose override can take the opt-out back.
+  const opt = env.COCURRENT_COLLAB_VERIFICATION || undefined;
+  if (socket !== "" && opt !== undefined) {
+    return {
+      problem: "set COCURRENT_CHECKS_SOCKET or COCURRENT_COLLAB_VERIFICATION=off, not both",
+    };
   }
-  if (path === "") {
-    return opt === "off"
-      ? null
-      : "COCURRENT_COLLAB_RUNNER_CONFIG must name the runner config, or set COCURRENT_COLLAB_VERIFICATION=off to serve without room verification";
-  }
-  let entries: CheckEntry[];
-  try {
-    entries = readChecksFile(path);
-  } catch (err) {
-    return err instanceof TypeError ? err.message : "the runner config is unreadable or not JSON";
-  }
-  for (const entry of entries) {
-    for (const key of ["baselineRepository", "trustedRoot"] as const) {
-      if (!(statSync(entry[key], { throwIfNoEntry: false })?.isDirectory() ?? false)) {
-        return `runner config ${key} is not a directory`;
-      }
-    }
-  }
-  return entries;
+  if (socket === "" && opt === "off") return null;
+  return isAbsolute(socket)
+    ? { socket }
+    : {
+        problem:
+          "COCURRENT_CHECKS_SOCKET must be the absolute path of the checks service's socket, or set COCURRENT_COLLAB_VERIFICATION=off to serve without room verification",
+      };
 }
 
-/** The runner's container daemon answers. Bounded; the detail never carries output. */
-function runnerDaemonCheck(): Promise<ReadinessCheck> {
-  return new Promise((resolve) => {
-    execFile("docker", ["info", "--format", "{{.OSType}}"], { timeout: 5_000 }, (error) =>
-      resolve({
-        name: "verification",
-        ok: error === null,
-        detail:
-          error === null
-            ? "runner configured; container daemon reachable"
-            : "container daemon unreachable",
-      }),
-    );
-  });
+/** The checks service answers, and its container daemon does. The detail never carries output. */
+async function verificationCheck(checks: RemoteChecks): Promise<ReadinessCheck> {
+  const docker = checks.reachable() ? await checks.dockerReady().catch(() => null) : null;
+  return {
+    name: "verification",
+    ok: docker === true,
+    detail:
+      docker === null
+        ? "the checks service is not reachable; start it, or see its log"
+        : docker
+          ? "checks service reachable; container daemon reachable"
+          : "checks service reachable; container daemon unreachable",
+  };
 }
 
 export async function main(): Promise<number> {
@@ -192,12 +170,11 @@ export async function main(): Promise<number> {
     return 2;
   }
 
-  const runnerConfig = resolveRunnerConfig();
-  if (typeof runnerConfig === "string") {
-    process.stderr.write(`${runnerConfig}\n`);
+  const service = resolveChecks();
+  if (service !== null && "problem" in service) {
+    process.stderr.write(`${service.problem}\n`);
     return 2;
   }
-
   const pool = createPool(databaseUrl, shared.config.statementNames);
   if (pool === null) {
     process.stderr.write("no database configured\n");
@@ -208,16 +185,29 @@ export async function main(): Promise<number> {
   const available = readMigrations();
   const operability = createOperability(release === "" ? "unset" : release);
 
+  let serving = false;
+  const checks =
+    service === null
+      ? undefined
+      : remoteChecks(service.socket, {
+          onReachable: (reachable) =>
+            process.stderr.write(
+              `${JSON.stringify({ event: "checks_service", reachable, at: Date.now() })}\n`,
+            ),
+          // Back after a restart or a lost connection, or other checks or another number at once on
+          // offer: that many places in the line, and run what waits.
+          onChange: () => {
+            if (checks !== undefined) verification?.limit(checks.concurrency());
+            if (serving) void verification?.start().catch(() => undefined);
+          },
+        });
   const verification =
-    runnerConfig === null
+    checks === undefined
       ? undefined
       : new CollabVerification({
           pool,
           databaseUrl,
-          checks: createRoomChecks(
-            runnerConfig,
-            ((await import(RUNNER_MODULE)) as { runDemoCandidate: RoomRunner }).runDemoCandidate,
-          ),
+          checks,
           // Scheduler events carry ids, states and error names only. One JSON line each.
           onEvent: (event, payload) => {
             operability.schedulerEvent(event, payload);
@@ -225,8 +215,6 @@ export async function main(): Promise<number> {
             process.stderr.write(`${JSON.stringify({ event, ...payload, at: Date.now() })}\n`);
           },
         });
-  let serving = false;
-
   // stdout carries only JSON log lines: one per request (operability.ts); start-up text goes to
   // stderr.
   const app = Fastify({
@@ -257,17 +245,21 @@ export async function main(): Promise<number> {
   operability.register(app, operator, {
     pool,
     verification,
+    checksService:
+      checks === undefined
+        ? undefined
+        : () => ({ up: checks.reachable(), waitingForSpace: checks.waits() }),
     storage,
     readiness: async () => {
       const base = await checkReadiness({ problems: [], pool, available });
       // A room that lost ownership is a per-room condition (cocurrent_verification_rooms), not
       // instance readiness: it owns itself again on a backoff timer.
       const check: ReadinessCheck =
-        verification === undefined
+        checks === undefined
           ? { name: "verification", ok: false, detail: "off (COCURRENT_COLLAB_VERIFICATION=off)" }
           : !serving
             ? { name: "verification", ok: false, detail: "not started or shutting down" }
-            : await runnerDaemonCheck();
+            : await verificationCheck(checks);
       return [...base.checks, check];
     },
   });
@@ -288,6 +280,7 @@ export async function main(): Promise<number> {
   // next start resumes it (CollabVerification.close, A37).
   const shutdown = async (): Promise<void> => {
     serving = false;
+    checks?.close();
     await verification?.close();
     await operator?.close();
     await app.close();
@@ -312,6 +305,8 @@ export async function main(): Promise<number> {
       listenTextResolver: () => "operator listening",
     });
   }
+  // Ask the service first, so that rooms are not resumed against a configuration never read.
+  await checks?.refresh();
   // Resume every pinned open room, pending dispatches included.
   await verification?.start();
   serving = true;
@@ -324,7 +319,7 @@ export async function main(): Promise<number> {
   process.stderr.write(
     verification === undefined
       ? "room verification OFF: rooms report setup_required\n"
-      : "room verification on (runner on this host)\n",
+      : "room verification on (checks run by the checks service)\n",
   );
   process.stderr.write(
     config.webDir === null

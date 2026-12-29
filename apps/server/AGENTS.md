@@ -72,7 +72,7 @@ not a view: a route that lists or resolves accounts uses `NOT_DELETED` (`pilot/a
   (`COCURRENT_OPERATOR_PORT`, CC-016).
   It is the first thing to read when the server is running but refusing work.
 - `pilot-serve-cli.js` exits 2 before touching the database without exactly one of
-  `COCURRENT_COLLAB_RUNNER_CONFIG` or `COCURRENT_COLLAB_VERIFICATION=off`. Its E2E (shipped entry
+  `COCURRENT_CHECKS_SOCKET` (the checks service, `checks-serve-cli.ts`, D07) or `COCURRENT_COLLAB_VERIFICATION=off`. Its E2E (shipped entry
   point, real Docker runner): `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server exec vitest run --project e2e test/pilot-serve-verification.e2e.ts` (build first; about 30 s).
 - Refusals are schema-valid failure envelopes, so `validateOperationResult` in a test will
   tell you whether a response is contract-correct.

@@ -3,7 +3,7 @@
 // private store. Each of those folders gets a name here that would show. No container is started.
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createParticipantRepo, commitOnBranch } from '../proof/fixtures.mjs';
@@ -106,8 +106,6 @@ const REFUSALS = {
     writeFileSync(path.join(s.folders.trusted, 'extra.mjs'), '//\n');
     return run(s);
   },
-  'a starting repository that is not there': (s) => run(s, { baselineRepository: `${s.folders.baseline}-gone` }),
-  'a starting commit that is not there': (s) => run(s, { job: { baseCommit: 'c'.repeat(40) }, snapshots: [] }),
   'no participant': (s) => run(s, { participants: [] }),
   'a participant twice': (s) => {
     const p = { sessionId: 'session.a', manifestHash: 'x', sequence: 1 };
@@ -132,15 +130,9 @@ const REFUSALS = {
     change.manifest.files = 7;
     return run(s, { snapshots: [change] });
   },
-  // Errors nobody foresaw, whose words name server folders: from reading and from storing a change.
+  // An error nobody foresaw, whose words name server folders.
   'an unforeseen error while the saved files are read': (s) => run(s, { snapshots: [breaksOn(s, 1)] }),
-  'an unforeseen error while the change is stored': (s) => run(s, { snapshots: [breaksOn(s, 2)] }),
   'a saved change with a bad path': (s) => run(s, { snapshots: [snapshot(s, '../a')] }),
-  'a saved change the server cannot store': (s) => {
-    // Git's index for the first participant cannot be written where a folder stands.
-    mkdirSync(path.join(s.folders.private, 'admit-0.index'), { recursive: true });
-    return run(s);
-  },
   'a participant who sent nothing': (s) => run(s, {
     participants: [...[snapshot(s)].map(({ manifest: m }) => (
       { sessionId: m.sessionId, manifestHash: m.manifestHash, sequence: 1 })), { sessionId: 'b', manifestHash: 'y', sequence: 1 }],
@@ -149,7 +141,6 @@ const REFUSALS = {
     mkdirSync(path.join(s.folders.private, 'candidate-attempt-1'), { recursive: true });
     return run(s);
   },
-  'a candidate folder that cannot be made': (s) => run(s, { attemptId: 'x'.repeat(300) }),
   'a project with a submodule': (s) => {
     const inner = createParticipantRepo(path.join(s.folders.baseline, 'vendor'), { x: 'x\n' });
     assert.ok(inner.baseCommit);
@@ -174,9 +165,82 @@ describe('a refusal names no path of the server', () => {
 
   test('what the reason leaves out is in the log the operator reads', async () => {
     for (const [name, expected] of [['a saved file that is missing', /srv-blobs/],
-      ['a candidate folder that already exists', /srv-private/], ['a candidate folder that cannot be made', /ENAMETOOLONG/],
-      ['a starting repository that is not there', /srv-baseline-gone/], ['a changed trusted file', /srv-trusted/]]) {
+      ['a candidate folder that already exists', /srv-private/],
+      ['a changed trusted file', /srv-trusted/]]) {
       assert.match((await REFUSALS[name](setUp())).logs, expected, name);
     }
+  });
+});
+
+// A fake `docker` on PATH, so that the runner's own container stage runs without a daemon.
+const BIN = path.join(SCRATCH, 'bin');
+mkdirSync(BIN);
+writeFileSync(path.join(BIN, 'docker'), `#!/bin/sh
+case "$FAKE_DOCKER $1" in
+  "daemon-down "*) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+  "no-image image") echo "No such image" >&2; exit 1 ;;
+  "disk-full create") echo "write /var/lib/docker: no space left on device" >&2; exit 1 ;;
+  "bad-limits create") echo "range of CPUs is from 0.01 to 2.00" >&2; exit 125 ;;
+  *" info") echo linux/arm64 ;;
+  *" image") echo 'linux/arm64 {}' ;;
+  *" create") echo abc123 ;;
+  "no-node start") echo 'exec: "/usr/local/bin/node": stat /usr/local/bin/node: no such file or directory' >&2; exit 1 ;;
+  "no-node inspect") echo "created 127 false" ;;
+esac
+`, { mode: 0o755 });
+
+async function withDocker(mode) {
+  const before = process.env.PATH;
+  process.env.PATH = `${BIN}:${before}`;
+  process.env.FAKE_DOCKER = mode;
+  try {
+    return await run(setUp(), { containerRunner: undefined });
+  } finally {
+    process.env.PATH = before;
+  }
+}
+
+/** Thrown, the run is recorded nowhere and tried again; a returned refusal is stored for good. */
+describe('a fault of the server is thrown, not stored as the result', () => {
+  const FAULTS = {
+    'a starting repository that cannot be read': [(s) =>
+      run(s, { baselineRepository: `${s.folders.baseline}-gone` }), /srv-baseline-gone/],
+    'a starting commit that is not there': [(s) =>
+      run(s, { job: { baseCommit: 'c'.repeat(40) }, snapshots: [] }), /starting repository/],
+    'a saved file the server may not read': [(s) => {
+      const change = snapshot(s);
+      chmodSync(path.join(s.folders.blobs, change.manifest.files[0].sha256), 0o000);
+      return run(s, { snapshots: [change] });
+    }, /EACCES/],
+    'a saved change the server cannot store': [(s) => {
+      // Git's index for the first participant cannot be written where a folder stands.
+      mkdirSync(path.join(s.folders.private, 'admit-0.index'), { recursive: true });
+      return run(s);
+    }, /could not be stored/],
+    'an unforeseen error while the change is stored': [(s) =>
+      run(s, { snapshots: [breaksOn(s, 2)] }), /could not be stored/],
+    'a candidate folder that cannot be made': [(s) => run(s, { attemptId: 'x'.repeat(300) }), /ENAMETOOLONG/],
+  };
+  for (const [name, [fault, words]] of Object.entries(FAULTS)) {
+    test(name, async () => {
+      await assert.rejects(fault(setUp()), words);
+    });
+  }
+
+  test('Docker not answering, or without space', async () => {
+    await assert.rejects(withDocker('daemon-down'), /Docker/);
+    await assert.rejects(withDocker('disk-full'), /no space left/);
+  });
+
+  test('an image that is not loaded, or limits Docker refuses, stay with the operator', async () => {
+    for (const mode of ['no-image', 'bad-limits']) {
+      assert.equal((await withDocker(mode)).status, 'setup_required', mode);
+    }
+  });
+
+  test('an image without Node says so', async () => {
+    const result = await withDocker('no-node');
+    assert.equal(result.status, 'incomplete');
+    assert.match(result.setupReason ?? '', /Node.*\/usr\/local\/bin\/node/);
   });
 });

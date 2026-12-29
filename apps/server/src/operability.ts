@@ -137,7 +137,14 @@ export interface OperabilityOptions {
   /** How long one read is reused (default 5 s); tests shorten it. */
   readonly cacheMs?: number;
   /** Room verification (CollabVerification); absent when COCURRENT_COLLAB_VERIFICATION=off. */
-  readonly verification?: { states(): readonly ServiceState[] } | undefined;
+  readonly verification?:
+    | {
+        states(): readonly ServiceState[];
+        backlog(): { waiting: number; oldestSeconds: number };
+      }
+    | undefined;
+  /** What the web server knows of the checks service; absent when verification is off. */
+  readonly checksService?: (() => { up: boolean; waitingForSpace: number }) | undefined;
   /** Disk space and the fullest company (pilot/storage.ts). No company is named. */
   readonly storage?:
     { gauges(): Promise<{ freeBytes: number; fullest: number | null }> } | undefined;
@@ -425,6 +432,18 @@ export function createOperability(
         .sample("cocurrent_http_request_duration_seconds_count", h.labels, h.count);
     }
 
+    // Absent when verification is off: 0 would read as a service that is down.
+    if (o.checksService !== undefined) {
+      out
+        .family("cocurrent_checks_service_up", "gauge", "1 while the checks service answers.")
+        .sample("cocurrent_checks_service_up", {}, o.checksService().up ? 1 : 0)
+        .family(
+          "cocurrent_checks_waiting_for_space",
+          "gauge",
+          "Projects whose check waits for free space in the work folder.",
+        )
+        .sample("cocurrent_checks_waiting_for_space", {}, o.checksService().waitingForSpace);
+    }
     out
       .family("cocurrent_db_pool_connections", "gauge", "Database pool connections by state.")
       .sample("cocurrent_db_pool_connections", { state: "total" }, pool.totalCount)
@@ -444,6 +463,17 @@ export function createOperability(
         states.filter((s) => s === state).length,
       );
     }
+    // The line for the host's runner places: how many rooms wait, never whose.
+    const backlog = verification?.backlog() ?? { waiting: 0, oldestSeconds: 0 };
+    out
+      .family("cocurrent_verification_waiting", "gauge", "Rooms waiting for a place to check.")
+      .sample("cocurrent_verification_waiting", {}, backlog.waiting)
+      .family(
+        "cocurrent_verification_waiting_oldest_age_seconds",
+        "gauge",
+        "How long the room waiting longest has waited (0 when none).",
+      )
+      .sample("cocurrent_verification_waiting_oldest_age_seconds", {}, backlog.oldestSeconds);
 
     // Disk and company storage (pilot/storage.ts).
     if (storage !== null) {

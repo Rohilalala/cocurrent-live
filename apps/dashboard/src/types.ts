@@ -534,6 +534,15 @@ export interface RoomView {
     readonly state: VerificationState;
     readonly reasons: readonly { readonly code: string; readonly detail: string }[];
     readonly candidate: { readonly status: string; readonly excluded: number } | null;
+    readonly check: { readonly state: "waiting" | "running"; readonly since: string } | null;
+    readonly lastCheck: {
+      readonly status: string;
+      readonly at: string;
+      readonly current: boolean;
+      readonly covers: readonly string[];
+      /** Who is known to have saved since. */
+      readonly newer: readonly string[];
+    } | null;
     readonly findings: number;
     readonly coverage: readonly string[];
   };
@@ -542,7 +551,7 @@ export interface RoomView {
   readonly canRelease: boolean;
 }
 
-export type CheckState = "not_configured" | "not_approved" | "approved" | "changed";
+export type CheckState = "unreachable" | "not_configured" | "not_approved" | "approved" | "changed";
 
 export interface CheckFile {
   readonly path: string;
@@ -559,6 +568,8 @@ export interface CheckView {
   /** The reader is the project's approver. */
   readonly youApprove: boolean;
   readonly canApprove: boolean;
+  /** Something the person who runs the server has to put right that stops nothing, or null. */
+  readonly note: string | null;
   /** The newest approval of this project's check: the configured one, or what it was before. */
   readonly approval: { readonly by: string | null; readonly at: string } | null;
   readonly check: {
@@ -578,6 +589,8 @@ export interface CheckView {
     readonly limits: Readonly<Record<string, number | string>>;
     readonly files: readonly CheckFile[];
     readonly problems: readonly string[];
+    /** Why a run is waiting on the server, or null. */
+    readonly waiting: string | null;
   } | null;
 }
 

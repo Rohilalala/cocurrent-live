@@ -70,6 +70,14 @@ const room = (state: RoomView["verification"]["state"]): RoomView => ({
     candidate: { status: "passed", excluded: 0 },
     findings: 0,
     coverage: [],
+    check: null,
+    lastCheck: {
+      status: "passed",
+      at: "2026-11-26T09:30:00Z",
+      current: true,
+      covers: ["Ana"],
+      newer: [],
+    },
   },
   canClose: true,
   canRelease: true,
@@ -123,7 +131,7 @@ describe("the Room page shows nothing as current that it can't confirm (CR-03)",
     expect(html).toContain("Checks passed");
     expect(html).toContain(GREEN);
     expect(html).toContain("seen now");
-    expect(html).toContain("latest run passed");
+    expect(html).toContain("The last finished check passed, at ");
     expect(html).toContain('aria-label="Release Bo"');
   });
 
@@ -143,7 +151,7 @@ describe("the Room page shows nothing as current that it can't confirm (CR-03)",
     expect(html).toContain("Last known: Checks passed");
     expect(html).not.toContain(GREEN);
     expect(html).not.toContain("seen now");
-    expect(html).not.toContain("latest run");
+    expect(html).not.toContain("finished check");
     expect(html).toContain("at the last update");
   });
 

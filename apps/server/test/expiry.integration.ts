@@ -705,6 +705,8 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
       (
         await roomVerificationView(pool, await freshRoom(pool, room.id), {
           configured: () => ({ digest: fx.profileDigest }) as never,
+          reachable: () => true,
+          waiting: () => null,
         })
       ).verification;
 

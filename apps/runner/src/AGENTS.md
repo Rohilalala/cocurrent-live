@@ -40,6 +40,8 @@ carries the reason a group could not be established as gone. Synthetic child pro
   tmpfs. A disk that folds case or `ſ` can take two names for one: ask the disk, not a folding table.
 - A refusal's reason reaches customers: never pass Git's, Node's or Docker's words into it
   (`refuse(status, reason, detail)`; `detail` is for the log). `refusal-reasons.test.mjs` checks.
+- A returned refusal is stored as the run's result. A fault of the server (Git, the disk, Docker) is
+  THROWN (`serverFault`), so the work stays pending and is tried again.
 - This is NOT a sandbox and NOT candidate isolation. Bounding a host process proves nothing about
   container isolation. It may later launch the Docker CLI, but killing a Docker CLI is not
   cancellation of a container. Never present it as either.
@@ -168,4 +170,4 @@ tree's raw blob bytes and modes into a NEW private directory.
   separately against repository-authored synthetic control programs.
 
 # Last updated
-2026-12-27
+2026-12-29
