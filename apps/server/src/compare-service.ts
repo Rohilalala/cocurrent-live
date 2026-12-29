@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { chmod, lstat, mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,6 +14,21 @@ import type { CompareInput, CompareResult } from "./collab/compare-client.js";
  * What a comparison writes is source code, so this side owns the folder: one per request, removed
  * once its worker is done or really gone, and whatever a killed process left is swept at start.
  */
+
+/**
+ * The folder every comparison writes under, emptied of what a killed process left. The name can be
+ * guessed and /tmp may be shared, so only a real folder of this user is ever swept (a link or
+ * somebody else's makes the create fail), and what is created is looked at again.
+ */
+async function ownFolder(root: string): Promise<void> {
+  const there = await lstat(root).catch(() => null);
+  if (there?.isDirectory() === true && there.uid === process.getuid?.()) await rm(root, { recursive: true, force: true });
+  await mkdir(root, { mode: 0o700 });
+  const made = await lstat(root);
+  if (!made.isDirectory() || made.uid !== process.getuid?.() || (made.mode & 0o777) !== 0o700) {
+    throw new Error("the compare folder is not a private folder of this user");
+  }
+}
 
 /** A pair within the web server's budget (conflicts.ts), as JSON with its escapes. */
 const MAX_BODY_BYTES = 32 * 1_048_576;
@@ -31,9 +46,15 @@ export function createCompareService(o: { timeoutMs?: () => number; root?: strin
   let line: Promise<unknown> = Promise.resolve();
   let nextId = 0;
 
+  /** A worker that dies between two comparisons is replaced, and never takes this process with it. */
+  const idle = (made: Worker): Worker =>
+    made.on("error", () => undefined).once("exit", () => {
+      if (worker === made) worker = undefined;
+    });
+
   const compare = (input: CompareInput, dir: string): Promise<CompareResult> =>
     new Promise((resolve, reject) => {
-      const current = (worker ??= new Worker(o.entry?.() ?? ENTRY, { resourceLimits: { maxOldGenerationSizeMb: HEAP_MB } }));
+      const current = (worker ??= idle(new Worker(o.entry?.() ?? ENTRY, { resourceLimits: { maxOldGenerationSizeMb: HEAP_MB } })));
       const id = nextId++;
       const finish = (settle: () => void, stop: boolean) => {
         clearTimeout(timer);
@@ -67,9 +88,9 @@ export function createCompareService(o: { timeoutMs?: () => number; root?: strin
 
   /** Whether a comparison could write its folder now: a full or read-only /tmp fails every one. */
   const writable = async (): Promise<boolean> => {
-    const probe = join(root, ".probe");
+    const probe = join(root, `.probe-${randomUUID()}`);
     try {
-      await writeFile(probe, "x".repeat(4096));
+      await writeFile(probe, "x".repeat(4096), { flag: "wx" });
       await rm(probe);
       return true;
     } catch {
@@ -120,8 +141,7 @@ export function createCompareService(o: { timeoutMs?: () => number; root?: strin
   return {
     async listen(socket: string): Promise<void> {
       root ||= join(tmpdir(), `cocurrent-compare-${createHash("sha256").update(socket).digest("hex").slice(0, 12)}`);
-      await rm(root, { recursive: true, force: true });
-      await mkdir(root, { recursive: true, mode: 0o700 });
+      await ownFolder(root);
       // A socket file left by a service that did not stop cleanly.
       if ((await lstat(socket).catch(() => null))?.isSocket() === true) await unlink(socket);
       await new Promise<void>((done, failed) => {

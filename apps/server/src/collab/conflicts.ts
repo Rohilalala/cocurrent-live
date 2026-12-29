@@ -338,7 +338,7 @@ export class CollabConflicts {
               this.later(pair, key, await this.evaluate(pair));
               this.failures.delete(key);
             } catch (error) {
-              await this.failed(pair, key, error);
+              this.failed(pair, key, error);
             } finally {
               release();
             }
@@ -358,16 +358,13 @@ export class CollabConflicts {
     this.timers.set(key, timer);
   }
 
-  private async failed(pair: Pair, key: string, error: unknown): Promise<void> {
+  private failed(pair: Pair, key: string, error: unknown): void {
     if (this.stop.signal.aborted) return;
     const reason = (error as Error).message.slice(0, 100);
     this.o.onEvent?.("comparison_failed", { roomId: pair.room, reason });
     const n = (this.failures.get(key) ?? 0) + 1;
     this.failures.set(key, n);
     this.later(pair, key, Math.min((this.o.retryMs ?? RETRY_MS) * 2 ** (n - 1), MAX_RETRY_MS));
-    await this.o.pool
-      .query("UPDATE collab_pairs SET failure = $4 WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3", [pair.room, pair.a, pair.b, reason])
-      .catch(() => undefined);
   }
 
   /** Who of the two may still be told or compared: in the room, a member, with a live device. */
@@ -444,7 +441,12 @@ export class CollabConflicts {
         return null;
       }
       if (await this.o.storage.belowFloor()) throw new Error("the disk is nearly full");
-      if (!(await this.compare(pair, a, b))) return null;
+      try {
+        if (!(await this.compare(pair, a, b))) return null;
+      } catch (error) {
+        await this.notCompared(pair, a, b, (error as Error).message.slice(0, 100));
+        throw error;
+      }
     }
     return this.say(pair);
   }

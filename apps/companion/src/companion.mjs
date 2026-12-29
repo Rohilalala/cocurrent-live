@@ -19,6 +19,9 @@ import { TransportUnavailable, createTransport, refusalReason, verdict } from '.
 
 export const DEFAULT_CADENCE = Object.freeze({ heartbeatMs: 15_000, pollMs: 5_000, pageLimit: 200 });
 
+/** No such route: this server compares nothing, and is not asked again. */
+const notCompared = (answer) => answer.status === 404 && answer.body?.error?.message === 'no such route';
+
 export class CompanionRefusal extends Error {
   constructor(code, message) {
     super(message);
@@ -227,29 +230,26 @@ export async function runCompanion({
 
   /**
    * Which of the manifest's files are this person's own change, and what each started from, sent
-   * before the manifest so that the comparison its admission starts has both. Nothing here blocks or
-   * delays a save beyond a missing answer: a refusal leaves a file, or this save, uncompared.
+   * before the manifest so that the comparison its admission starts has both. Nothing here holds up
+   * a save: whatever fails leaves a file, or this save, uncompared and the manifest goes anyway.
    */
   let comparing = true;
+  /** Starting versions the server already holds: each goes over the wire once. */
+  const sentStarts = new Set();
   async function tellChanges(manifest) {
     if (!comparing) return;
-    let own;
     try {
-      own = ownChanges({ worktree, baseCommit: manifest.baseCommit, files: manifest.files });
-    } catch (error) {
-      log('changes_error', { sequence: manifest.sequence, code: error?.status ?? error?.name });
-      return;
-    }
-    for (const [sha256, bytes] of own.blobs) {
-      const put = await transport.putOriginal(roomId, sha256, bytes);
-      // No such route: this server compares nothing, and is not asked again.
-      if (put.status === 404 && put.body?.error?.message === 'no such route') {
-        comparing = false;
-        return;
+      const own = ownChanges({ worktree, baseCommit: manifest.baseCommit, files: manifest.files });
+      for (const [sha256, bytes] of own.blobs) {
+        if (sentStarts.has(sha256)) continue;
+        const put = await transport.putOriginal(roomId, sha256, bytes);
+        if (notCompared(put)) { comparing = false; return; }
+        if (verdict(put) === 'ok') sentStarts.add(sha256);
       }
+      if (notCompared(await transport.postChanges(roomId, { sequence: manifest.sequence, files: own.files }))) comparing = false;
+    } catch (error) {
+      log('changes_error', { sequence: manifest.sequence, code: error?.code ?? error?.status ?? error?.name });
     }
-    const told = await transport.postChanges(roomId, { sequence: manifest.sequence, files: own.files });
-    if (told.status === 404 && told.body?.error?.message === 'no such route') comparing = false;
   }
 
   /** Upload one prepared manifest; only the server's answer settles it. It gives up, between

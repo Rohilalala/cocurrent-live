@@ -1769,3 +1769,27 @@ test('a capture identical to the queued one still clears a block set in between'
     await c.companion.stop();
   }
 });
+
+test('nothing about comparing holds up a save, and a starting version is sent once', async () => {
+  let down = true;
+  const originals = [];
+  const c = await started({ gate: (route) => {
+    if (!route.includes('/originals/') && !route.endsWith('/changes')) return undefined;
+    if (down) throw new TypeError('fetch failed');
+    if (route.includes('/originals/')) originals.push(route);
+    return undefined;
+  } });
+  try {
+    // The fixture's README is tracked: changing it has a starting version to send.
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => c.server.accepted() > 0, 'saved although those routes never answer');
+    down = false;
+    const [tracked] = String(git(c.root, ['ls-files'])).split('\n');
+    for (const n of [3, 4]) {
+      const admitted = c.server.admissions.length;
+      writeFileSync(path.join(c.root, tracked), `changed ${String(n)}\n`);
+      await waitFor(() => c.server.admissions.length > admitted, `save ${String(n)}`);
+    }
+    assert.equal(originals.length, 1);
+  } finally { await c.companion.stop(); }
+});

@@ -3,7 +3,7 @@
  * The service is the BUILT one (`pnpm build` first): its worker is a file of its own.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, get, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,6 +159,19 @@ parentPort.on("message", ({ dir }) => {
     expect(await health()).toBe(503);
     chmodSync(root, 0o700);
   }, 30_000);
+
+  test("a link planted where its folder goes is refused, and nothing behind it is touched", async () => {
+    const target = join(dir, "somebody-elses");
+    mkdirSync(target);
+    writeFileSync(join(target, "keep.txt"), "not ours to remove");
+    const root = join(dir, "planted");
+    symlinkSync(target, root);
+    const service = createCompareService({ root });
+    servers.push(service);
+    await expect(service.listen(join(dir, "planted.sock"))).rejects.toThrow(/EEXIST/);
+    expect(lstatSync(root).isSymbolicLink()).toBe(true);
+    expect(readdirSync(target)).toEqual(["keep.txt"]);
+  });
 
   test("what answers on the socket is not trusted: huge, garbage, a foreign path or silence", async () => {
     let answer: (res: import("node:http").ServerResponse) => void = silence;

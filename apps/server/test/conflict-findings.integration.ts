@@ -231,6 +231,16 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     expect(await findings(r.id)).toEqual([{ kind: "name", announced: true, resolved: false }]);
   });
 
+  test("a pair whose first comparison fails says so on its row", async () => {
+    const r = await newRoom();
+    comparer = { compare: () => Promise.reject(new Error("unreachable")) };
+    active = make({ retryMs: 60_000 });
+    await save(r.priya, r.ws, lines(LINES_A));
+    await save(r.arjun, r.ws, lines(LINES_B));
+    const pair = await pool.query<{ failure: string }>("SELECT failure FROM collab_pairs WHERE room_id = $1", [r.id]);
+    expect(pair.rows).toEqual([{ failure: "unreachable" }]);
+  });
+
   test("two who started from different versions of a file: that file is not compared, and the pair says so", async () => {
     const r = await newRoom();
     await save(r.priya, r.ws, lines(LINES_A));
