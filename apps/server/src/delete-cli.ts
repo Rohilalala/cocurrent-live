@@ -28,6 +28,7 @@ import type { Pool, PoolClient } from "pg";
 import { clearApproverIfHeldBy } from "./company/approver.js";
 import { removeMembership } from "./company/members.js";
 import { DATA_MAP, PURGE_KEEPS, UNMAPPED_TABLES } from "./data-map.js";
+import { removeUnnamed } from "./expire-cli.js";
 import { checkRoomStores, idSetList } from "./export-cli.js";
 import { createPool, rollback } from "./pool.js";
 
@@ -67,7 +68,9 @@ const LOCK_WAIT = "2s";
 const LOCK = [0x43433231, 1] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The only shapes a purge removes: one uploaded file, or one room's whole store. */
-const ENTRY = /^(files\/(?!\.\.?$)[^/\\]+|collab\/ws\.[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}(\/blobs\/[0-9a-f]{64})?)$/;
+/** One stored version in a room that stays (a person's purge). */
+const VERSION = /^collab\/(ws\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\/blobs\/([0-9a-f]{64})$/;
+const ENTRY = /^(files\/(?!\.\.?$)[^/\\]+|collab\/ws\.[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12})$/;
 
 const SUBJECT = {
   project: "pilot_projects",
@@ -635,18 +638,45 @@ function countFiles(dir: string): number {
   );
 }
 
+/**
+ * A version is named by its content, so someone else can save the same bytes after the purge chose
+ * it: each goes as expiry removes a file (expire-cli.ts), and one named or saved since stays.
+ */
+async function removeVersions(pool: Pool, dataRoot: string, entries: readonly string[], chosen: Date) {
+  const rooms = new Map<string, string[]>();
+  for (const entry of entries) {
+    const [, ws, sha] = VERSION.exec(entry)!;
+    rooms.set(ws!, [...(rooms.get(ws!) ?? []), sha!]);
+  }
+  const into = { blobs: 0, bytes: 0, kept: {} };
+  const left: string[] = [];
+  for (const [ws, shas] of rooms) {
+    const store = join(dataRoot, "collab", ws, "blobs");
+    if (lstatSync(store, { throwIfNoEntry: false }) === undefined) continue;
+    const room = (await pool.query<{ id: string }>("SELECT id FROM collab_rooms WHERE project_id = $1", [ws])).rows[0];
+    if (room === undefined) continue;
+    if (realpathSync(store) !== store) left.push(...shas.map((sha) => `collab/${ws}/blobs/${sha}`));
+    else await removeUnnamed(pool, { id: room.id, ws }, store, shas, chosen, undefined, into);
+  }
+  return { removed: into.blobs, left };
+}
+
 async function finishFiles(
+  pool: Pool,
   db: PoolClient,
   deletionId: string,
   dataRoot: string,
   counts: Record<string, number>,
 ): Promise<void> {
-  const res = await db.query<{ files: string[] }>(
-    "SELECT files FROM cocurrent_deletions WHERE id = $1",
+  const res = await db.query<{ files: string[]; purged_at: Date | null }>(
+    "SELECT files, purged_at FROM cocurrent_deletions WHERE id = $1",
     [deletionId],
   );
-  const { removed, left } = removeFiles(dataRoot, res.rows[0]?.files ?? []);
-  counts.filesRemoved = (counts.filesRemoved ?? 0) + removed;
+  const files = res.rows[0]?.files ?? [];
+  const whole = removeFiles(dataRoot, files.filter((f) => !VERSION.test(f)));
+  const versions = await removeVersions(pool, dataRoot, files.filter((f) => VERSION.test(f)), res.rows[0]?.purged_at ?? new Date(0));
+  const left = [...whole.left, ...versions.left];
+  counts.filesRemoved = (counts.filesRemoved ?? 0) + whole.removed + versions.removed;
   await db.query("UPDATE cocurrent_deletions SET files = $2 WHERE id = $1", [deletionId, left]);
   if (left.length > 0) {
     throw new Refusal(
@@ -658,6 +688,7 @@ async function finishFiles(
 
 /** Purges one deletion: rows and the list of files in one transaction, then the files. */
 async function purge(
+  pool: Pool,
   db: PoolClient,
   options: DeletionOptions,
   dataRoot: string,
@@ -697,7 +728,7 @@ async function purge(
   });
   if (apply) {
     await options.step?.("rows", id);
-    await finishFiles(db, deletionId, dataRoot, counts);
+    await finishFiles(pool, db, deletionId, dataRoot, counts);
   }
   return counts;
 }
@@ -729,7 +760,7 @@ export async function runDeletion(pool: Pool, options: DeletionOptions): Promise
       return { ...head, counts: done.counts, ...(from && { purgeableFrom: from.toISOString() }) };
     }
     if (action === "purge") {
-      const counts = await purge(db, options, dataRoot, kind as DeletionKind, id as string);
+      const counts = await purge(pool, db, options, dataRoot, kind as DeletionKind, id as string);
       return { ...head, counts };
     }
     const pending = await db.query<{ kind: DeletionKind; subject_id: string }>(
@@ -739,7 +770,7 @@ export async function runDeletion(pool: Pool, options: DeletionOptions): Promise
     );
     const counts: Record<string, number> = { purges: pending.rows.length };
     for (const row of pending.rows) {
-      const one = await purge(db, options, dataRoot, row.kind, row.subject_id);
+      const one = await purge(pool, db, options, dataRoot, row.kind, row.subject_id);
       for (const [key, n] of Object.entries(one)) counts[key] = (counts[key] ?? 0) + n;
     }
     return { ...head, counts };

@@ -627,6 +627,25 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     expect(await findings(r.id)).toEqual([]);
   });
 
+  for (const interrupted of [false, true]) {
+    test(`a version someone else saves while a purge${interrupted ? " is interrupted and resumed" : " is removing files"} keeps its file`, async () => {
+      const r = await newRoom();
+      const mine = `${USER}// both will have started here ${String(interrupted)}\n`;
+      await save(r.priya, r.ws, { "src/user.ts": [mine, `${mine}x\n`] });
+      const at = { action: "mark" as const, kind: "person" as const, id: r.priya.userId, apply: true, dataDir: server.dataDir };
+      await runDeletion(pool, at);
+      await pool.query("UPDATE cocurrent_deletions SET marked_at = now() - interval '31 days' WHERE subject_id = $1", [r.priya.userId]);
+      // Between choosing the files and removing them.
+      const arrives = () => save(r.arjun, r.ws, { "src/other.ts": [mine, `${mine}y\n`] });
+      if (interrupted) {
+        await expect(runDeletion(pool, { ...at, action: "purge", step: () => Promise.reject(new Error("stopped")) })).rejects.toThrow("stopped");
+        await arrives();
+        await runDeletion(pool, { ...at, action: "purge" });
+      } else await runDeletion(pool, { ...at, action: "purge", step: arrives });
+      expect(readdirSync(join(server.dataDir, "collab", r.ws, "blobs"))).toContain(sha(mine));
+    });
+  }
+
   test("open findings of someone who is gone expire", async () => {
     const r = await renamed();
     await pool.query("UPDATE collab_participants SET state = 'left', ended_at = now() WHERE room_id = $1 AND device_id = $2", [r.id, r.arjun.id]);

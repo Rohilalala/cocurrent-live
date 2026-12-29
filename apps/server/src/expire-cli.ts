@@ -238,7 +238,7 @@ async function namedInPlan(
 }
 
 /** Those of `names` that are a starting version the comparison still reads (collab/conflicts.ts). */
-async function originals(db: Pool | PoolClient, room: Room, names: string[]): Promise<string[]> {
+async function originals(db: Pool | PoolClient, room: Pick<Room, "id" | "ws">, names: string[]): Promise<string[]> {
   const res = await db.query<{ sha: string }>(
     `SELECT DISTINCT f ->> 'start' AS sha
        FROM collab_changes c, jsonb_array_elements(c.files) f
@@ -352,7 +352,7 @@ async function expireRows(
 }
 
 /** Those of `shas` that any manifest of the room names, however long that takes to read. */
-async function scanned(pool: Pool, room: Room, store: string, shas: string[]) {
+async function scanned(pool: Pool, room: Pick<Room, "id" | "ws">, store: string, shas: string[]) {
   const client = await pool.connect();
   let broken: Error | undefined;
   try {
@@ -379,7 +379,7 @@ async function scanned(pool: Pool, room: Room, store: string, shas: string[]) {
 /** Those of `shas` named by a manifest admitted after `after`: each session's sequence then. */
 async function namedSince(
   db: PoolClient,
-  room: Room,
+  room: Pick<Room, "id" | "ws">,
   after: { session_id: string; sequence: string }[],
   shas: string[],
 ): Promise<Set<string>> {
@@ -415,7 +415,22 @@ async function expireFiles(
   step: ExpiryOptions["step"],
   into: ProjectExpiry,
 ): Promise<void> {
-  const files = oldFiles(store, cut.old);
+  await removeUnnamed(pool, room, store, oldFiles(store, cut.old), cut.old, step, into);
+}
+
+/**
+ * Those of `files` in a room's store that nothing names and nothing has touched since `old`. The
+ * one way a stored file is removed while the server runs: expiry, and the purge of a person.
+ */
+export async function removeUnnamed(
+  pool: Pool,
+  room: Pick<Room, "id" | "ws">,
+  store: string,
+  files: readonly string[],
+  old: Date,
+  step: ExpiryOptions["step"],
+  into: Pick<ProjectExpiry, "blobs" | "bytes" | "kept">,
+): Promise<void> {
   if (files.length === 0) return;
   const after = await withRoomLock(
     pool,
@@ -456,7 +471,7 @@ async function expireFiles(
         }
         await step?.("renamed", name);
         const info = lstatSync(aside);
-        if (info.mtime >= cut.old) {
+        if (info.mtime >= old) {
           renameSync(aside, path);
           continue;
         }
