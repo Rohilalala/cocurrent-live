@@ -34,7 +34,7 @@ network, no native client. It is not product end-to-end evidence.
 | An event-list-driven reconciler misses changes the full scan finds (negative control) | `test/recapture.test.mjs` |
 | Committing a dirty edit keeps it in the overlay; restoring B's bytes removes it while the commit stays on the branch | `test/recapture.test.mjs` |
 | Supported -> unsupported -> restored source refuses emission in the middle and emits the ACTUAL final bytes after | `test/recapture.test.mjs` |
-| A committed baseline symlink (mode 120000) and a committed gitlink (mode 160000) are unsupported source, never deletions | `test/recapture.test.mjs` |
+| A changed or removed committed symlink (mode 120000) or gitlink (mode 160000) is unsupported source, never a deletion; an untouched one is not listed | `test/recapture.test.mjs`, `test/unchanged.test.mjs` |
 | A capture that refuses an ancestor mutates nothing, and the next explicit scan recovers fully | `test/recapture.test.mjs` |
 | Every capture interval preserves HEAD, refs, private index bytes and saved files, refusing intervals included | `test/recapture.test.mjs` |
 | Every emitted hash, size and mode match the exact bytes that entry was read from | `test/consistency.test.mjs` |
@@ -44,7 +44,8 @@ network, no native client. It is not product end-to-end evidence.
 | `manifestHash` covers the whole canonical body except `manifestHash`; `sessionId` and `sequence` are inside it | `test/consistency.test.mjs` |
 | Changing only `sequence`, `sessionId`, `projectId`, `epochId`, `specRevision` or `intentRevision` changes the hash | `test/consistency.test.mjs` |
 | Saved working-tree bytes are captured, never the index, even when staged and saved content differ | `test/consistency.test.mjs` |
-| An UNCHANGED binary or oversize file committed in B keeps every capture permanently ineligible | `test/consistency.test.mjs` |
+| A file the starting commit holds, untouched (binary, oversize, link, submodule, Git LFS), is neither sent nor listed; a changed one blocks emission | `test/unchanged.test.mjs`, `test/consistency.test.mjs` |
+| A submodule is changed only when another commit is checked out in it; edits inside it at the same commit belong to that repository and are not watched. No program a repository configures is run | `test/submodule.test.mjs` |
 | A mid-scan change to a later path, a mid-scan delete, a mid-scan rename and a mid-scan chmod all behave as documented | `test/consistency.test.mjs` |
 | A burst of saves coalesces into one capture after the 300ms quiet period | `lib/scheduler.mjs` |
 | Continuous events still capture at the 2s maximum delay, measured from the burst's FIRST event | `lib/scheduler.mjs` |
@@ -69,7 +70,7 @@ symlink, submodule, and a changed text file holding a blocking signature from
 `specs/credential-signatures.json` (`credential_content`, R12; a file equal to B is not scanned, and a
 matching file's bytes never reach `onBytes`). Its state is *known*, so the capture is complete. But the v0.2.0 Snapshot has no field
 to record the omission, and an omitted path is indistinguishable from an unchanged one, so the capture is
-**not eligible** for wire emission. A tracked source file turned binary must not silently keep its old
+**not eligible** for wire emission. What the starting commit holds, untouched (by Git's own object id, or for Git LFS by what the committed pointer names), is never listed: it is not part of the save. A tracked source file turned binary must not silently keep its old
 baseline meaning.
 
 `refusals` — the saved state could not be determined at all: a symlinked or unreadable ancestor, an I/O or
@@ -222,8 +223,8 @@ requirement with no implementation and no test.
 |---|---|
 | committed descendant edit, staged, unstaged, untracked, deletion, mode-only | `applyWorktreeACases` |
 | unsupported leaf: binary, oversize, symlink | `applyWorktreeACases`, `test/eligibility.test.mjs` |
-| unsupported baseline tree modes: committed symlink, committed gitlink | `createFixture({ baselineExtras: true })` |
-| unsupported baseline CONTENT: unchanged binary, unchanged oversize | `createFixture({ baselineBlobs: true })` |
+| changed or removed committed symlink, committed gitlink | `createFixture({ baselineExtras: true })` |
+| binary and oversize files committed in B, untouched and changed | `createFixture({ baselineBlobs: true })`, `test/unchanged.test.mjs` |
 | refused ancestor: symlinked, dangling, `EIO`, `EACCES` | `test/safety.test.mjs` |
 | change during a file's own read | `onReadOf(...)` in `test/consistency.test.mjs` |
 | change to a later path mid-scan; mid-scan delete, rename, chmod | `onOpenOf(...)` in `test/consistency.test.mjs` |

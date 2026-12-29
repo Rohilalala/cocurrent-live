@@ -434,29 +434,22 @@ describe('manifest identity covers the whole canonical manifest except manifestH
   });
 });
 
-describe('baseline-unrepresentable source is wider than symlink and gitlink tree modes', () => {
-  test('an UNCHANGED binary and an UNCHANGED oversize file committed in B keep every capture ineligible', () => {
+describe('a binary or oversize file committed in B', () => {
+  test('untouched, it is not part of the save; changed, it still blocks emission', () => {
     withFixture((fixture) => {
       const root = fixture.worktrees.a;
-      // Nothing is touched: the worktree is exactly B.
       const pristine = captureOverlay({ root, baseCommit: fixture.baseCommit });
-      const reasons = new Map(pristine.unsupported.map((u) => [u.path, u.reason]));
+      assert.deepEqual(pristine.unsupported, []);
+      assert.deepEqual(pristine.files, [], 'nothing changed, so there is nothing to report');
+      assert.equal(pristine.eligible, true);
+
+      writeFileSync(path.join(root, BASELINE_BINARY_PATH), Buffer.from([0x00, 0x01]));
+      writeFileSync(path.join(root, BASELINE_OVERSIZE_PATH), 'y'.repeat(2 * 1024 * 1024));
+      const after = captureOverlay({ root, baseCommit: fixture.baseCommit });
+      const reasons = new Map(after.unsupported.map((u) => [u.path, u.reason]));
       assert.equal(reasons.get(BASELINE_BINARY_PATH), 'binary');
       assert.equal(reasons.get(BASELINE_OVERSIZE_PATH), 'file_too_large');
-      assert.deepEqual(pristine.files, [], 'nothing changed, so there is nothing to report');
-      assert.deepEqual(pristine.refusals, []);
-      assert.equal(pristine.complete, true);
-      assert.equal(pristine.eligible, false, 'unchanged-but-unrepresentable baseline source still blocks emission');
-      assert.throws(() => buildSnapshot({ ...IDS, overlay: pristine }), (e) => e.code === 'overlay_ineligible');
-
-      // A rescan cannot clear it, and neither can an ordinary supported edit:
-      // the blocking source is in B itself.
-      writeFileSync(path.join(root, TRIGGER), 'export const alpha = "supported edit";\n');
-      const after = captureOverlay({ root, baseCommit: fixture.baseCommit });
-      assert.ok(entryFor(after, TRIGGER), 'the supported edit is captured correctly');
-      assert.equal(after.eligible, false, 'but the capture stays ineligible under fixed B');
-      // Conservative refusal is retained deliberately. No exclusion is widened,
-      // no wire field is added, and no omission is encoded as a deletion.
+      assert.equal(after.eligible, false);
       assert.equal(after.files.some((f) => f.operation === 'delete'), false);
     }, { baselineBlobs: true });
   });

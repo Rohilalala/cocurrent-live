@@ -303,7 +303,10 @@ When a room is configured, run the companion in your workspace after joining and
 It watches only that worktree and uploads every saved file except: anything under `.git`,
 `node_modules`, `.cocurrent-local`, `dist` or `coverage`; any file named `HEAD`; and every `.env*`
 file except `.env.example`; credential locations such as `.npmrc`, `.aws` or `.ssh`; and a file holding
-a recognised credential ([../SECURITY.md](../SECURITY.md)). New files that Git ignores are not sent; a tracked file is sent when it changed, whatever `.gitignore` says. The server then checks everyone's
+a recognised credential ([../SECURITY.md](../SECURITY.md)). New files that Git ignores are not
+sent; a tracked file is sent when it changed, whatever `.gitignore` says. Of a submodule it sees
+only which commit is checked out: edits inside it that are not committed there belong to that other
+repository and are not watched. The server then checks everyone's
 latest saved work together and reports the result in `cocurrent_status` and on the room page.
 
 ## Reading the states
