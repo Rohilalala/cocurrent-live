@@ -267,6 +267,17 @@ Measured:
 - Known limit: `go build` type-checks a package only when its imports compile, so while session A's own package is broken a combined break in B's code stays hidden until A's package compiles again (gopls would see it).
 - Native: Claude Code 2.1.287 headless session in worktree B received both findings through `PostToolUse` after its edit and stated the required fix.
 
+## 12a. Connected to the server, slice 1 (2026-12-29)
+
+Where this differs from §4–§8, this is what the code does.
+
+- **Flow.** The companion sends, before each snapshot, which of its files are that person's own change and the version each started from (`PUT …/originals/:sha256`, `POST …/changes`). On admission the web server compares that participant with each other one in the compare process (`compare-serve-cli.js`: a Unix socket, no repository, saved files, network, database or Docker; `infra/compose.compare.yaml`). Migration `0023_conflicts.sql` (`0018` was taken).
+- **Own change.** A path counts only if its saved bytes differ from the person's merge-base with `origin` and from `origin` now. A path the two started differently from is left out and recorded on the pair.
+- **Spoken.** Overlapping lines (naming a function both changed) and a removed or renamed exported name the other still imports (TypeScript, JavaScript with `require`, Python, Go). Signature changes, type errors and separate edits of one function are not spoken yet.
+- **When.** Once both have saved nothing for 30 s, or after it has held for 2 minutes. Cleared only when a newer comparison no longer has it and its files have changed.
+- **Audience.** The two participants only, not the lead: event `finding.updated` (not `conflict.*`), one per person in their own words, with quoted names and paths in the summary. It reaches a session through the ordinary delivery; there is no PostToolUse hook and no MCP tool.
+- **Not there.** No `status` field or room page, no "cannot compare" line, no configuration variables or metrics of OPERATIONS.md (the one setting is `COCURRENT_COMPARE_SOCKET`).
+
 ## 13. Multi-language support (proposed, ADR-CE-10)
 
 ```mermaid

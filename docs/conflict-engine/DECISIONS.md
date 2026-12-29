@@ -1,6 +1,6 @@
 # Live conflict engine — decision records
 
-Status values: Proposed, Accepted, Rejected, Superseded. All records below are **Proposed** (2026-10-06) until the product owner accepts them. Format follows the project decision register: problem, options, decision, consequences, revisit trigger.
+Status values: Proposed, Accepted, Rejected, Superseded. What the code does today is ARCHITECTURE §12a (for ADR-CE-04, 06 and 08 it differs in detail). All records below are **Proposed** (2026-10-06) until the product owner accepts them. Format follows the project decision register: problem, options, decision, consequences, revisit trigger.
 
 ## ADR-CE-01 — Deterministic analysis first; no model in detection
 
