@@ -50,16 +50,19 @@ export const BUDGET_BYTES = 8 * 1_048_576;
 const sizeOf = async (dir: string, sha: string): Promise<number | null> =>
   SHA256.test(sha) ? stat(join(dir, sha)).then((s) => s.size, () => null) : null;
 
-/** The bytes these versions would take together, each name looked at once. */
-async function totalBytes(dir: string, shas: readonly string[]): Promise<number> {
-  const sizes = new Map<string, number>();
+/**
+ * The bytes these versions would take together, and which were stored when looked at. Stored files
+ * never change, so reading only those never reads more than was counted.
+ */
+async function measure(dir: string, shas: readonly string[]): Promise<{ total: number; stored: Set<string> }> {
+  const sizes = new Map<string, number | null>();
   let total = 0;
   for (const sha of shas) {
     let size = sizes.get(sha);
-    if (size === undefined) sizes.set(sha, (size = (await sizeOf(dir, sha)) ?? 0));
-    total += size;
+    if (size === undefined) sizes.set(sha, (size = await sizeOf(dir, sha)));
+    total += size ?? 0;
   }
-  return total;
+  return { total, stored: new Set([...sizes].flatMap(([sha, size]) => (size === null ? [] : [sha]))) };
 }
 export const QUIET_MS = 30_000;
 export const HOLD_MS = 120_000;
@@ -150,7 +153,7 @@ export function registerConflictRoutes(
       const { participant, room } = await roomParticipant(pool, actor, req.params.roomId, true);
       if (ended(participant.state)) throw finishedRefusal();
       const starts = files.flatMap((f) => (f.start === null ? [] : [f.start]));
-      if ((await totalBytes(roomBlobDir(blobRoot, room.project_id), starts)) > budget) {
+      if ((await measure(roomBlobDir(blobRoot, room.project_id), starts)).total > budget) {
         throw refuse("PAYLOAD_TOO_LARGE", "CHANGES_TOO_LARGE", "these changes are too large to compare");
       }
       const kept = files.map(({ path, start, context }) => ({ path, start, ...(context === true ? { context } : {}) }));
@@ -631,7 +634,8 @@ export class CollabConflicts {
     if (new Set([...savedA, ...savedB].map(([path]) => path)).size > (this.o.maxPaths ?? MAX_PATHS)) return "too large to compare";
     const everyStart = [...(a.changes ?? []), ...(b.changes ?? [])].map((c) => c.start);
     const everySaved = [...savedA, ...savedB].map(([, sha]) => sha);
-    if ((await totalBytes(dir, [...everyStart, ...everySaved].filter((sha) => sha !== null))) > this.budgetBytes) return "too large to compare";
+    const { total, stored } = await measure(dir, [...everyStart, ...everySaved].filter((sha) => sha !== null));
+    if (total > this.budgetBytes) return "too large to compare";
     // Work one took over from the other (a hand-off, a patch, a copy) is continued, not clashed
     // with. Only a file both changed can clash that way.
     const [askA, askB] = [inBoth(savedA, savedB), inBoth(savedB, savedA)];
@@ -665,7 +669,8 @@ export class CollabConflicts {
     const read = (sha: string): Promise<string | null> => {
       let text = texts.get(sha);
       if (text === undefined) {
-        text = SHA256.test(sha) ? readFile(join(dir, sha), "utf8").catch(() => null) : Promise.resolve(null);
+        // One that was not there to be measured is left out of this round, though it may be by now.
+        text = stored.has(sha) ? readFile(join(dir, sha), "utf8").catch(() => null) : Promise.resolve(null);
         texts.set(sha, text);
       }
       return text;

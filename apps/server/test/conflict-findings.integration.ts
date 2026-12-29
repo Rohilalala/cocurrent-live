@@ -35,10 +35,16 @@ import {
 
 /** Every file read as text: how the comparison reads a version (the upload checks read bytes). */
 const reads: string[] = [];
+/** Stored files a size check does not see yet, though reading them would. */
+const unseen = new Set<string>();
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return {
     ...fs,
+    stat: (path: string) =>
+      [...unseen].some((name) => String(path).endsWith(name))
+        ? Promise.reject(Object.assign(new Error("not there yet"), { code: "ENOENT" }))
+        : fs.stat(path),
     readFile: (path: string, encoding?: "utf8") => {
       if (encoding === "utf8") reads.push(String(path));
       return fs.readFile(path, encoding);
@@ -442,6 +448,21 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     expect(await told(r.arjun, r.ws)).toEqual([]);
     await save(r.priya, r.ws, lines(LINES_A.replace("a: 1", "a: 9")));
     expect(await told(r.arjun, r.ws)).toHaveLength(1);
+  });
+
+  test("a file that arrives after the sizes were taken is not read in that round, and is in the next", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(LINES_A));
+    unseen.add(sha(LINES_B));
+    reads.length = 0;
+    await save(r.arjun, r.ws, lines(LINES_B));
+    unseen.clear();
+    expect(reads.filter((p) => p.endsWith(sha(LINES_B)))).toEqual([]);
+    expect(await told(r.priya, r.ws)).toEqual([]);
+    const pair = await pool.query<{ left_out: string[] }>("SELECT left_out FROM collab_pairs WHERE room_id = $1", [r.id]);
+    expect(pair.rows[0]?.left_out).toEqual(["src/user.ts"]);
+    await save(r.arjun, r.ws, lines(`${LINES_B}// next\n`));
+    expect(await told(r.priya, r.ws)).toEqual([SAME_LINES_PRIYA]);
   });
 
   test("more files than a pair is compared over: said on the pair, nothing searched or compared", async () => {
