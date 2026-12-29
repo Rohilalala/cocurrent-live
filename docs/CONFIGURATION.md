@@ -159,28 +159,31 @@ towards `memoryBytes` is what the commands use and what they write into the
 A check for a customer's project:
 
 1. An image from a digest-pinned Node 24 image with the dependencies installed
-   at `/node_modules`, built where the network is, with no `VOLUME`. Its digest
+   at `/node_modules` (other languages: a recipe, below), built where the network
+   is, with no `VOLUME`. `name@` and its digest
    (`docker image inspect --format '{{.ID}}'` on a containerd image store; a
-   registry digest otherwise) is `runnerImageDigest` and the end of `imageRef`.
+   registry digest otherwise) is the `--image` of step 3.
 2. A trusted folder: `apps/runner/src/check-harness.mjs` copied as
    `run-check.mjs`, a `check.json` naming the participants' paths and the
    commands, and under `protected/` the tests, their configuration and
    `package.json`.
-3. `trustedInventory` lists every file of that folder. Before each run the
-   runner refuses the check if the folder holds anything else but folders (a
-   `.DS_Store` counts), because the approver approves only the listed files.
+3. `node apps/server/dist/checks-entry-cli.js` prints the checks file's entry
+   for that folder and image, with every digest computed (above). Before each run
+   the runner refuses the check if the folder holds anything but the listed files
+   and folders (a `.DS_Store` counts), because the approver approves only those.
 
 `candidate` names what is taken from the saved work, and each path in it must
 hold something, or the run is `setup_required`. **A pass accounts for everything
 that was saved.** Every path a participant saved, changed or deleted has to be
 taken (under `candidate`), replaced by your file at the same path in
-`protected/`, inside a `produces` folder, or named in `ignored`, a list at the
+`protected/` or by what a command built into its `produces` folder, or named in `ignored`, a list at the
 top of `check.json` of files and folders (no patterns) that need no check, such
 as `["README.md", "docs"]`. It may not be or hold a candidate path; inside one it
 may only name a `package.json` or `node_modules`, which are never taken. If
 anything else is left, the check still runs: a failure stays a failure, and a
 pass becomes `incomplete`, which covers no acceptance. The result names them in
-`leftOut`, and the saved files yours replaced in `replaced`, each
+`leftOut`, and the saved files not looked at because yours or the build's were
+used instead in `replaced`, each
 `{ "paths": [{ "path", "sessions" }], "count" }` with at most 20 paths.
 
 **Never let a tool look for tests in a candidate path.** A test it finds there
@@ -202,10 +205,21 @@ The project is **read-only** while the check runs. A command writes only to
   every command, outside every candidate and protected path.
 
 At most 32 folders in all, none inside another, none in, around or at a
-protected file, and nothing in `node_modules` but a `.name` cache. None of them
-can execute a binary (`noexec`): a tool that compiles an executable or a native
-addon and runs it from the project cannot, and neither can a tool that insists
-on writing beside its sources. A failed command whose output names a read-only
+protected file, and nothing in `node_modules` but a `.name` cache. No program
+can be run from any of them (`noexec`), nor from `/tmp`, except from the folders
+a top-level `runnable` list names, each also under `produces`, such as
+`"runnable": ["target"]`: for a language whose tool builds a program and runs
+it (Go, Rust, C, C++). It is part of `check.json`, so the approver approves it.
+What it changes is in [SECURITY.md](SECURITY.md#folders-that-may-run-programs).
+A tool that insists on writing beside its sources cannot work.
+
+`minPassed` counts a Jest or Vitest JSON report, or a JUnit XML report, written
+to the path the command is given as `{report}`: a file, or a folder whose
+`.xml` files are all read (Maven Surefire, Gradle and the JUnit console write a
+folder). Failed, erroring and skipped tests are not passes, any failure or error
+means not proven, and so does a report that is cut off, is not XML, has a
+DOCTYPE or an entity of its own, or is of another kind. A tool's own retry
+(`flakyFailure`) counts as a failure. A failed command whose output names a read-only
 error says so; some tools report another error, such as `ENOENT` on `mkdir`.
 What holds and what does not is in
 [SECURITY.md](SECURITY.md#what-holds-in-the-starting-harnesss-check-and-what-does-not).
@@ -222,7 +236,7 @@ so that folder has to be writable:
   "writable": ["node_modules/.vite-temp"],
   "commands": [ { "name": "test", "minPassed": 2,
     "run": ["node", "/node_modules/vitest/vitest.mjs", "run", "--dir", "test",
-      "--reporter=json", "--outputFile={report}"] } ] }
+      "--reporter=default", "--reporter=json", "--outputFile.json={report}"] } ] }
 ```
 
 Jest 30 (its cache is in `/tmp`):
@@ -242,8 +256,9 @@ when it ran no test, so count them.
 ```json
 { "candidate": ["src"],
   "commands": [ { "name": "test", "minPassed": 2,
-    "run": ["node", "--test", "--test-reporter=./check-reporter.mjs",
-      "--test-reporter-destination={report}", "test/server.test.mjs"] } ] }
+    "run": ["node", "--test", "--test-reporter=spec", "--test-reporter-destination=stdout",
+      "--test-reporter=./check-reporter.mjs", "--test-reporter-destination={report}",
+      "test/server.test.mjs"] } ] }
 ```
 
 Other tools, tried:
@@ -260,6 +275,46 @@ Other tools, tried:
 | Vite build | `produces: ["dist"]` and `writable: ["node_modules/.vite-temp"]`. |
 | ESLint | `--config eslint.config.js`, or a saved configuration in `src` wins. |
 | npm workspace | A link in the image, `/node_modules/@shop/lib -> /candidate/packages/lib`, and every `package.json` under `protected/`. |
+
+### Other languages
+
+One tried recipe per language is in `apps/runner/recipes/<language>/`: a
+Dockerfile (base images pinned by digest, Node copied beside the language's own
+tools, dependencies installed at build time), a `check.json`, `protected/` with
+the operator's tests, a sample project and a note on what to change. The
+harness is the same one. To use one: copy its `check.json` and `protected/`,
+and the harness as `run-check.mjs`, into a new trusted folder, build the image
+from its Dockerfile and print the entry with `checks-entry-cli` (above). Every
+sample passes within the limits it prints (120 s, 1 CPU, 1 GiB, 256 MiB of
+scratch; Go takes about 20 s); raise them as the project grows. Each recipe is built and run in real containers by
+`.github/workflows/recipes.yml`, on linux/arm64, on Alpine images.
+
+| Language | Test tool | What it needs | Image | Known limits |
+|---|---|---|---|---|
+| JavaScript, TypeScript | Jest, Vitest, `node --test` | See above | about 350 MB | Native addons built from the project cannot load. |
+| Python | pytest | Nothing more | 290 MB | Sources come last on the import path: a module named like an installed one is not found. |
+| Ruby | RSpec | The recipe's `run_specs.rb` | 320 MB | As Python, for `lib/`. |
+| PHP | PHPUnit (phar) | Nothing more | 340 MB | Composer packages are installed in the image; the tests require the sources. |
+| Java | JUnit console | A build command (`build.mjs`) | 750 MB | Maven and Gradle are not tried; resources are not copied. |
+| Go | `go test` through gotestsum | `runnable` | 760 MB | No cgo. The standard library is compiled in every run. |
+| Rust | cargo-nextest | `runnable` | 1.5 GB | Only the integration test the check names; unit tests among the sources are not run. |
+| C# (.NET 9) | xUnit v3 | The sources as a library of their own | 1.2 GB | Participants' project files are never built. |
+| C, C++ | GoogleTest | `runnable` | 530 MB | Files directly in `src/`. A test a source file registers is counted with the operator's. |
+
+In every recipe the tests run in the same process as the code they test, so what
+[SECURITY.md](SECURITY.md#what-holds-in-the-starting-harnesss-check-and-what-does-not)
+says of such a judge holds for each.
+
+**Cannot be checked:** programs that only build or run on an iPhone, iPad or
+other Apple system, a Mac, or Windows (Swift and Objective-C apps for Apple
+platforms, .NET Framework, WPF and WinForms, Windows drivers), and Android apps
+that need an emulator. The check runs in a Linux container with no network, no
+devices and no window system.
+
+**Limits of every check:** at most 10 minutes; `/tmp` and every `produces` and
+`writable` folder are memory, each at most 2 GiB (`tmpfsBytes`), and all of them
+count towards `memoryBytes`, at most 4 GiB. A build that keeps no cache between
+runs compiles everything each time.
 
 Joins always follow the project's room
 settings (`settingsJoinPolicy`, company dashboard D9): project members whose

@@ -47,7 +47,10 @@ export interface DemoRunResult {
    * look at: a run that would have passed is `incomplete` with this, and covers nothing.
    */
   readonly leftOut?: PathList;
-  /** With a check.json only. Saved files the operator's protected ones were used instead of. */
+  /**
+   * With a check.json only. Saved files that were not looked at because the operator's protected
+   * ones, or what the check built, were used instead.
+   */
   readonly replaced?: PathList;
 }
 
@@ -326,8 +329,9 @@ function shapeViolation(
   if (!paths.has(harness)) return operator(`harness ${argv[0]} is not one of the trusted files`);
   // The runner lays the project out by the check.json at the top; a harness reads the one beside itself.
   const beside = `${posix.dirname(harness)}/check.json`;
-  if (posix.dirname(harness) !== '.' && [...paths].some((path) => path.toUpperCase().toLowerCase() === beside.toUpperCase().toLowerCase())) {
-    return operator('has a check.json beside a harness that is not at the top of the trusted folder; '
+  if (posix.dirname(harness) !== '.' && (paths.has(CHECK_FILE)
+      || [...paths].some((path) => path.toUpperCase().toLowerCase() === beside.toUpperCase().toLowerCase()))) {
+    return operator('has a check.json and a harness that is not at the top of the trusted folder; '
       + 'the harness, check.json and protected/ belong at the top');
   }
   if (!paths.has(CHECK_FILE) && [...paths].some((path) => path.startsWith('protected/'))) {
@@ -478,7 +482,7 @@ async function loadBlobsInterruptible(
 
 function dockerCreateArgv(options: {
   imageRef: string; name: string; platform: string; candidateDir: string; trustedRoot: string;
-  profile: Record<string, unknown>; writable: readonly string[]; label: string | undefined;
+  profile: Record<string, unknown>; writable: readonly string[]; runnable: readonly string[]; label: string | undefined;
 }): string[] {
   const limits = options.profile.limits as Record<string, unknown>;
   const command = (options.profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
@@ -502,8 +506,10 @@ function dockerCreateArgv(options: {
     '--pids-limit', String(limits.pids ?? 64),
     '--tmpfs', `/tmp:rw,nosuid,nodev,noexec,size=${String(limits.tmpfsBytes)},mode=1777`,
     '--mount', `type=bind,src=${options.candidateDir},dst=/candidate,readonly`,
-    // On top of the read-only project: the only places in it a check can write.
-    ...options.writable.flatMap((folder) => ['--tmpfs', `/candidate/${folder}:rw,nosuid,nodev,noexec,`
+    // On top of the read-only project: the only places in it a check can write. Docker mounts a tmpfs
+    // noexec unless told otherwise, and only a folder check.json names under `runnable` is.
+    ...options.writable.flatMap((folder) => ['--tmpfs', `/candidate/${folder}:rw,nosuid,nodev,`
+      + `${options.runnable.includes(folder) ? 'exec' : 'noexec'},`
       + `size=${String(limits.tmpfsBytes)},uid=1000,gid=1000,mode=0755`]),
     '--mount', `type=bind,src=${options.trustedRoot},dst=/checks,readonly`,
     '--entrypoint', String(command.executable),
@@ -1015,6 +1021,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       imageRef, name: `cc-demo-${attemptId}-${Date.now().toString(36)}`,
       platform: String(limits.platform ?? 'linux/arm64'),
       candidateDir: materialized.destination, trustedRoot, profile, writable: check?.folders ?? [],
+      runnable: check?.runnable ?? [],
       label: options.containerLabel,
     }),
     timeoutMs: Number(limits.timeoutMs ?? 10_000),

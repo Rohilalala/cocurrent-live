@@ -180,7 +180,7 @@ Room work never holds the last two connections, so requests that take no room lo
 | A check file that loosens isolation or passes a ceiling | `apps/runner/src/check-gate.test.mjs` | A customer check at every ceiling is accepted |
 | Oversized blobs, overlays, manifests | `abuse-matrix.integration.ts` | The exact limit is admitted |
 | Deep, poisoned, malformed JSON | same | The server keeps serving |
-| Stalled requests | `apps/server/test/abuse-deadline.e2e.ts` | A gap, asserted: see the file |
+| Stalled requests | `apps/server/test/pilot-serve-verification.e2e.ts` (the shipped entry point closes a stalled body within `COCURRENT_REQUEST_TIMEOUT_MS`) | The same request is counted and logged as a timeout |
 | Too many large requests, slow rooms, a full pool | `apps/server/test/heavy-limit.integration.ts` | Other members and companies are served; the count returns to zero after every ending |
 | Cross-company and cross-project ids on every registered route | `apps/server/test/isolation-routes.integration.ts` (a new route without a row fails it) | The rightful caller gets the expected status for the same ids |
 | NUL and traversal selectors on every parameterised route | `abuse-matrix.integration.ts` | The sweep reaches real handlers |
@@ -195,7 +195,11 @@ Room work never holds the last two connections, so requests that take no room lo
 
 ### What holds in the starting harness's check, and what does not
 
-With a `check.json` the runner lays the project out on the host once (the `candidate` paths of the saved work, without `package.json` or `node_modules`, then the protected files) and mounts it read-only at `/candidate`. The folders named under `writable` and `produces` are each a tmpfs on top of it (`nosuid`, `nodev`, `noexec`). The candidate has no capability that changes a mount.
+With a `check.json` the runner lays the project out on the host once (the `candidate` paths of the saved work, without `package.json` or `node_modules`, then the protected files) and mounts it read-only at `/candidate`. The folders named under `writable` and `produces` are each a tmpfs on top of it (`nosuid`, `nodev`, `noexec`, but for those named under `runnable`, below). The candidate has no capability that changes a mount.
+
+#### Folders that may run programs
+
+A `produces` folder that `check.json` also names under `runnable` is mounted without `noexec`, so a program built there can be run. `nosuid` and `nodev` stay, and `/tmp` and every other folder stay `noexec`. It is part of `check.json`, which is a trusted file, so it is covered by the approval. What it changes: code of the participants that already runs during a check (their sources, under test or at build) can write a native binary into such a folder and execute it, and the folder stays writable to the later commands. Without it they can run only the programs of the image and scripts given to its interpreters. The container's other bounds are unchanged (no network, uid 1000, read-only root, no capabilities, `no-new-privileges`, memory, CPU and process limits, every other process killed between commands). **No independent security test has covered this.** One has to, before it is relied on against hostile participants: native code reaches the kernel's system calls more directly than an interpreter's, under Docker's default seccomp profile.
 
 **A pass accounts for what was saved.** A saved path that was not taken from a `candidate` path, has no protected file in its place, lies in no `produces` folder and is not named under `ignored` makes a passing run `incomplete`; the result names it.
 

@@ -22,7 +22,7 @@ feature ──PR──▶ uat ──PR──▶ staging ──PR──▶ produc
 ## Rules
 
 - Nobody pushes directly to `uat`, `staging` or `production`; every change is a reviewed pull request. No automatic merges.
-- `CI` must pass on every pull request, and `CI database and containers` whenever it runs. `Promotion` fails a pull request into `staging` or `production` whose source branch is not the allowed one above.
+- `CI` must pass on every pull request, and `CI database and containers` and `End to end` whenever they run. `Promotion` fails a pull request into `staging` or `production` whose source branch is not the allowed one above.
 - A branch must contain `uat` and be green before it is merged into `uat`. The merge is not tested again, so the person merging checks both.
 - The private repository is on GitHub Free, so these rules are not enforced by branch protection. Add branch protection (required PR, required `CI` and `Promotion` checks, up-to-date branches, no force push) when the repository moves to a paid plan. `CI database and containers` cannot simply be made required: a check of a workflow skipped by its path filter stays pending.
 - Promote the exact commit that passed the lower environment; never rebuild a different source under the same release.
@@ -37,6 +37,7 @@ The account has 2,000 minutes a month and every job is billed rounded up to a wh
 |---|---|---|---|
 | `CI` | build, typecheck, lint, unit tests, alert rules | all | `staging`, `production` |
 | `CI database and containers` | integration tests on PostgreSQL 17, runner container tests (arm64) | unless only documents change (the list is in the workflow) | `staging`, `production` |
+| `End to end` | `pnpm --filter @cocurrent/server test:e2e` on PostgreSQL 17 and Docker (arm64) | when what they exercise changes (the list is in the workflow); also by hand | none |
 | `Backup rehearsal` | backup and restore on a real stack | when its paths change | none |
 | `Promotion` | source branch guard | into `staging` and `production` only | none |
 

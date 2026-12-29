@@ -16,6 +16,8 @@ export interface CheckFile {
   /** Every `writable` and `produces` folder, each once. */
   readonly folders: readonly string[];
   readonly produces: readonly string[];
+  /** The `produces` folders whose programs may be run. */
+  readonly runnable: readonly string[];
   /** Saved files and folders the operator says need no checking. */
   readonly ignored: readonly string[];
 }
@@ -61,10 +63,10 @@ export function readCheckFile(content: string, guarded: readonly string[]): Chec
   } catch {
     return 'it is not JSON';
   }
-  if (!only(check, ['candidate', 'ignored', 'writable', 'commands'])) {
-    return 'it is an object with `candidate`, `ignored`, `writable` and `commands` and nothing else';
+  if (!only(check, ['candidate', 'ignored', 'writable', 'runnable', 'commands'])) {
+    return 'it is an object with `candidate`, `ignored`, `writable`, `runnable` and `commands` and nothing else';
   }
-  const { candidate, commands, writable = [], ignored = [] } = check;
+  const { candidate, commands, writable = [], runnable = [], ignored = [] } = check;
   if (!paths(candidate) || candidate.length === 0) {
     return '`candidate` is a list of the paths to take from the saved work, such as ["src"]';
   }
@@ -79,6 +81,7 @@ export function readCheckFile(content: string, guarded: readonly string[]): Chec
     }
   }
   if (!folders(writable)) return '`writable` is a list of folders such as ["node_modules/.cache"]';
+  if (!folders(runnable)) return '`runnable` is a list of folders under `produces` such as ["target"]';
   if (!Array.isArray(commands) || commands.length === 0) return '`commands` is a list of at least one command';
   const produced: string[] = [];
   for (const [index, command] of commands.entries()) {
@@ -111,13 +114,17 @@ export function readCheckFile(content: string, guarded: readonly string[]): Chec
   }
   const emptied = writable.find((folder) => produced.includes(folder));
   if (emptied !== undefined) return `${emptied} is under \`writable\` and \`produces\`; it can be only one of them`;
+  const unbuilt = runnable.find((folder) => !produced.includes(folder));
+  if (unbuilt !== undefined) {
+    return `\`runnable\`: ${unbuilt} is not under \`produces\`; only a folder a command builds into may run programs`;
+  }
   const all = [...new Set([...produced, ...writable])];
   for (const folder of all) {
     const around = all.find((other) => other !== folder && within(folder, other));
     if (around !== undefined) return `${folder} lies inside ${around}; name only one of the two`;
   }
   if (all.length > MAX_FOLDERS) return `\`produces\` and \`writable\` name at most ${MAX_FOLDERS} folders in all`;
-  return { candidate, writable, folders: all, produces: produced, ignored };
+  return { candidate, writable, folders: all, produces: produced, runnable, ignored };
 }
 
 export class LayoutError extends Error {
@@ -138,7 +145,10 @@ export interface PathList {
 export interface Unchecked {
   /** Saved, changed or deleted by a participant and neither checked nor said to need no check. */
   readonly leftOut?: PathList;
-  /** Saved by a participant where the operator has a protected file, which was used instead. */
+  /**
+   * Saved by a participant where the operator has a protected file, or in a folder the check builds
+   * into: that file or the build's output was used instead.
+   */
   readonly replaced?: PathList;
 }
 
@@ -156,7 +166,7 @@ export type Fate =
   | 'taken'
   /** The operator's protected file stands at this path. */
   | 'replaced'
-  /** Inside a folder the check builds itself. */
+  /** Inside a folder the check builds itself; said to be replaced. */
   | 'built'
   | 'ignored'
   | 'left out';
@@ -179,7 +189,7 @@ export function fateOf(check: CheckFile, guarded: readonly string[]): (name: str
     const way = [...lineage(name)];
     const around = way.slice(1);
     if (files.has(name)) return 'replaced';
-    if (around.some((at) => produces.has(at))) return 'built';
+    if (around.some((at) => produces.has(at))) return way.some((at) => ignored.has(at)) ? 'ignored' : 'built';
     if (way.some((at) => candidate.has(at)) && !neverTaken(name) && !unfillable.has(name)
         && !around.some((at) => files.has(at))) return 'taken';
     return way.some((at) => ignored.has(at)) ? 'ignored' : 'left out';
@@ -199,7 +209,9 @@ const NAMED = 20;
 export function unchecked(fate: (name: string) => Fate, saved: Iterable<Saved>): Unchecked {
   const found = { 'left out': new Map<string, Set<string>>(), replaced: new Map<string, Set<string>>() };
   for (const { path, sessionId } of saved) {
-    const where = fate(bytes(path));
+    const fated = fate(bytes(path));
+    // The build empties its folder, so a file saved there was replaced by the check's own output.
+    const where = fated === 'built' ? 'replaced' : fated;
     if (where !== 'left out' && where !== 'replaced') continue;
     found[where].set(path, (found[where].get(path) ?? new Set()).add(sessionId));
   }
