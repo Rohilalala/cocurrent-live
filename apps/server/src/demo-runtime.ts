@@ -245,7 +245,11 @@ export interface SelectionSource {
   /** Inside the result's insert transaction, before the insert (room lock, revision, event). */
   recording?(
     client: PoolClient,
-    result: { readonly attemptId: string; readonly status: string },
+    result: {
+      readonly attemptId: string;
+      readonly status: string;
+      readonly checks?: DemoRunnerResult["checks"];
+    },
   ): Promise<void>;
   /** The approved graph and profile a job pins (re-hashed), and the attempt's exclusions. */
   approvedFor(
@@ -1137,6 +1141,7 @@ export class DemoRuntime {
         await this.options.selection?.recording?.(client, {
           attemptId: result.attemptId,
           status: result.status,
+          checks: result.checks,
         });
         await client.query(
           `INSERT INTO attempt_results

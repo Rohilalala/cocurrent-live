@@ -88,6 +88,7 @@ import {
   deliverToSession,
   sayProtection,
   sessionStateDir,
+  sweepNotices,
   writeAll,
   type DeliverOutcome,
 } from "./session-store.js";
@@ -471,8 +472,13 @@ async function deliverForHook(
   binding: PilotBinding,
   http: PilotHttpOptions,
   client: PilotClientLabel,
-  write: (text: string) => void,
-): Promise<DeliverOutcome> {
+  write: (text: string, unwatched: boolean) => void,
+): Promise<DeliverOutcome & { unwatched: boolean }> {
+  // The server's word, from the same read: nobody is watching this folder's saved files.
+  let unwatched = false;
+  const onHeaders = (headers: Headers): void => {
+    unwatched = headers.get("x-cocurrent-unwatched") === "1";
+  };
   const sessionKey = sessionKeyFor(sessionId);
   let bookkeeping: { prepared: string | null; started: boolean } = {
     prepared: null,
@@ -482,10 +488,11 @@ async function deliverForHook(
     stateDir: sessionStateDir(pilotHome(), binding, sessionKey),
     origin: binding.origin,
     waitMs: LEASE_WAIT_MS[event],
-    fetch: (afterSeq, page) => fetchDelivery({ ...http, timeoutMs: 5_000 }, afterSeq, page),
+    fetch: (afterSeq, page) =>
+      fetchDelivery({ ...http, timeoutMs: 5_000, onHeaders }, afterSeq, page),
     render: (input) => renderDelivery({ ...input, sessionKey }),
     budget: PILOT_MAX_INJECTED_CHARACTERS,
-    write,
+    write: (text) => write(text, unwatched),
     report: async (report) => {
       await reportSessionOutput({ ...http, timeoutMs: 2_000 }, report);
     },
@@ -517,7 +524,7 @@ async function deliverForHook(
       await reportQuietly(http, client, "session.active", sessionKey);
     }
   }
-  return outcome;
+  return { ...outcome, unwatched };
 }
 
 /** A PreToolUse checkpoint polls the server at most once per interval per session. */
@@ -539,6 +546,30 @@ function checkpointNotDue(binding: PilotBinding, sessionId: string): boolean {
   return false;
 }
 
+/** After a server that never answered, one cheap request has this long to be answered. */
+const PROBE_TIMEOUT_MS = 1_000;
+
+/** The mark that this origin last left a request unanswered. */
+const hungMark = (origin: string): string =>
+  path.join(pilotHome(), "hung", createHash("sha256").update(origin).digest("hex").slice(0, 32));
+
+/**
+ * A server that accepts and never answers must not cost every prompt the whole request timeout:
+ * after one, nothing waits for it again until a small request is answered.
+ */
+async function probeIfHung(http: PilotHttpOptions): Promise<void> {
+  const mark = hungMark(http.origin);
+  if (!fs.existsSync(mark)) return;
+  await deviceIdentity({ ...http, timeoutMs: PROBE_TIMEOUT_MS });
+  fs.rmSync(mark, { force: true });
+}
+
+/**
+ * How long before the client's own limit a hook gives up. A hook the client kills says nothing, and
+ * the longest wait that blocks this process (the output lease) ends well before what is left.
+ */
+const DEADLINE_MARGIN_S = 3;
+
 /**
  * The three delivery hooks.
  *
@@ -551,24 +582,58 @@ function checkpointNotDue(binding: PilotBinding, sessionId: string): boolean {
  * the session, it is told so in one line, once; and once more when protection is back.
  */
 async function commandHook(event: HookEvent, client: PilotClientLabel): Promise<number> {
-  const input = await readHookStdin();
-  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
-  // With no session id there is no session to remember the line by, so it is said once per folder.
-  const noticeKey = sessionKeyFor(sessionId === "" ? `cwd:${cwd}` : sessionId);
+  // With no session id there is no session to remember a line by: it is said once per folder.
+  let noticeKey = sessionKeyFor(`cwd:${process.cwd()}`);
   let origin = "";
   let wrote = false;
   const print = (context: string, systemMessage?: string): void => {
     wrote = true;
     writeAll(1, hookOutput(event, context, systemMessage));
   };
-  /** The back line, when this session was told protection was off. */
-  const back = (changed: boolean): void => {
-    if (changed) print(PROTECTION_BACK, PROTECTION_BACK);
+  /**
+   * Say where protection stands, `off` being why not ("" when it is on). `line` is added only when
+   * that is news to the session; `text`, a delivery, is written either way.
+   */
+  const say = (off: string, line: string, text?: string): void =>
+    sayProtection(pilotHome(), noticeKey, off, (changed) => {
+      if (text === undefined) {
+        if (changed) print(line, line);
+        return;
+      }
+      const both = `${text}\n\n${line}`;
+      // The line never pushes a delivery over the budget: the person is still told.
+      const fits = both.length <= PILOT_MAX_INJECTED_CHARACTERS;
+      if (changed) print(fits ? both : text, line);
+      else print(text);
+    });
+  const off = (code: string, text?: string): void => {
+    const { reason, line } = protectionOff(code, origin);
+    say(reason, line, text);
   };
+  /** After a read that answered: protection is on unless nobody watches the folder. */
+  const answered = (unwatched: boolean, text?: string): void =>
+    unwatched ? off("NOT_WATCHED", text) : say("", PROTECTION_BACK, text);
+
+  const limit = HOOKS.find(([name]) => name === event)?.[2] ?? 10;
+  const deadline = setTimeout(
+    () => {
+      if (!wrote) off("TOO_SLOW");
+      process.exit(EXIT_OK);
+    },
+    (limit - DEADLINE_MARGIN_S) * 1000,
+  );
   try {
+    const input = await readHookStdin();
+    const { sessionId, cwd } = readHookIdentity(input, process.cwd());
+    noticeKey = sessionKeyFor(sessionId === "" ? `cwd:${cwd}` : sessionId);
+    if (event === "SessionStart") sweepNotices(pilotHome());
     const binding = bindingForWorkspace(cwd);
     if (binding === null) {
       if (bindingsDamaged()) throw new PilotRefusal("INTERNAL", "the pairing file cannot be read");
+      // A session that was given context here and finds the folder unpaired was logged out.
+      if (sessionId !== "" && readSessionState(sessionId).identity !== null) {
+        throw new PilotRefusal("LOGGED_OUT", "this folder is no longer paired");
+      }
       return EXIT_OK;
     }
     origin = binding.origin;
@@ -578,36 +643,39 @@ async function commandHook(event: HookEvent, client: PilotClientLabel): Promise<
     }
     if (event === "PreToolUse" && checkpointNotDue(binding, sessionId)) return EXIT_OK;
     const { http } = loadBound(cwd);
-    const outcome = await deliverForHook(event, sessionId, binding, http, client, (text) =>
-      sayProtection(pilotHome(), noticeKey, "", (changed) => {
-        const both = `${text}\n\n${PROTECTION_BACK}`;
-        // The line never pushes a delivery over the budget: the person is still told.
-        const fits = both.length <= PILOT_MAX_INJECTED_CHARACTERS;
-        if (changed) print(fits ? both : text, PROTECTION_BACK);
-        else print(text);
-      }),
+    await probeIfHung(http);
+    const outcome = await deliverForHook(
+      event,
+      sessionId,
+      binding,
+      http,
+      client,
+      (text, unwatched) => answered(unwatched, text),
     );
-    if (outcome.status === "nothing-new" && outcome.held) {
-      sayProtection(pilotHome(), noticeKey, "", back);
+    // A checkpoint that gave no first context does not claim protection yet.
+    if (outcome.status === "nothing-new" && (outcome.held || outcome.unwatched)) {
+      answered(outcome.unwatched);
     }
     // Another process of this session is delivering; what it does says the rest.
     if (outcome.status === "busy") err("cocurrent: update deferred (another delivery is running)");
   } catch (cause) {
     const code = (cause as { code?: unknown }).code;
     const refusal = cause instanceof PilotRefusal || code === "CONTEXT_TOO_LARGE";
-    const { reason, line } = protectionOff(refusal ? String(code) : "INTERNAL", origin);
+    const name = refusal ? String(code) : "INTERNAL";
     // Diagnostics only: a client shows nobody the stderr of a hook that exits 0.
     const message = cause instanceof Error ? cause.message : "unexpected client fault";
-    err(`cocurrent: ${refusal ? String(code) : "INTERNAL"}: ${message}`);
+    err(`cocurrent: ${name}: ${message}`);
     if (cause instanceof PilotRefusal) {
       for (const detail of cause.details.slice(0, 5)) err(`  - ${detail}`);
     }
-    // One hook prints one document. After one, the next hook says what went wrong.
-    if (!wrote) {
-      sayProtection(pilotHome(), noticeKey, reason, (changed) => {
-        if (changed) print(line, line);
-      });
+    if (name === "TIMEOUT" && origin !== "") {
+      fs.mkdirSync(path.dirname(hungMark(origin)), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(hungMark(origin), "", { mode: 0o600 });
     }
+    // One hook prints one document. After one, the next hook says what went wrong.
+    if (!wrote) off(name);
+  } finally {
+    clearTimeout(deadline);
   }
   return EXIT_OK;
 }
@@ -623,6 +691,7 @@ async function commandHookSessionEnd(client: PilotClientLabel): Promise<number> 
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   if (sessionId === "") return EXIT_OK;
+  sweepNotices(pilotHome(), sessionKeyFor(sessionId));
   const binding = bindingForWorkspace(cwd);
   if (binding === null) return EXIT_OK;
   try {
