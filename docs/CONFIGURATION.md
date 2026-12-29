@@ -69,6 +69,7 @@ is set; an empty value counts as unset.
 |---|---|
 | `COCURRENT_CHECKS_SOCKET` | absolute path of the checks service's socket. Room verification on. The service need not be up yet. |
 | `COCURRENT_COLLAB_VERIFICATION` | exactly `off`: serve without room verification. Every room reports `setup_required` and `/readyz` answers 503. Any other value, or both variables at once, exits 2. |
+| `COCURRENT_COMPARE_SOCKET` | optional, both sides: absolute path of the compare service's socket (`compare-serve-cli.js`, `infra/compose.compare.yaml`). Teammates' saved work is compared. Unset: nothing is compared and companions send nothing more. |
 
 | variable (checks service) | meaning |
 |---|---|

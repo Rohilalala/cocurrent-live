@@ -1,0 +1,58 @@
+# The compare service (CONFLICT-1), added to either stack, with or without checks:
+#
+#   docker compose -p cocurrent-pilot -f infra/compose.product.yaml -f infra/compose.compare.yaml up -d --build
+#
+# Without this file teammates' saved work is not compared, and no companion sends anything more.
+#
+# It parses code other people wrote, so it gets nothing but the socket: no saved files, no
+# repository, no network, no database, no secret and no Docker. Each comparison arrives whole in
+# the request. Its socket has a volume of its own: never the checks service's, which controls Docker.
+
+services:
+  pilot:
+    environment:
+      COCURRENT_COMPARE_SOCKET: /run/cocurrent-compare/compare.sock
+    volumes:
+      - compare-socket:/run/cocurrent-compare
+
+  compare:
+    # The same image as the web server.
+    image: ${COCURRENT_IMAGE:-cocurrent-pilot:local}
+    command: ["node", "apps/server/dist/compare-serve-cli.js"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=256m"]
+    user: "1000:1000"
+    environment:
+      COCURRENT_COMPARE_SOCKET: /run/cocurrent-compare/compare.sock
+    volumes:
+      - compare-socket:/run/cocurrent-compare
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('node:http').get({socketPath:'/run/cocurrent-compare/compare.sock',path:'/healthz'},(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1.0"
+          pids: 64
+
+volumes:
+  compare-socket:
