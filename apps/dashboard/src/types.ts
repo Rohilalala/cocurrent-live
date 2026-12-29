@@ -534,6 +534,15 @@ export interface RoomView {
     readonly state: VerificationState;
     readonly reasons: readonly { readonly code: string; readonly detail: string }[];
     readonly candidate: { readonly status: string; readonly excluded: number } | null;
+    readonly check: { readonly state: "waiting" | "running"; readonly since: string } | null;
+    readonly lastCheck: {
+      readonly status: string;
+      readonly at: string;
+      readonly current: boolean;
+      readonly covers: readonly string[];
+      /** Who is known to have saved since. */
+      readonly newer: readonly string[];
+    } | null;
     readonly findings: number;
     readonly coverage: readonly string[];
   };

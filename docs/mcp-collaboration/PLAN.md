@@ -597,10 +597,12 @@ on result:
 room verdict:
   complete_passed / complete_failed  only when X is empty for the current candidate and it is not stale
   incomplete                         when X is non-empty, listing every excluded contribution and reason
-  stale | pending | awaiting_participants | setup_required  otherwise
+  stale | pending | awaiting_participants | setup_required  otherwise (a result that landed after newer work is stale)
 ```
 
-`finish` requires the participant's contribution to be included in the current complete candidate and pins that exact snapshot as the retained final one; a newer admitted snapshot than the candidate's makes `finish` answer `NOT_CURRENT`.
+**Order of checks** (owner decision 2026-12-27). A started check runs to its end; only shutdown and lost ownership cancel it. A room has at most one waiting check, and it takes the newest work when it starts; no attempt is allocated for work never checked, and a poke that brings nothing new does not queue. `COCURRENT_COLLAB_CONCURRENT_CHECKS` places (default 1) are given to companies in turn, then to rooms within a company, longest waiting first; a place is given back before any retry backoff. The line is in the server's memory; a restart finds unexecuted dispatches and changed rooms again. `status` says whether the room's check is waiting or running and since when (never how many others wait), and the last finished check: outcome, time, `current` or `earlier`, the sessions it covered and those with newer work.
+
+`finish(candidateId)` is accepted only when all of this holds under the room lock: the candidate is the room's latest finished check; it excluded nothing and passed; it ran for the room's present approved revision, starting commit, epoch and check; and it holds the caller's newest admitted work unchanged (the same view after hand-offs and withdrawals), with the caller present, not capture-blocked, its head delivered and its intent current. Newer work of others, or others who joined, left or went away since, does not stop it: the finished work is retained and stays required, so the room passes only when everybody's newest work passes with it. `status.verification.finishCandidateId` names that candidate for the asking session.
 
 Correction of the R1 example: a `P1`-only passing candidate is **not** room-complete merely because `P2` finished. `P2`'s retained final snapshot is a required contribution and is assembled together with `P1`'s current source; a candidate without it is `incomplete`.
 
@@ -655,7 +657,7 @@ All are called by the bridge as `POST /pilot/v1/operations/<op>` with the device
 | `pause` / `resume` | existing | write | `reason` / `expectedSpecRevision` | `Data_pause` / `Data_resume` | CAS | pause releases exclusive claims (R16) and keeps the participant expected; resume re-admits under lock |
 | `handoff` | existing, args extended | write | `summary`, `nextTaskIds`, `to`, `claimIds`, `gitCommit?` | `Data_handoff` + `handoffId`, `revision`, availability | caller owns the claims; admitted snapshot exists; blobs verified | `NO_CHECKPOINT`, `CHECKPOINT_BLOBS_MISSING` |
 | `handoff.accept` (new) | new | write | `handoffId`, `expectedRevision`, `decision accept/decline` | receiver start result (`Data_define` shape) | target; offer open; state `ready` | `HANDOFF_NOT_OPEN`, `CHECKPOINT_NOT_READY` (+paths), `CHECKPOINT_SUPERSEDED`, `CHECKPOINT_BLOBS_MISSING` |
-| `finish` | existing | write | `candidateId` | `Data_finish`; final snapshot pinned as the retained contribution | candidate current and complete (no excluded required contribution) and passed, and it includes the caller's latest admitted snapshot | `NOT_CURRENT`, `INCOMPLETE` |
+| `finish` | existing | write | `candidateId` | `Data_finish`; final snapshot pinned as the retained contribution | the latest finished check, complete and passing, for the present context, commit, epoch and check, holding the caller's newest work (§7.10) | `NOT_CURRENT`, `NOT_PASSED`, `INCOMPLETE` |
 | `contribution.withdraw` (new) | new | write | `paths`, `reason`, `expectedRevision` | updated contribution view | caller is the contributor and still active | `NOT_OWNER`; withdrawal by anyone else waits on HD-C |
 | `message` (new) | new | write | `action send/resolve/withdraw`, `to`, `kind`, `body`, `refs`, `inReplyTo`, `expectedRevision` | message + `eventSeq` | participant | `RATE_LIMITED`; body over 2000 → `INVALID_INPUT` |
 | `messages` (new) | new | read | `state?`, `after?` | authorized messages, bounded 50 | participant | — |

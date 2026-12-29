@@ -24,6 +24,7 @@ import { CollabRefusal, activeParticipant, bindingOf, inSnapshot, wireId } from 
 import { planSteps } from "./plan.js";
 import { HANDOFF_NOTICE, openOffersFor } from "./handoff.js";
 import { toSeq } from "./rooms.js";
+import { candidateStatus } from "./verification.js";
 import { rollback } from "../pool.js";
 
 /**
@@ -348,7 +349,7 @@ async function recordedVerification(db: Queryable, projectId: string) {
     : {
         attemptId: row.attempt_id,
         ordinal: toSeq(row.ordinal),
-        status: row.status ?? "pending",
+        status: candidateStatus(row.status ?? "pending", row.excluded ?? []),
         excluded: row.excluded ?? [],
       };
 }
@@ -644,7 +645,7 @@ function renderRoomCore(state: {
     "",
     state.verification === null
       ? "Verification: no candidate yet."
-      : `Verification (as recorded; call status for live currency): candidate ${state.verification.attemptId}, ordinal ${String(state.verification.ordinal)}, ${state.verification.status}${state.verification.excluded.length > 0 ? `, ${String(state.verification.excluded.length)} required contribution(s) excluded` : ""}.`,
+      : `Verification (may be of earlier work; call status): candidate ${state.verification.attemptId}, ordinal ${String(state.verification.ordinal)}, ${state.verification.status}${state.verification.excluded.length > 0 ? `, ${String(state.verification.excluded.length)} required contribution(s) excluded` : ""}.`,
   );
   if (state.retained.length > 0) {
     lines.push(

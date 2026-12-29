@@ -271,6 +271,8 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(metric(text, "cocurrent_ready")).toBe(1);
     expect(metric(text, 'cocurrent_readiness_check{check="database"}')).toBe(1);
     expect(metric(text, "cocurrent_verification_queue_depth")).toBe(0);
+    expect(metric(text, "cocurrent_verification_waiting")).toBe(0);
+    expect(metric(text, "cocurrent_verification_waiting_oldest_age_seconds")).toBe(0);
     // CC-027: the disk, and the fullest company as a share with no name or id on it.
     expect(metric(text, "cocurrent_data_volume_free_bytes")).toBeGreaterThan(0);
     await vi.waitFor(async () =>
@@ -863,16 +865,19 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     }
   });
 
-  test("a run a newer save cancels is stored as cancelled; only a loss or shutdown is not a result", async () => {
-    const { room, sessionId, save } = await roomWithSource("supersede");
+  test("a newer save leaves the run to end and is what runs next; only a loss or shutdown cancels", async () => {
+    const { room, save } = await roomWithSource("supersede");
     const runs: string[] = [];
     let holdNext = false;
+    const release = Promise.withResolvers<void>();
+    let cancelled: boolean | undefined;
     const v = verifierOf(async (input) => {
       runs.push(input.attemptId);
       if (!holdNext) return outcome(input, "passed");
       holdNext = false;
-      await new Promise((resolve) => input.signal?.addEventListener("abort", resolve));
-      return outcome(input, "cancelled");
+      await release.promise;
+      cancelled = input.signal?.aborted;
+      return outcome(input, "passed");
     });
     v.poke(room.id, "startup");
     await v.settle(room.id);
@@ -880,10 +885,15 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     await save("export const v = 1;\n");
     v.poke(room.id, "go");
     await until("running", () => runs.length === 2);
-    v.admitted(room.id, sessionId, await save("export const v = 2;\n"));
+    await save("export const v = 2;\n");
+    v.admitted(room.id);
+    await sleep(200);
+    expect(runs).toHaveLength(2);
+    release.resolve();
+    await until("the next run", () => runs.length === 3);
     await v.settle(room.id);
-    expect(runs).toHaveLength(3);
-    expect([await resultOf(runs[1]), await resultOf(runs[2])]).toEqual(["cancelled", "passed"]);
+    expect(cancelled).toBe(false);
+    expect([await resultOf(runs[1]), await resultOf(runs[2])]).toEqual(["passed", "passed"]);
     await v.close();
   });
 

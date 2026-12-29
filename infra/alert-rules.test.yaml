@@ -264,3 +264,23 @@ tests:
             exp_annotations:
               summary: Under 4 GiB free on the data volume; new saves and uploads are refused under 2 GiB.
               runbook: docs/OPERATIONS.md#storage
+
+  # A check of 10 minutes is normal; one with no result for over 15 minutes (and 5 more) pages.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_verification_queue_oldest_age_seconds{job="cocurrent-pilot",instance="pilot"}'
+        values: "600x9 901x12"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CocurrentVerificationStuck
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: CocurrentVerificationStuck
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: CocurrentVerificationStuck
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: A verification check has had no result for more than 15 minutes.
+              runbook: docs/OPERATIONS.md#failure-detection

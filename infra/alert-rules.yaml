@@ -150,13 +150,16 @@ groups:
   - name: cocurrent-verification
     rules:
       - alert: CocurrentVerificationStuck
-        # Oldest eligible queued job older than 2 minutes for 10 minutes.
-        expr: cocurrent_verification_queue_oldest_age_seconds > 120
-        for: 10m
+        # A candidate is prepared only once its check has a place, so this age is how long one
+        # check has been running (or waits for its room after a restart). A real check takes up to
+        # about 10 minutes: past 15 it is stuck. Waiting for a place is not an alert: it grows with
+        # load (cocurrent_verification_waiting_oldest_age_seconds).
+        expr: cocurrent_verification_queue_oldest_age_seconds > 900
+        for: 5m
         labels:
           severity: page
         annotations:
-          summary: A verification dispatch has waited more than 2 minutes for 10 minutes.
+          summary: A verification check has had no result for more than 15 minutes.
           runbook: docs/OPERATIONS.md#failure-detection
 
       - alert: CocurrentVerificationOwnershipLost

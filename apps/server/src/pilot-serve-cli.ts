@@ -38,6 +38,7 @@ import { loadConfig } from "./config.js";
  *   COCURRENT_PILOT_PORT=4319 \
  *   COCURRENT_PILOT_HOST=127.0.0.1 \
  *   COCURRENT_COLLAB_RUNNER_CONFIG=/absolute/runner-config.json \
+ *   COCURRENT_COLLAB_CONCURRENT_CHECKS=1 \
  *   node apps/server/dist/pilot-serve-cli.js
  *
  * Behind a TLS reverse proxy, also name the proxy's exact address (never `true`):
@@ -115,6 +116,13 @@ function runnerDaemonCheck(): Promise<ReadinessCheck> {
       }),
     );
   });
+}
+
+/** How many checks run at once on this host; null for anything but 1 to 32 (unset is 1). */
+export function resolveConcurrentChecks(env: NodeJS.ProcessEnv = process.env): number | null {
+  const raw = env.COCURRENT_COLLAB_CONCURRENT_CHECKS ?? "";
+  if (raw === "") return 1;
+  return /^([1-9]|[12]\d|3[0-2])$/.test(raw) ? Number(raw) : null;
 }
 
 export async function main(): Promise<number> {
@@ -197,6 +205,11 @@ export async function main(): Promise<number> {
     process.stderr.write(`${runnerConfig}\n`);
     return 2;
   }
+  const concurrentChecks = resolveConcurrentChecks();
+  if (concurrentChecks === null) {
+    process.stderr.write("COCURRENT_COLLAB_CONCURRENT_CHECKS must be a whole number from 1 to 32\n");
+    return 2;
+  }
 
   const pool = createPool(databaseUrl, shared.config.statementNames);
   if (pool === null) {
@@ -214,6 +227,7 @@ export async function main(): Promise<number> {
       : new CollabVerification({
           pool,
           databaseUrl,
+          concurrentChecks,
           checks: createRoomChecks(
             runnerConfig,
             ((await import(RUNNER_MODULE)) as { runDemoCandidate: RoomRunner }).runDemoCandidate,

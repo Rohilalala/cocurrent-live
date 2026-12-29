@@ -36,6 +36,7 @@ import {
   type SelectionSource,
   type SourceSelection,
 } from "../demo-runtime.js";
+import { readCurrentDispatch } from "../dispatch.js";
 import { acquireProjectOwnership, type ProjectOwnership } from "../ownership.js";
 import type { DeviceActor } from "../pilot/auth.js";
 import { ServiceScheduler, type ServiceState } from "../service.js";
@@ -54,6 +55,7 @@ import {
 } from "./participants.js";
 import { toSeq, whenRoomsFree, withRoomLock } from "./rooms.js";
 import { SpecRefusal, readApprovedSpec } from "./spec.js";
+import { Turns, type Turn } from "./turns.js";
 
 /**
  * Room verification (docs/mcp-collaboration/PLAN.md §7.7, §7.10; ACCEPTANCE A09-A13, A56, A60).
@@ -602,6 +604,11 @@ async function scopesFor(db: Queryable, job: RunnerJob): Promise<unknown[]> {
   }));
 }
 
+const awaiting = (excluded: RoomSelection["excluded"]): BoundaryProblem => ({
+  code: "AWAITING_PARTICIPANTS",
+  detail: `no required contribution is available: ${excluded.map((x) => `${x.sessionId} ${x.reason}`).join(", ")}`,
+});
+
 /** The DemoRuntime selection source for one room. */
 export class RoomSelectionSource implements SelectionSource {
   constructor(
@@ -617,10 +624,7 @@ export class RoomSelectionSource implements SelectionSource {
       return {
         ok: false,
         problems: [
-          {
-            code: "AWAITING_PARTICIPANTS",
-            detail: `no required contribution is available: ${chosen.excluded.map((x) => `${x.sessionId} ${x.reason}`).join(", ")}`,
-          },
+          awaiting(chosen.excluded),
         ],
       };
     }
@@ -749,6 +753,15 @@ export class RoomSelectionSource implements SelectionSource {
     result: { readonly attemptId: string; readonly status: string },
   ): Promise<void> {
     await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [this.room.id]);
+    // A check runs to its end, so its result can be about work that has moved on; say so.
+    const taken = await client.query<{ selection_digest: string; excluded: unknown[] }>(
+      "SELECT selection_digest, excluded FROM collab_candidate_selections WHERE attempt_id = $1",
+      [result.attemptId],
+    );
+    const now = await selectRoom(client, await freshRoom(client, this.room.id));
+    const of = taken.rows[0]?.selection_digest === now.digest ? "this room" : "earlier work";
+    // The same word `status` says: a pass that left someone out is `incomplete`.
+    const status = candidateStatus(result.status, taken.rows[0]?.excluded ?? []);
     const bumped = await client.query<{ revision: string }>(
       "UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1 RETURNING revision",
       [this.room.id],
@@ -758,8 +771,8 @@ export class RoomSelectionSource implements SelectionSource {
       audience: { kind: "all" },
       subjectRef: `candidate:${result.attemptId}`,
       revision: toSeq(bumped.rows[0]?.revision),
-      summary: `A verification result was recorded for this room: ${result.status}`.slice(0, 240),
-      payload: { attemptId: result.attemptId, status: result.status },
+      summary: `A verification result was recorded for ${of}: ${status}`.slice(0, 240),
+      payload: { attemptId: result.attemptId, status },
     });
   }
 
@@ -908,6 +921,8 @@ export interface CollabVerificationOptions {
   /** The operator's checks (checks.ts); absent means every room is setup_required. */
   readonly checks?: RoomChecks | undefined;
   readonly onEvent?: ((event: string, payload: Record<string, unknown>) => void) | undefined;
+  /** How many checks run at once on this host (COCURRENT_COLLAB_CONCURRENT_CHECKS); 1. */
+  readonly concurrentChecks?: number | undefined;
 }
 
 interface RoomEntry {
@@ -917,10 +932,10 @@ interface RoomEntry {
 }
 
 /**
- * One ServiceScheduler per configured room, each holding that room's ownership lock, plus one
- * host-wide runner lane (PLAN §7.10). Admission and heartbeats request a cycle; the scheduler's
- * existing supersede rule cancels an in-flight attempt when newer source for one of its
- * participants is admitted.
+ * One ServiceScheduler per configured room, each holding that room's ownership lock, and one line
+ * for the host's runner places (turns.ts, PLAN §7.10). Admission and heartbeats request a cycle; a
+ * cycle with something new to check waits its turn and then takes the newest work. A started check
+ * runs to its end: newer work never cancels it, it is what the next check takes.
  */
 export class CollabVerification {
   private readonly rooms = new Map<string, Promise<RoomEntry | null>>();
@@ -929,11 +944,33 @@ export class CollabVerification {
    * fresh one replaces it, so the loss stays visible (`states`).
    */
   private readonly schedulers = new Map<string, ServiceScheduler>();
-  /** ponytail: one runner job on the host at a time; a pool of lanes if rooms queue up. */
-  private lane: Promise<unknown> = Promise.resolve();
+  private readonly turns: Turns;
   private closed = false;
 
-  constructor(private readonly o: CollabVerificationOptions) {}
+  constructor(private readonly o: CollabVerificationOptions) {
+    this.turns = new Turns(o.concurrentChecks ?? 1);
+  }
+
+  /** How many checks may run at once, as told after start-up. */
+  limit(concurrentChecks: number): void {
+    this.turns.limit(concurrentChecks);
+  }
+
+  /** Whether this room's check is running or waiting here, and since when. */
+  turnOf(roomId: string): Turn | undefined {
+    return this.turns.of(roomId);
+  }
+
+  /** Whether this room's check is failing to start: being retried, or given up for now. */
+  troubleOf(roomId: string): Trouble | undefined {
+    const state = this.schedulers.get(roomId)?.currentState().state;
+    return state === "retrying" || state === "degraded" ? state : undefined;
+  }
+
+  /** For /metrics. */
+  backlog(): { waiting: number; oldestSeconds: number } {
+    return this.turns.backlog();
+  }
 
   get checks(): RoomChecks | undefined {
     return this.o.checks;
@@ -944,13 +981,9 @@ export class CollabVerification {
     return [...this.schedulers.values()].map((s) => s.currentState().state);
   }
 
-  /** New source was admitted for `sessionId` at `sequence`. */
-  admitted(roomId: string, sessionId: string, sequence: number): void {
-    void this.entry(roomId).then((e) => {
-      if (e === null) return;
-      e.scheduler.supersede(sessionId, sequence);
-      e.scheduler.request("snapshot");
-    });
+  /** New source was admitted in the room. A check already running is left to finish. */
+  admitted(roomId: string): void {
+    this.poke(roomId, "snapshot");
   }
 
   /** Something that changes availability happened (heartbeat, finish). */
@@ -977,6 +1010,8 @@ export class CollabVerification {
 
   async close(): Promise<void> {
     this.closed = true;
+    // First, so that a place freed by one room's stopped run is not given to the next.
+    this.turns.close();
     for (const pending of this.rooms.values()) {
       const e = await pending;
       await e?.scheduler.shutdown({ abortInFlight: true });
@@ -1023,6 +1058,10 @@ export class CollabVerification {
       this.rooms.delete(roomId);
       return null;
     }
+    const company = await this.o.pool.query<{ organization_id: string }>(
+      "SELECT organization_id FROM pilot_project_records WHERE id = $1",
+      [room.pilot_project_id],
+    );
     const source = new RoomSelectionSource(this.o.pool, room);
     const holder: { scheduler?: ServiceScheduler } = {};
     const checks = this.o.checks;
@@ -1063,6 +1102,21 @@ export class CollabVerification {
       pool: this.o.pool,
       projectId: room.project_id,
       ownership: acquired.ownership,
+      // Without a runner nothing is ever run, so nothing waits for a place.
+      ...(checks === undefined
+        ? {}
+        : {
+            turn: async (signal: AbortSignal) => {
+              const nothing = await this.due(room, source);
+              if (nothing !== null) return { idle: nothing };
+              const release = await this.turns.take(
+                company.rows[0]?.organization_id ?? room.pilot_project_id,
+                room.id,
+                signal,
+              );
+              return release === null ? { idle: [] } : { release };
+            },
+          }),
       ...(this.o.onEvent === undefined
         ? {}
         : { onEvent: (event, payload) => this.o.onEvent?.(event, { roomId, ...payload }) }),
@@ -1077,6 +1131,30 @@ export class CollabVerification {
       this.reacquire(roomId, scheduler, 0);
     });
     return { runtime, scheduler, ownership: acquired.ownership };
+  }
+
+  /**
+   * Why this room has nothing to check, or null when it has: newer or different work than its
+   * current attempt took, or a prepared attempt with no result (a restart). A heartbeat or poke
+   * that brings neither takes no place in the line, and no attempt is allocated for it.
+   */
+  private async due(
+    room: RoomRow,
+    source: RoomSelectionSource,
+  ): Promise<readonly BoundaryProblem[] | null> {
+    const fresh = await selectRoom(this.o.pool, await freshRoom(this.o.pool, room.id));
+    if (fresh.pins === null) return fresh.setup;
+    if (fresh.included.length === 0) return [awaiting(fresh.excluded)];
+    const current = await readCurrentDispatch(this.o.pool, room.project_id);
+    if (!current.ok) return current.problems;
+    if (current.dispatch === null) return null;
+    const { attemptId } = current.dispatch.attempt;
+    if ((await source.identityOf(attemptId)) !== fresh.digest) return null;
+    const stored = await this.o.pool.query(
+      "SELECT 1 FROM attempt_results WHERE attempt_id = $1",
+      [attemptId],
+    );
+    return stored.rowCount === 0 ? null : [];
   }
 
   /**
@@ -1099,7 +1177,7 @@ export class CollabVerification {
   }
 
   /**
-   * Run one attempt on the real runner, one at a time on the host. `checks.run` answers
+   * Run one attempt on the real runner (its place is already held). `checks.run` answers
    * setup_required when the project's configured check is not the room's approved one or the
    * baseline commit is absent: never run somewhere else and never passed.
    */
@@ -1111,11 +1189,10 @@ export class CollabVerification {
     /** The scheduler's lifecycle: aborted by shutdown or ownership loss. */
     lifecycle: AbortSignal | undefined,
   ): Promise<DemoRunnerResult> {
-    const turn = this.lane.then(() =>
-      checks.run(pilotProjectId, { ...input, ...(signal === undefined ? {} : { signal }) }),
-    );
-    this.lane = turn.catch(() => undefined);
-    const result = (await turn) as DemoRunnerResult;
+    const result = (await checks.run(pilotProjectId, {
+      ...input,
+      ...(signal === undefined ? {} : { signal }),
+    })) as DemoRunnerResult;
     // A run this process aborted because it is shutting down or lost ownership (CC-016) is not
     // the candidate's result: stored, it would make the attempt terminal and the next owner would
     // never run it (A37). Thrown instead, the scheduler ends quietly and the dispatch stays pending
@@ -1139,6 +1216,7 @@ interface StoredAttempt {
   readonly createdAt: Date;
   readonly job: RunnerJob;
   readonly status: string | null;
+  readonly recordedAt: Date | null;
   readonly result: Record<string, unknown> | null;
   readonly projection: Record<string, unknown> | null;
   readonly selectionDigest: string | null;
@@ -1146,7 +1224,16 @@ interface StoredAttempt {
   readonly excluded: { sessionId: string; reason: ExclusionReason }[];
 }
 
-async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttempt[]> {
+/**
+ * The room's checks, oldest first, without their output: no view shows it, and it is most of what
+ * is stored. `newestFinished`: only the latest one that has a result, without the result, which is
+ * all `finish` asks about while it holds the room.
+ */
+async function storedAttempts(
+  db: Queryable,
+  room: RoomRow,
+  newestFinished = false,
+): Promise<StoredAttempt[]> {
   const res = await db.query<{
     attempt_id: string;
     ordinal: string;
@@ -1154,6 +1241,7 @@ async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttem
     candidate_digest: string;
     job: RunnerJob;
     status: string | null;
+    recorded_at: Date | null;
     result: Record<string, unknown> | null;
     projection: Record<string, unknown> | null;
     selection_digest: string | null;
@@ -1161,13 +1249,15 @@ async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttem
     excluded: { sessionId: string; reason: ExclusionReason }[] | null;
   }>(
     `SELECT a.attempt_id, a.ordinal::text, a.created_at, a.candidate_digest, j.job,
-            r.status, r.result, r.projection, s.selection_digest, s.included, s.excluded
+            r.status, r.recorded_at,
+            ${newestFinished ? "NULL AS result, NULL AS projection" : "r.result - 'logs' AS result, r.projection"},
+            s.selection_digest, s.included, s.excluded
        FROM attempts a
        JOIN runner_jobs j ON j.attempt_id = a.attempt_id
        LEFT JOIN attempt_results r ON r.attempt_id = a.attempt_id
        LEFT JOIN collab_candidate_selections s ON s.attempt_id = a.attempt_id
       WHERE a.project_id = $1
-      ORDER BY a.ordinal`,
+      ${newestFinished ? "AND r.attempt_id IS NOT NULL ORDER BY a.ordinal DESC LIMIT 1" : "ORDER BY a.ordinal"}`,
     [room.project_id],
   );
   const out: StoredAttempt[] = [];
@@ -1180,6 +1270,7 @@ async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttem
       createdAt: r.created_at,
       job: r.job,
       status: r.status,
+      recordedAt: r.recorded_at,
       result: r.result,
       projection: r.projection,
       selectionDigest: r.selection_digest,
@@ -1213,8 +1304,9 @@ function checksOf(result: Record<string, unknown> | null): RoomCandidate["checks
 
 /**
  * Failure clearance, replayed over the room's own history in ordinal order with the SHARED
- * matcher (`matchFailureClearances`). Only a result that was current when recorded may clear, and
- * the matcher itself refuses coverage-limited evidence, a narrower selection and unproven checks.
+ * matcher (`matchFailureClearances`). A result counts, for failures and for clearing, when it was
+ * current when recorded or only overtaken by newer saves; one refused for its identity does not.
+ * The matcher itself refuses coverage-limited evidence, a narrower selection and unproven checks.
  * ponytail: O(attempts) per status read; persist the records when a room's history gets long.
  */
 function replayClearance(
@@ -1232,12 +1324,15 @@ function replayClearance(
   }[] = [];
   const mapped = new Map(profile.commands.map((c) => [c.checkId, [...c.acceptanceIds]]));
   for (const a of attempts) {
-    // Only a result that was current when recorded may be weighed: one that was already stale or
-    // identity-refused is skipped. Evidence the analysis merely refused as coverage-limited still
-    // goes to the matcher, which refuses it with its own stated reason.
+    // A check runs to its end, so newer work may have been saved by then (SOURCE_MOVED): what it
+    // found about the work it covered still counts, and a later pass of later work still clears. A
+    // result refused for its identity is skipped. Evidence the analysis merely refused as
+    // coverage-limited still goes to the matcher, which refuses it with its own stated reason.
     const refusedAtRecord = (a.projection?.["nonCurrentReasons"] ?? []) as { code?: unknown }[];
     if (a.result === null || a.projection === null) continue;
-    if (refusedAtRecord.some((r) => r.code !== "EVIDENCE_REFUSED")) continue;
+    if (refusedAtRecord.some((r) => r.code !== "EVIDENCE_REFUSED" && r.code !== "SOURCE_MOVED")) {
+      continue;
+    }
     const excludedSessions = a.excluded.map((x) => x.sessionId);
     const evidence = demoExecutionEvidence({
       job: a.job,
@@ -1310,6 +1405,90 @@ function replayClearance(
   return failures.map(({ case: _case, ...f }) => f);
 }
 
+/** The room's latest check that has a result: what a session may finish on, if anything. */
+const lastCompleted = (attempts: readonly StoredAttempt[]) =>
+  attempts.findLast((a) => a.status !== null) ?? null;
+
+/** The same snapshot through the same view: what `a` assembled is what `b` would. */
+const sameWork = (a: Contribution | undefined, b: Contribution | undefined) =>
+  a !== undefined && a.manifestHash === b?.manifestHash;
+
+interface Refused {
+  readonly message: string;
+  readonly detail: string;
+}
+
+const notCurrent = (why: string): Refused => ({
+  message: "you cannot finish on this check",
+  detail: `NOT_CURRENT: ${why}`,
+});
+
+/**
+ * Why `sessionId` cannot finish on `last`, or null when it can (PLAN §7.10). The check must be
+ * complete, passing, of the room's present context, starting commit, epoch and check, and must
+ * hold this session's newest work, unchanged: `fresh.included` leaves out work that is blocked,
+ * not delivered, not present or declared against an older context. What others saved, or who
+ * joined or left since, does not matter here: the finished work stays required, so the room passes
+ * only once everybody's newest work passes with it.
+ */
+function cannotFinish(
+  fresh: RoomSelection,
+  last: StoredAttempt | null,
+  sessionId: string,
+): Refused | null {
+  if (last === null) return notCurrent("no check of this room has finished yet");
+  if (last.excluded.length > 0) {
+    return {
+      message: "the latest check is incomplete",
+      detail: `INCOMPLETE: ${last.excluded.map((x) => `${x.sessionId} ${x.reason}`).join(", ")}`,
+    };
+  }
+  if (last.status !== "passed") {
+    return {
+      message: "the latest check has not passed",
+      detail: `NOT_PASSED: ${last.status ?? "pending"}`,
+    };
+  }
+  const { pins } = fresh;
+  if (
+    pins === null ||
+    last.job.specRevision !== pins.specRevision ||
+    last.job.baseCommit !== pins.baseCommit ||
+    last.job.epochId !== pins.epochId ||
+    // The check's digest covers its image.
+    last.job.checkProfileDigest !== pins.checkProfileDigest
+  ) {
+    return notCurrent("the approved context, starting commit or check changed since that check");
+  }
+  // Equal view hashes are the same snapshot (the hash covers its sequence) seen through the same
+  // hand-offs and withdrawals. Anything newer is another hash, or no entry here at all.
+  if (
+    !sameWork(
+      fresh.included.find((c) => c.sessionId === sessionId),
+      last.included.find((c) => c.sessionId === sessionId),
+    )
+  ) {
+    const why = fresh.excluded.find((x) => x.sessionId === sessionId)?.reason;
+    return notCurrent(
+      `the candidate does not include your latest admitted snapshot${why === undefined ? "" : ` (${why})`}`,
+    );
+  }
+  return null;
+}
+
+type Trouble = "retrying" | "degraded";
+
+const TROUBLE: Readonly<Record<Trouble, BoundaryProblem>> = {
+  retrying: {
+    code: "CHECK_NOT_STARTED",
+    detail: "The check could not be started. It is tried again by itself.",
+  },
+  degraded: {
+    code: "CHECK_GIVEN_UP",
+    detail: "The check could not be started after several tries. The next save tries again.",
+  },
+};
+
 export interface RoomVerificationView {
   readonly verification: RoomVerification;
   readonly candidate: Candidate | null;
@@ -1336,6 +1515,12 @@ export async function roomVerificationView(
   db: Queryable,
   room: RoomRow,
   checks: Pick<RoomChecks, "configured"> | undefined,
+  /** What this server's line and scheduler hold for the room, and the session asking, if one is. */
+  {
+    turn,
+    trouble,
+    sessionId,
+  }: { turn?: Turn | undefined; trouble?: Trouble | undefined; sessionId?: string } = {},
 ): Promise<RoomVerificationView> {
   const fresh = await selectRoom(db, room);
   const presence = new Map(
@@ -1465,12 +1650,54 @@ export async function roomVerificationView(
                     ? "complete_failed"
                     : "incomplete";
   if (candidate?.setupReason) reasons.push(setupProblem(candidate.setupReason));
+  // Only while a check is owed: a scheduler in trouble says nothing against a finished one.
+  if (trouble !== undefined && (state === "pending" || state === "stale")) {
+    reasons.push(TROUBLE[trouble]);
+  }
   for (const x of candidate?.currency === "current" ? candidate.excluded : fresh.excluded) {
     reasons.push({ code: "EXCLUDED", detail: `${x.sessionId}: ${x.reason}` });
   }
 
+  const last = lastCompleted(attempts);
+  const covered = new Map(last?.included.map((c) => [c.sessionId, c]) ?? []);
+  /** Saved after what `last` covered: said only when it is known, never for being away. */
+  const savedSince = (p: ParticipantFacts) => {
+    const held = covered.get(p.sessionId)?.sequence;
+    if (blocked(p)) return true;
+    if (held !== undefined) return (p.latest?.sequence ?? held) > held;
+    // Not in that check at all: known to be later only if there was nothing then, or they joined.
+    const then = last?.excluded.find((x) => x.sessionId === p.sessionId);
+    return p.latest !== null && (then === undefined || then.reason === "no_snapshot");
+  };
   const verification: RoomVerification = {
     state,
+    // Never how many others wait: that is other companies' business.
+    check: turn === undefined ? null : { state: turn.state, since: turn.since.toISOString() },
+    lastCompleted:
+      last === null || last.recordedAt === null
+        ? null
+        : {
+            attemptId: last.attemptId,
+            ordinal: last.ordinal,
+            status: candidateStatus(
+              last.status as string,
+              last.excluded,
+            ) as NonNullable<RoomVerification["lastCompleted"]>["status"],
+            recordedAt: last.recordedAt.toISOString(),
+            currency: last.selectionDigest === fresh.digest ? "current" : "earlier",
+            covers: [...covered.keys()],
+            newer: fresh.facts
+              .filter((p) => fresh.required.includes(p.sessionId) && savedSince(p))
+              .map((p) => p.sessionId),
+          },
+    ...(sessionId !== undefined && {
+      finishCandidateId:
+        room.state === "open" &&
+        fresh.facts.some((p) => p.sessionId === sessionId && p.state === "active") &&
+        cannotFinish(fresh, last, sessionId) === null
+          ? (last?.attemptId ?? null)
+          : null,
+    }),
     reasons,
     required: [...fresh.required],
     candidate,
@@ -1574,14 +1801,10 @@ async function latestParticipant(
   return row === undefined ? null : { participant: row, roomId: row.room_id };
 }
 
-const notCurrent = (detail: string) =>
-  new CollabRefusal("CONFLICT", "the candidate is not the room's current complete candidate", [
-    detail,
-  ]);
-
 /**
- * finish (PLAN §7.10): only against the room's CURRENT, complete, passing candidate that includes
- * the caller's latest admitted snapshot; that exact snapshot becomes the retained contribution.
+ * finish (PLAN §7.10): only against the room's latest COMPLETED check, when it was complete,
+ * passed and holds the caller's newest work (`cannotFinish`); that exact snapshot becomes the
+ * retained contribution.
  * Ledgered under the room lock; the selection is recomputed inside that lock so no admission can
  * slip between the check and the pin. Claims are untouched (release and handoff are later scope).
  */
@@ -1645,45 +1868,22 @@ async function performFinish(
     throw new CollabRefusal("NOT_FOUND", "no such active participant in this room");
   }
   const candidateId = String(input.args["candidateId"]);
-  const cursor = await db.query<{ current_attempt_id: string | null }>(
-    "SELECT current_attempt_id FROM project_attempt_cursor WHERE project_id = $1",
-    [room.project_id],
-  );
-  if (cursor.rows[0]?.current_attempt_id !== candidateId) {
-    throw notCurrent(`NOT_CURRENT: ${candidateId} is not the room's current candidate`);
-  }
-  const attempt = await db.query<{
-    status: string | null;
-    selection_digest: string | null;
-    excluded: unknown[] | null;
-  }>(
-    `SELECT r.status, s.selection_digest, s.excluded
-       FROM attempts a
-       LEFT JOIN attempt_results r ON r.attempt_id = a.attempt_id
-       LEFT JOIN collab_candidate_selections s ON s.attempt_id = a.attempt_id
-      WHERE a.attempt_id = $1 AND a.project_id = $2`,
-    [candidateId, room.project_id],
-  );
-  const row = attempt.rows[0];
+  // Under the room lock: no admission, decision or result of this room lands between here and the
+  // pin, and this participant's heartbeats wait for the row taken above.
+  const last = lastCompleted(await storedAttempts(db, room, true));
   const fresh = await selectRoom(db, room);
-  if (row?.selection_digest !== fresh.digest) {
-    throw notCurrent("NOT_CURRENT: the room's contributions changed since this candidate");
+  const sessionId = wireId.participant(participant.id);
+  const refused =
+    last !== null && last.attemptId !== candidateId
+      ? {
+          message: "you cannot finish on this check",
+          detail: `NOT_CURRENT: ${candidateId} is not the room's latest finished check`,
+        }
+      : cannotFinish(fresh, last, sessionId);
+  if (refused !== null) {
+    throw new CollabRefusal("CONFLICT", refused.message, [refused.detail]);
   }
-  if ((row.excluded ?? []).length > 0) {
-    throw new CollabRefusal("CONFLICT", "the current candidate is incomplete", [
-      `INCOMPLETE: ${fresh.excluded.map((x) => `${x.sessionId} ${x.reason}`).join(", ")}`,
-    ]);
-  }
-  if (row.status !== "passed") {
-    throw new CollabRefusal("CONFLICT", "the current candidate has not passed", [
-      `NOT_PASSED: ${row.status ?? "pending"}`,
-    ]);
-  }
-  const self = fresh.included.find((c) => c.sessionId === wireId.participant(participant.id));
-  const facts = fresh.facts.find((p) => p.participantId === participant.id);
-  if (self === undefined || facts?.latest?.sequence !== self.sequence) {
-    throw notCurrent("NOT_CURRENT: the candidate does not include your latest admitted snapshot");
-  }
+  const self = fresh.included.find((c) => c.sessionId === sessionId) as Contribution;
 
   // The retained snapshot is the raw one; a view is derived from it and its recorded transfers.
   const finalHash = self.rawManifestHash ?? self.manifestHash;

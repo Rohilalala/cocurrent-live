@@ -80,7 +80,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = Object.freeze({
   plan: ({ pool }, actor, input) => planOperation(pool, actor, input),
   ack: ({ pool }, actor, input) => ackOperation(pool, actor, input),
   status: ({ pool, verification }, actor, input) =>
-    roomStatus(pool, actor, input, verification?.checks),
+    roomStatus(pool, actor, input, verification),
   finish: async ({ pool, verification }, actor, input) => {
     const outcome = await finishParticipant(pool, actor, input);
     if (verification !== undefined && outcome.data.replayed !== true) {
@@ -223,10 +223,10 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
         // capture_blocked reason). Until a client sends `cocurrent-features: capture-blocked`, its
         // answers keep that shape: the field is left out and the exclusion reads no_snapshot. The
         // selection itself never depends on this.
-        const announced = String(req.headers["cocurrent-features"] ?? "")
+        const features = String(req.headers["cocurrent-features"] ?? "")
           .split(",")
-          .map((f) => f.trim())
-          .includes("capture-blocked");
+          .map((f) => f.trim());
+        const announced = features.includes("capture-blocked");
         let outcome: OperationOutcome<unknown>;
         try {
           outcome = await handler(deps, actor, body as OperationInput);
@@ -263,6 +263,13 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
             "result failed validation",
           );
           return send(reply, operation, requestId, "INTERNAL", "internal error");
+        }
+        // Likewise the fields about the line and the last finished check.
+        if (operation === "status" && !features.includes("check-turns")) {
+          const v = (outcome.data as DataStatus).verification;
+          delete v?.check;
+          delete v?.lastCompleted;
+          delete v?.finishCandidateId;
         }
         if (operation === "status" && !announced) {
           const data = outcome.data as DataStatus;
