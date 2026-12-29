@@ -752,12 +752,14 @@ export class RoomSelectionSource implements SelectionSource {
   ): Promise<void> {
     await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [this.room.id]);
     // A check runs to its end, so its result can be about work that has moved on; say so.
-    const taken = await client.query<{ selection_digest: string }>(
-      "SELECT selection_digest FROM collab_candidate_selections WHERE attempt_id = $1",
+    const taken = await client.query<{ selection_digest: string; excluded: unknown[] }>(
+      "SELECT selection_digest, excluded FROM collab_candidate_selections WHERE attempt_id = $1",
       [result.attemptId],
     );
     const now = await selectRoom(client, await freshRoom(client, this.room.id));
     const of = taken.rows[0]?.selection_digest === now.digest ? "this room" : "earlier work";
+    // The same word `status` says: a pass that left someone out is `incomplete`.
+    const status = candidateStatus(result.status, taken.rows[0]?.excluded ?? []);
     const bumped = await client.query<{ revision: string }>(
       "UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1 RETURNING revision",
       [this.room.id],
@@ -767,8 +769,8 @@ export class RoomSelectionSource implements SelectionSource {
       audience: { kind: "all" },
       subjectRef: `candidate:${result.attemptId}`,
       revision: toSeq(bumped.rows[0]?.revision),
-      summary: `A verification result was recorded for ${of}: ${result.status}`.slice(0, 240),
-      payload: { attemptId: result.attemptId, status: result.status },
+      summary: `A verification result was recorded for ${of}: ${status}`.slice(0, 240),
+      payload: { attemptId: result.attemptId, status },
     });
   }
 
@@ -955,6 +957,12 @@ export class CollabVerification {
   /** Whether this room's check is running or waiting here, and since when. */
   turnOf(roomId: string): Turn | undefined {
     return this.turns.of(roomId);
+  }
+
+  /** Whether this room's check is failing to start: being retried, or given up for now. */
+  troubleOf(roomId: string): Trouble | undefined {
+    const state = this.schedulers.get(roomId)?.currentState().state;
+    return state === "retrying" || state === "degraded" ? state : undefined;
   }
 
   /** For /metrics. */
@@ -1213,7 +1221,16 @@ interface StoredAttempt {
   readonly excluded: { sessionId: string; reason: ExclusionReason }[];
 }
 
-async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttempt[]> {
+/**
+ * The room's checks, oldest first, without their output: no view shows it, and it is most of what
+ * is stored. `newestFinished`: only the latest one that has a result, without the result, which is
+ * all `finish` asks about while it holds the room.
+ */
+async function storedAttempts(
+  db: Queryable,
+  room: RoomRow,
+  newestFinished = false,
+): Promise<StoredAttempt[]> {
   const res = await db.query<{
     attempt_id: string;
     ordinal: string;
@@ -1229,14 +1246,15 @@ async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttem
     excluded: { sessionId: string; reason: ExclusionReason }[] | null;
   }>(
     `SELECT a.attempt_id, a.ordinal::text, a.created_at, a.candidate_digest, j.job,
-            r.status, r.recorded_at, r.result, r.projection, s.selection_digest, s.included,
-            s.excluded
+            r.status, r.recorded_at,
+            ${newestFinished ? "NULL AS result, NULL AS projection" : "r.result - 'logs' AS result, r.projection"},
+            s.selection_digest, s.included, s.excluded
        FROM attempts a
        JOIN runner_jobs j ON j.attempt_id = a.attempt_id
        LEFT JOIN attempt_results r ON r.attempt_id = a.attempt_id
        LEFT JOIN collab_candidate_selections s ON s.attempt_id = a.attempt_id
       WHERE a.project_id = $1
-      ORDER BY a.ordinal`,
+      ${newestFinished ? "AND r.attempt_id IS NOT NULL ORDER BY a.ordinal DESC LIMIT 1" : "ORDER BY a.ordinal"}`,
     [room.project_id],
   );
   const out: StoredAttempt[] = [];
@@ -1455,6 +1473,19 @@ function cannotFinish(
   return null;
 }
 
+type Trouble = "retrying" | "degraded";
+
+const TROUBLE: Readonly<Record<Trouble, BoundaryProblem>> = {
+  retrying: {
+    code: "CHECK_NOT_STARTED",
+    detail: "The check could not be started. It is tried again by itself.",
+  },
+  degraded: {
+    code: "CHECK_GIVEN_UP",
+    detail: "The check could not be started after several tries. The next save tries again.",
+  },
+};
+
 export interface RoomVerificationView {
   readonly verification: RoomVerification;
   readonly candidate: Candidate | null;
@@ -1481,8 +1512,12 @@ export async function roomVerificationView(
   db: Queryable,
   room: RoomRow,
   checks: Pick<RoomChecks, "configured" | "reachable" | "waiting"> | undefined,
-  /** What this server's line holds for the room, and the session asking, if one is. */
-  { turn, sessionId }: { turn?: Turn | undefined; sessionId?: string } = {},
+  /** What this server's line and scheduler hold for the room, and the session asking, if one is. */
+  {
+    turn,
+    trouble,
+    sessionId,
+  }: { turn?: Turn | undefined; trouble?: Trouble | undefined; sessionId?: string } = {},
 ): Promise<RoomVerificationView> {
   const fresh = await selectRoom(db, room);
   const presence = new Map(
@@ -1623,6 +1658,10 @@ export async function roomVerificationView(
                     ? "complete_failed"
                     : "incomplete";
   if (candidate?.setupReason) reasons.push(setupProblem(candidate.setupReason));
+  // Only while a check is owed: a scheduler in trouble says nothing against a finished one.
+  if (trouble !== undefined && (state === "pending" || state === "stale")) {
+    reasons.push(TROUBLE[trouble]);
+  }
   for (const x of candidate?.currency === "current" ? candidate.excluded : fresh.excluded) {
     reasons.push({ code: "EXCLUDED", detail: `${x.sessionId}: ${x.reason}` });
   }
@@ -1842,7 +1881,7 @@ async function performFinish(
   const candidateId = String(input.args["candidateId"]);
   // Under the room lock: no admission, decision or result of this room lands between here and the
   // pin, and this participant's heartbeats wait for the row taken above.
-  const last = lastCompleted(await storedAttempts(db, room));
+  const last = lastCompleted(await storedAttempts(db, room, true));
   const fresh = await selectRoom(db, room);
   const sessionId = wireId.participant(participant.id);
   const refused =
