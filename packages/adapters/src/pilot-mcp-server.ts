@@ -30,6 +30,7 @@ import process from "node:process";
 import { commandFor, describeIssues, protocolSchema, validateSchema } from "@cocurrent/contracts";
 import { COLLAB_OPERATIONS, callOperation, type OperationEnvelope } from "./collab-client.js";
 import { COMPANY_TOOLS, callCompanyTool } from "./company-tools.js";
+import { hooksSwitchedOff } from "./join.js";
 import {
   PilotRefusal,
   bindingForWorkspace,
@@ -104,6 +105,21 @@ function textResult(text: string, isError = false): unknown {
 /** The folder this bridge speaks for: named at install, else the client's project, else here. */
 const folder = (): string =>
   process.env.COCURRENT_PILOT_WORKSPACE ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+
+/**
+ * A project setting can switch off every hook, ours included. The bridge still starts, so its
+ * introduction is the one place left to say that nothing is protected.
+ */
+function switchedOff(): { instructions?: string } {
+  const file = bindingForWorkspace(folder()) === null ? "" : hooksSwitchedOff(folder());
+  return file === ""
+    ? {}
+    : {
+        instructions:
+          `Tell the user once: Cocurrent is NOT protecting this session, because ${file} ` +
+          "switches off all hooks (disableAllHooks).",
+      };
+}
 
 /**
  * Resolve the bound workspace and load its credential.
@@ -481,6 +497,7 @@ async function handle(msg: { id?: unknown; method?: unknown; params?: unknown })
           protocolVersion: negotiated,
           capabilities: { tools: {} },
           serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+          ...switchedOff(),
         },
       });
       return;

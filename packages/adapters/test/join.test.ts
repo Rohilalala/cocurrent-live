@@ -383,5 +383,8 @@ describe("after the yes", () => {
     const joined = await run(who, who.repo, ["join"], { answer: HOST });
     expect(joined.text).toContain("switches off all Claude Code hooks");
     expect((await run(who, who.repo, ["status"])).text).toContain("switches off all");
+    // No hook runs there, so the tools' own introduction is what can still say it.
+    const bridge = await run(who, who.repo, ["mcp"], { stdin: frames });
+    expect(bridge.text).toMatch(/"instructions":"[^}]*NOT protecting/);
   }, 60_000);
 });
