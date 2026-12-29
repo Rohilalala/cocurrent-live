@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sameDeclaration } from "../src/analyze.js";
 import { analyzePair, loadLanguages, Workspace } from "../src/index.js";
 
 const made: string[] = [];
@@ -148,6 +149,11 @@ describe("names that are not really gone", () => {
     expect(renamedTo(RENAMED)).toBe("fetchUser");
     expect(renamedTo(USER.replace("function getUser(id: string) {\n  return { id };", "function fetchUser(id: string) {\n  return { id: id.trim() };"))).toBeUndefined();
     expect(renamedTo(`${RENAMED}\nexport function loadUser(id: string) {\n  return { id };\n}\n`)).toBeUndefined();
+  });
+
+  it("a name that is not a plain identifier is never a rename, and nothing throws", () => {
+    const before = 'export class C {\n  "(((" () {}\n}\n';
+    expect(sameDeclaration("u.ts", before, before.replace("(((", ")))"))("C.(((", "C.)))")).toBe(false);
   });
 
   it("a recursive function keeps its new name", () => {
