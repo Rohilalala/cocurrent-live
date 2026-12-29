@@ -595,6 +595,8 @@ export async function imageViolation(
   const [imagePlatform = '', config = ''] = image.stdout.toString('utf8').trim().split(/ (.*)/s);
   const reason = daemon.status !== 0 || image.status !== 0
     ? 'Docker or the check image is not available on the server; the operator needs to start Docker and load the image'
+      // The classic image store gives a locally built image no digest to be found by.
+      + (daemon.status === 0 ? " (one built there is found by its ID only with Docker's containerd image store)" : '')
     : demoRuntimeViolation(platform, daemon.stdout.toString('utf8'), imagePlatform)
       // A declared volume is a writable disk inside an otherwise read-only container.
       ?? (declaresVolume(config)

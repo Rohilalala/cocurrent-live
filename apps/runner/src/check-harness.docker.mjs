@@ -712,6 +712,12 @@ describe('the runner refuses what would loosen the container (real Docker)', () 
     }
   });
 
+  test('an image the server cannot find by its digest', async () => {
+    const result = await check({}, { image: `cocurrent-absent@sha256:${'0'.repeat(64)}` });
+    assert.equal(result.status, 'setup_required', result.logs);
+    assert.match(result.setupReason, /load the image.*built there.*containerd image store/);
+  });
+
   test('a check for a platform the server does not run', async () => {
     const result = await check({}, { limits: { platform: 'linux/amd64' } });
     assert.equal(result.status, 'setup_required');

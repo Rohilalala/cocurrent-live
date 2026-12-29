@@ -704,7 +704,7 @@ describe('what was saved is what is checked, or nothing is', () => {
     assert.equal(result.status, 'passed', result.setupReason);
   });
 
-  test('a starting commit that lists a name twice, or as a file and a folder, is refused', async () => {
+  test('a starting commit that lists a name twice, as a file and a folder, or unstorably is refused', async () => {
     const dir = path.join(SCRATCH, 'crafted');
     execFileSync('git', ['init', '-q', dir]);
     const store = path.join(dir, '.git');
@@ -713,6 +713,9 @@ describe('what was saved is what is checked, or nothing is', () => {
     for (const [records, reason] of [
       [[treeRecord('100644', 'f', one), treeRecord('100644', 'f', writeBlob(store, Buffer.from('3\n')))], /starting commit lists f twice/],
       [[treeRecord('100644', 'a', one), treeRecord('40000', 'a', inner)], /starting commit holds a/],
+      // Names Git will not have in an index, the last only where HFS is protected.
+      [[treeRecord('100644', 'git~1', one)], /starting commit holds git~1, which Git cannot store; whoever maintains/],
+      [[treeRecord('40000', '.g\u200cit', inner)], /starting commit holds \.g\\u\{200C\}it\/z, which Git cannot store/],
     ]) {
       const tree = writeTree(store, records, { literally: true });
       const baseCommit = execFileSync('git', ['--git-dir', store, '-c', 'user.name=t', '-c', 'user.email=t@t',

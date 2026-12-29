@@ -17,9 +17,8 @@ import type { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { candidateDigest, signManifest, type CheckProfile } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
-import { CollabVerification } from "../src/collab/verification.js";
 import type { RoomRunner } from "../src/collab/checks.js";
-import { testChecks } from "./support/checks.js";
+import { CollabVerification } from "../src/collab/verification.js";
 import { expireData } from "../src/expire-cli.js";
 import { createStorage, type Storage } from "../src/pilot/storage.js";
 import { registerPilot } from "../src/pilot/routes.js";
@@ -37,6 +36,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 // @ts-expect-error untyped companion module
 import { runCompanion } from "../../companion/src/companion.mjs";
 
