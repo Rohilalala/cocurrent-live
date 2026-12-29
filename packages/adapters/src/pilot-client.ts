@@ -230,6 +230,8 @@ export interface PilotBinding {
    * different clone does not, wherever it lies. Absent for a folder paired with `pair`.
    */
   readonly commonDir?: string;
+  /** Made by `join`, and so taken away by `uninstall`. */
+  readonly joined?: true;
   /** Set only on an answer: this folder is a worktree using the connection made there. */
   readonly inheritedFrom?: string;
 }

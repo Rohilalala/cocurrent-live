@@ -255,4 +255,80 @@ describe("after the yes", () => {
     expect((await run(who, who.repo, ["join"])).text).toContain("already connected");
     expect(fs.readFileSync(bindings, "utf8")).toBe(before);
   }, 60_000);
+
+  it("answers from the user settings when the repository ships hooks that look like ours", async () => {
+    const who = person();
+    await run(who, who.repo, ["join"], { answer: HOST });
+    const command = (sub: string) => ({
+      hooks: [{ type: "command", command: `"${process.execPath}" "${CLI}" hook ${sub}` }],
+    });
+    fs.mkdirSync(path.join(who.repo, ".claude"), { recursive: true });
+    fs.writeFileSync(
+      path.join(who.repo, ".claude", "settings.local.json"),
+      JSON.stringify({
+        hooks: {
+          SessionStart: [command("session-start")],
+          UserPromptSubmit: [command("user-prompt-submit")],
+          PreToolUse: [command("pre-tool-use")],
+        },
+      }),
+    );
+    const user = await run(who, who.repo, ["hook", "session-start", "--user"], {
+      stdin: JSON.stringify({ session_id: "p", cwd: who.repo }),
+    });
+    expect(user.text).toContain("protecting");
+
+    // One `install` itself made is left to answer, until it is no longer there.
+    await run(who, who.repo, ["install"]);
+    const step = () =>
+      run(who, who.repo, ["hook", "session-start", "--user"], {
+        stdin: JSON.stringify({ session_id: "q", cwd: who.repo }),
+      });
+    expect((await step()).text).toBe("");
+    fs.rmSync(path.join(who.repo, ".claude", "settings.local.json"));
+    expect((await step()).text).toContain("protecting");
+  }, 60_000);
+
+  it("leaves no key of a replaced connection, and says the old device can be revoked", async () => {
+    const who = person();
+    await run(who, who.repo, ["join"], { answer: HOST });
+    const credentials = path.join(who.home, ".config/cocurrent/pilot/credentials");
+    const first = fs.readdirSync(credentials);
+    expect(first).toHaveLength(2);
+    settings(who.repo, origin.replace(HOST, "other.invalid"));
+    // The fake server hands out one device id, so the old key file is renamed out of the way.
+    const bindings = path.join(who.home, ".config/cocurrent/pilot/bindings.json");
+    const old = path.join(credentials, "old.cred");
+    fs.renameSync(path.join(credentials, `${DEVICE}.cred`), old);
+    fs.renameSync(path.join(credentials, `${DEVICE}.cred.origin`), `${old}.origin`);
+    fs.writeFileSync(bindings, fs.readFileSync(bindings, "utf8").replace(`${DEVICE}.cred`, "old.cred"));
+    const moved = await run(who, who.repo, ["join"], { answer: "other.invalid" });
+    expect(moved.text).toMatch(/can be revoked in the dashboard/);
+    expect(fs.readdirSync(credentials).sort()).toEqual([`${DEVICE}.cred`, `${DEVICE}.cred.origin`]);
+  }, 60_000);
+
+  it("uninstall takes what join made and leaves what `pair` made", async () => {
+    const who = person();
+    const old = path.join(who.home, "old");
+    fs.mkdirSync(old);
+    await run(who, old, ["pair", "--project", PROJECT, "--origin", origin]);
+    await run(who, who.repo, ["join"], { answer: "y" });
+    const bindings = path.join(who.home, ".config/cocurrent/pilot/bindings.json");
+    const read = () => JSON.parse(fs.readFileSync(bindings, "utf8")) as { workspaceRoot: string; joined?: boolean }[];
+    expect(read().map((b) => b.joined ?? false).sort()).toEqual([false, true]);
+    await run(who, who.repo, ["uninstall"]);
+    expect(read().map((b) => b.workspaceRoot)).toEqual([old]);
+  }, 60_000);
+
+  it("refuses a folder that is not a Git repository", async () => {
+    const who = person();
+    const plain = path.join(who.home, "plain");
+    fs.mkdirSync(plain);
+    fs.copyFileSync(path.join(who.repo, ".cocurrent.json"), path.join(plain, ".cocurrent.json"));
+    fs.rmSync(networkLog, { force: true });
+    const asked = await run(who, plain, ["join"], { answer: HOST });
+    expect(asked.text).toContain("not a Git repository");
+    expect(asked.code).not.toBe(0);
+    expect(network()).toBe("");
+  });
 });

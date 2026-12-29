@@ -1,6 +1,5 @@
 /**
- * What a folder says about itself, read with plain file reads only: no Git command is run in a
- * folder nobody has accepted yet, and nothing here reaches the network.
+ * What a repository says about itself, read as a plain file: nothing here reaches the network.
  *
  * `.cocurrent.json` at the repository root is written by whoever wrote the repository. It names a
  * server and a project and can do nothing else; an accepted connection lives outside the
@@ -9,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { gitFolder, real } from "./git-folder.js";
+import { real, repositoryTop } from "./git-folder.js";
 import { PilotRefusal, canonicalServerOrigin } from "./pilot-client.js";
 
 export const SETTINGS_FILE = ".cocurrent.json";
@@ -26,7 +25,7 @@ const refused = (why: string): PilotRefusal =>
 
 /** The repository's settings file, null where there is none, and a refusal for anything odd. */
 export function readSettingsFile(dir: string): ProjectSettings | null {
-  const file = path.join(gitFolder(dir)?.top ?? real(dir), SETTINGS_FILE);
+  const file = path.join(repositoryTop(dir) ?? real(dir), SETTINGS_FILE);
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(file);

@@ -33,6 +33,7 @@ import {
   sessionKeyFor,
   writeBindings,
   writeCredential,
+  writeSecretFile,
   writeSessionState,
   type PilotBinding,
   type PilotSnapshot,
@@ -160,7 +161,7 @@ function loadBound(cwd: string): { binding: PilotBinding; http: PilotHttpOptions
  */
 async function commandPair(
   argv: readonly string[],
-  joined?: { commonDir: string | undefined },
+  joined?: { commonDir: string },
 ): Promise<number> {
   const originRaw =
     flag(argv, "origin") ?? process.env.COCURRENT_PILOT_ORIGIN ?? "http://127.0.0.1:14317";
@@ -254,17 +255,23 @@ async function commandPair(
       deviceName: status.deviceName,
       credentialFile,
       pairedAt: new Date().toISOString(),
-      ...(joined?.commonDir === undefined ? {} : { commonDir: joined.commonDir }),
+      ...(joined === undefined ? {} : { commonDir: joined.commonDir, joined: true as const }),
     };
-    writeBindings([
-      // A clone that is moved to another server leaves no worktree of it on the old one.
-      ...readBindings().filter(
-        (entry) =>
-          entry.workspaceRoot !== workspace &&
-          (entry.commonDir === undefined || entry.commonDir !== joined?.commonDir),
-      ),
-      binding,
-    ]);
+    const before = readBindings();
+    // A clone that is moved to another server leaves no worktree of it on the old one.
+    const kept = before.filter(
+      (entry) =>
+        entry.workspaceRoot !== workspace &&
+        (entry.commonDir === undefined || entry.commonDir !== joined?.commonDir),
+    );
+    writeBindings([...kept, binding]);
+    // A replaced connection leaves no key behind.
+    for (const old of before.filter((entry) => !kept.includes(entry))) {
+      if ([...kept, binding].some((entry) => entry.credentialFile === old.credentialFile)) continue;
+      fs.rmSync(old.credentialFile, { force: true });
+      fs.rmSync(`${old.credentialFile}.origin`, { force: true });
+      out(`  The old device ${old.deviceName} on ${old.origin} can be revoked in the dashboard.`);
+    }
 
     out(`  Approved. This device is now paired to project ${status.projectName}.`);
     out(`  Workspace bound: ${workspace}`);
@@ -724,14 +731,49 @@ const INSTALLED_HOOKS: readonly (readonly [string, string, number])[] = [
 /** What a Codex hook command adds so its session events say Codex; a Claude hook adds nothing. */
 const CODEX_HOOK_ARGS = ["--client", "codex"] as const;
 
-/** Whether this workspace has hooks of its own, written by `install`. */
+/** The hooks `install` wrote into a workspace, as we remember them ourselves. */
+interface WorkspaceInstall {
+  readonly file: string;
+  /** The runtime and script the hooks start, and the commands written. */
+  readonly needs: readonly string[];
+  readonly commands: readonly string[];
+}
+
+const workspaceInstalls = (): string => path.join(pilotHome(), "workspace-installs.json");
+
+function readWorkspaceInstalls(): WorkspaceInstall[] {
+  try {
+    return JSON.parse(fs.readFileSync(workspaceInstalls(), "utf8")) as WorkspaceInstall[];
+  } catch {
+    return [];
+  }
+}
+
+function recordWorkspaceInstall(file: string, selfPath: string): void {
+  const commands = HOOKS.flatMap(([event]) => hookCommands(readJsonFile(file), event)).filter((c) =>
+    c.includes(HOOK_MARKER),
+  );
+  const install = { file, needs: [process.execPath, selfPath], commands };
+  writeSecretFile(
+    workspaceInstalls(),
+    JSON.stringify([...readWorkspaceInstalls().filter((i) => i.file !== file), install]),
+  );
+}
+
+/**
+ * Whether hooks `install` wrote in this workspace are still there to answer. Only our own record
+ * counts: a repository can ship a settings file that looks like ours. Whenever in doubt the
+ * user-level hook answers too, and the session store keeps it from being said twice.
+ */
 function installedInWorkspace(workspace: string, client: PilotClientLabel): boolean {
   const file =
     client === "codex"
-      ? path.join(workspace, ".codex", "hooks.json")
-      : path.join(workspace, ".claude", "settings.local.json");
-  const health = hooksInstalledIn(file, HOOKS, client === "codex" ? CODEX_HOOK_ARGS : []);
-  return health !== "missing";
+      ? path.join(canonicalRoot(workspace), ".codex", "hooks.json")
+      : path.join(canonicalRoot(workspace), ".claude", "settings.local.json");
+  const install = readWorkspaceInstalls().find((i) => i.file === file);
+  if (install === undefined || !install.needs.every(existingFile)) return false;
+  const there = HOOKS.flatMap(([event]) => hookCommands(readJsonFile(file), event));
+  return install.commands.length > 0 && install.commands.every((c) => there.includes(c));
 }
 
 /** Replace this installer's entry for one event, keeping every unrelated hook. */
@@ -783,6 +825,7 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
     replaceHook(hooks, event, `${runner} hook ${sub} ${CODEX_HOOK_ARGS.join(" ")}`, timeout);
   config.hooks = hooks;
   fs.writeFileSync(hooksFile, `${JSON.stringify(config, null, 2)}\n`);
+  recordWorkspaceInstall(hooksFile, selfPath);
 
   const tomlFile = path.join(codexDir, "config.toml");
   backup(tomlFile);
@@ -1579,6 +1622,7 @@ function commandInstall(argv: readonly string[]): number {
   replaceHook(hooks, "SessionEnd", `${runner} hook session-end`, 5);
   settings.hooks = hooks;
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
+  recordWorkspaceInstall(settingsFile, selfPath);
 
   /* MCP ---------------------------------------------------------------- */
   const mcpFile = path.join(workspace, ".mcp.json");

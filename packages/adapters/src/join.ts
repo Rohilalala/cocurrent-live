@@ -80,12 +80,12 @@ export function commandSetup(): number {
 export function commandUninstall(): number {
   const failed = revert();
   // Connections made with `join` go; folders paired the old way are left as they were.
-  const joined = readBindings().filter((b) => b.commonDir !== undefined);
+  const joined = readBindings().filter((b) => b.joined === true);
   for (const binding of joined) {
     fs.rmSync(binding.credentialFile, { force: true });
     fs.rmSync(`${binding.credentialFile}.origin`, { force: true });
   }
-  writeBindings(readBindings().filter((b) => b.commonDir === undefined));
+  writeBindings(readBindings().filter((b) => b.joined !== true));
   for (const file of failed) out(`Could not undo ${file}: remove the cocurrent-pilot entries by hand.`);
   if (failed.length > 0) return 1;
 
@@ -117,13 +117,18 @@ export type Pair = (connection: {
   origin: string;
   project: string;
   workspace: string;
-  commonDir: string | undefined;
+  commonDir: string;
 }) => Promise<number>;
 
 export async function commandJoin(argv: readonly string[], pair: Pair): Promise<number> {
   const cwd = canonicalRoot(flag(argv, "workspace") ?? process.cwd());
   const git = gitFolder(cwd);
-  const workspace = git?.top ?? cwd;
+  if (git === null) {
+    out("This folder is not a Git repository (or is one in a way Cocurrent does not accept), so");
+    out("Cocurrent cannot see what changes in it. Run join inside your project's clone.");
+    return 1;
+  }
+  const workspace = git.top;
   const bound = bindingForWorkspace(workspace);
   const typedServer = flag(argv, "server");
 
@@ -183,7 +188,7 @@ export async function commandJoin(argv: readonly string[], pair: Pair): Promise<
     return 1;
   }
 
-  const paired = await pair({ origin: server, project, workspace, commonDir: git?.common });
+  const paired = await pair({ origin: server, project, workspace, commonDir: git.common });
   if (paired !== 0) return paired;
   apply(changes);
   out("");

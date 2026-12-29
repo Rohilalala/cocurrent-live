@@ -1,57 +1,98 @@
 /**
- * Which clone a folder belongs to, from plain file reads only: no Git command is run in a folder
- * nobody has accepted yet.
+ * Which clone a folder belongs to. It is Git that reads `.git`, never us: a reading of our own
+ * that differed from Git's would let a folder borrow another clone's approval.
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-/** A file's text, or null. Links are not followed and nothing large is read. */
-function smallFile(file: string): string | null {
-  try {
-    const stat = fs.lstatSync(file);
-    return stat.isFile() && stat.size <= 4096 ? fs.readFileSync(file, "utf8") : null;
-  } catch {
-    return null;
-  }
-}
-
+/** The path as the disk spells it, so two spellings of one folder compare equal. */
 export function real(file: string): string {
   try {
-    return fs.realpathSync(file);
+    return fs.realpathSync.native(file);
   } catch {
     return path.resolve(file);
   }
 }
 
 /**
- * The working folder `dir` is in and the Git directory its clone shares. A linked worktree counts
- * as its clone only when the clone names it back: a `.git` file alone is something anybody can
- * write, and it must not borrow another clone's connection.
+ * Git with nothing of the caller's: no `GIT_DIR` that names another repository, no settings of the
+ * system or the person. The same environment as the companion's (apps/companion/proof/lib/git.mjs).
+ */
+function git(cwd: string, args: readonly string[]): string[] | null {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: process.env.HOME ?? "/nonexistent",
+        LANG: "C",
+        LC_ALL: "C",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_OPTIONAL_LOCKS: "0",
+      },
+      encoding: "utf8",
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split("\n")
+      .filter((line) => line !== "");
+  } catch {
+    return null;
+  }
+}
+
+/** The nearest folder at or above `dir` that has a `.git` entry of any kind. */
+export function repositoryTop(dir: string): string | null {
+  for (let at = real(dir); ; at = path.dirname(at)) {
+    try {
+      fs.lstatSync(path.join(at, ".git"));
+      return at;
+    } catch {
+      if (path.dirname(at) === at) return null;
+    }
+  }
+}
+
+/**
+ * The working folder `dir` is in and the Git directory its clone shares, or null for "not one that
+ * can be approved". The nearest `.git` entry decides and nothing above it is looked at when Git
+ * does not accept it. A `.git` file is something anybody can write, so beyond Git's answer the
+ * other side has to name this folder back: a linked worktree's registry, a submodule's
+ * `core.worktree`. A linked `.git` and a separate Git directory are not accepted.
  */
 export function gitFolder(dir: string): { top: string; common: string } | null {
-  for (let top = real(dir); ; top = path.dirname(top)) {
-    const dot = path.join(top, ".git");
-    let stat: fs.Stats | null = null;
-    try {
-      stat = fs.lstatSync(dot);
-    } catch {
-      /* none here: look above */
-    }
-    if (stat?.isDirectory() === true) return { top, common: dot };
-    if (stat?.isFile() === true) {
-      const named = /^gitdir: (.+)$/m.exec(smallFile(dot) ?? "")?.[1]?.trim();
-      if (named === undefined) return { top, common: dot };
-      const gitDir = real(path.resolve(top, named));
-      const shared = smallFile(path.join(gitDir, "commondir"))?.trim();
-      const back = smallFile(path.join(gitDir, "gitdir"))?.trim();
-      const linked =
-        shared !== undefined &&
-        back !== undefined &&
-        real(path.resolve(gitDir, back)) === dot &&
-        path.basename(path.dirname(gitDir)) === "worktrees" &&
-        real(path.resolve(gitDir, shared)) === path.dirname(path.dirname(gitDir));
-      return { top, common: linked ? path.dirname(path.dirname(gitDir)) : dot };
-    }
-    if (path.dirname(top) === top) return null;
+  const top = repositoryTop(dir);
+  if (top === null) return null;
+  const dot = path.join(top, ".git");
+  const stat = fs.lstatSync(dot);
+  if (!stat.isDirectory() && !stat.isFile()) return null;
+  const answer = git(real(dir), [
+    "rev-parse",
+    "--path-format=absolute",
+    "--show-toplevel",
+    "--git-dir",
+    "--git-common-dir",
+  ]);
+  if (answer?.length !== 3) return null;
+  const [shown, gitDir, common] = answer.map(real) as [string, string, string];
+  if (shown !== top) return null;
+  if (stat.isDirectory()) return gitDir === dot && common === dot ? { top, common } : null;
+  if (gitDir === common) {
+    const named = git(top, ["config", "--file", path.join(common, "config"), "--get", "core.worktree"]);
+    const back = named?.[0];
+    return back !== undefined && real(path.resolve(common, back)) === top ? { top, common } : null;
   }
+  let back: string;
+  try {
+    back = fs.readFileSync(path.join(gitDir, "gitdir"), "utf8").trim();
+  } catch {
+    return null;
+  }
+  const registered =
+    path.dirname(gitDir) === path.join(common, "worktrees") &&
+    real(path.resolve(gitDir, back)) === dot;
+  return registered ? { top, common } : null;
 }
