@@ -115,8 +115,11 @@ export interface RoomChecks {
    * the folder as a whole (it may hold only what is listed), or null.
    */
   harness(pilotProjectId: string): Promise<{ files: HarnessFile[]; folder: string | null }>;
-  /** The newest commits of the project's baseline branch, newest first; [] when unreadable. */
-  commits(pilotProjectId: string): Promise<BranchCommit[]>;
+  /**
+   * The newest commits of the project's baseline branch, newest first; [] for a repository with no
+   * commit at all, null when the branch cannot be read.
+   */
+  commits(pilotProjectId: string): Promise<BranchCommit[] | null>;
   /** A commit by full hash, from memory once seen: its hash, subject and time never change. */
   commit(pilotProjectId: string, commit: string): Promise<BranchCommit | null>;
   /** The same, and whether it is on the baseline branch now; asked when a room is pinned. */
@@ -652,7 +655,11 @@ export function createRoomChecks(
     async commits(pilotProjectId) {
       const entry = byProject.get(pilotProjectId)?.entry;
       if (entry === undefined) return [];
-      return log(entry.baselineRepository, entry.baselineRef, COMMITS_LISTED);
+      const found = await log(entry.baselineRepository, entry.baselineRef, COMMITS_LISTED);
+      if (found.length > 0) return found;
+      // Empty only for a repository with no commit at all; else the branch cannot be read just now.
+      const any = await git(entry.baselineRepository, ["rev-list", "--max-count=1", "--all"]);
+      return any.code === 0 && any.stdout === "" ? [] : null;
     },
 
     async commit(pilotProjectId, commit) {

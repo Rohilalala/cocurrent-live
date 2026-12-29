@@ -113,6 +113,8 @@ export function problem(error: ApiError): string {
       return "This room is closed.";
     case "CHECKS_UNREACHABLE":
       return "The server's checks service isn't reachable. Try again in a moment; if it stays so, the person who runs the server starts it again.";
+    case "BRANCH_UNREADABLE":
+      return "The project's starting branch can't be read, so no room can start with its check. Try again in a moment; if it stays so, the person who runs the server looks at the starting repository.";
     case "CHECKS_NOT_CONFIGURED":
       return "No check is configured for this project.";
     case "CHECK_NOT_APPROVED":

@@ -30,6 +30,19 @@ export class ChecksUnreachable extends PilotError {
   }
 }
 
+/** The starting branch gave no commit, though the repository should have one. */
+export class BranchUnreadable extends PilotError {
+  constructor() {
+    super(
+      "CONFLICT",
+      "the project's starting branch cannot be read, so a room would open without its check; " +
+        "try again in a moment, and if it stays so the person who runs the server looks at the " +
+        "starting repository and its branch",
+      ["BRANCH_UNREADABLE"],
+    );
+  }
+}
+
 const of = (project: string) => `/projects/${encodeURIComponent(project)}`;
 
 /** Read through a call: the caller changes it at any time, which narrowing cannot know. */

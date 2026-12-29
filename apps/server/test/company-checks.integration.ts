@@ -897,8 +897,29 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       checksOf([{ ...a.entry, profile: { ...a.entry.profile, profileId: "profile.a2" } }]),
     );
     expect(await reason(changed)).toBe("changed");
-    const gone = await serve(checksOf([{ ...a.entry, baselineRef: "refs/heads/gone" }]));
-    expect(await reason(gone)).toBe("no_commit");
+    // A repository that holds no commit at all yet: there is nothing to check against.
+    const empty = realpathSync(mkdtempSync(join(tmpdir(), "cc012-empty-")));
+    execFileSync("git", ["-C", empty, "init", "--quiet", "--initial-branch=main"], { env: GIT_ENV });
+    const unborn = await serve(checksOf([{ ...a.entry, baselineRepository: empty }]));
+    expect(await reason(unborn)).toBe("no_commit");
+  });
+
+  test("an approved check whose branch cannot be read opens no room at all, and says what to do", async () => {
+    await approve();
+    const rooms = async () => (await pool.query("SELECT 1 FROM collab_rooms")).rowCount;
+    const before = await rooms();
+    for (const unreadable of [
+      { baselineRef: "refs/heads/gone" },
+      { baselineRepository: `${a.repository}.moved` },
+    ]) {
+      const at = await serve(checksOf([{ ...a.entry, ...unreadable }]));
+      const made = await openRoom({}, at);
+      expect([made.status, made.error.details]).toEqual([409, ["BRANCH_UNREADABLE"]]);
+      expect(made.error.message).toMatch(/starting branch cannot be read.*try again.*operator|server/);
+      // The list of commits says the same, never an empty one.
+      expect((await as("pm", "GET", `${P()}/checks/commits`, undefined, at)).status).toBe(409);
+    }
+    expect(await rooms()).toBe(before);
   });
 
   test("opening while the approval is being committed waits for it and is pinned", async () => {
@@ -954,7 +975,7 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       "COMMIT_NOT_ON_BRANCH",
     ]);
     const gone = await serve(checksOf([{ ...a.entry, baselineRef: "refs/heads/gone" }]));
-    expect(refused(await pin(id, {}, gone))).toEqual([409, "COMMIT_NOT_ON_BRANCH"]);
+    expect(refused(await pin(id, {}, gone))).toEqual([409, "BRANCH_UNREADABLE"]);
     expect((await pin(id, { extra: 1 })).status).toBe(400);
     expect(await roomRow(id)).toEqual({ epoch_id: null, base_commit: null, profile_id: null });
 
