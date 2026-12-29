@@ -342,7 +342,7 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     await runtime.recordResult(await resultFor(second, "failed"));
     expect(news(await after())).toEqual([
       true,
-      ["candidate.updated: A verification result was recorded for this room: failed"],
+      ["candidate.updated: A verification result was recorded for this room: failed; status tells why"],
     ]);
     // A new session is told by the state itself.
     expect((await read("afterSeq=0&state=full")).stable.renderedContext).toContain(
