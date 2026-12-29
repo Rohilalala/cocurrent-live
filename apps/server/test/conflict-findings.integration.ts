@@ -595,6 +595,23 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     expect((await told(r.priya, r.ws)).filter((t) => t.startsWith("Cleared"))).toEqual([]);
   });
 
+  test("a renamed name that landed is not cleared: the other's call is now really broken", async () => {
+    const r = await renamed();
+    // Priya pushed, Arjun pulled: her file is his too, and his page still calls the old name.
+    await save(r.priya, r.ws, { "src/user.ts": [USER, RENAMED], "src/x.ts": [null, "export {};\n"] }, { changes: ["src/x.ts"] });
+    await save(r.arjun, r.ws, { "src/page.ts": [null, CALLER], "src/user.ts": [USER, RENAMED] }, { changes: ["src/page.ts"] });
+    expect(await findings(r.id)).toEqual([{ kind: "name", announced: true, resolved: false }]);
+  });
+
+  test("a version both had is kept however many versions follow it", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(LINES_A));
+    await save(r.arjun, r.ws, lines(LINES_A));
+    for (let i = 0; i < 52; i += 1) await save(r.arjun, r.ws, lines(`${LINES_A}// ${String(i)}\n`));
+    await save(r.arjun, r.ws, lines(LINES_A.replace("a: 1", "a: 9")));
+    expect(await told(r.arjun, r.ws)).toEqual([]);
+  }, 120_000);
+
   test("a method that is gone is not spoken: whose it was is not known", async () => {
     const r = await newRoom();
     const py = "class User:\n    def save(self):\n        return 1\n";

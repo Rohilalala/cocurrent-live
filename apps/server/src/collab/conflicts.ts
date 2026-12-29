@@ -195,9 +195,12 @@ export function registerConflictRoutes(
             );
             await db.query(
               `DELETE FROM collab_versions v USING (
-                 SELECT path, saved, row_number() OVER (PARTITION BY path ORDER BY seen_at DESC, sequence DESC) AS n
+                 SELECT path, saved, row_number() OVER (PARTITION BY path ORDER BY sequence DESC) AS n
                    FROM collab_versions WHERE room_id = $1 AND participant_id = $2 AND path = ANY ($3::text[])) o
-               WHERE v.room_id = $1 AND v.participant_id = $2 AND v.path = o.path AND v.saved = o.saved AND o.n > $4`,
+               WHERE v.room_id = $1 AND v.participant_id = $2 AND v.path = o.path AND v.saved = o.saved AND o.n > $4
+                 -- Never a version someone else also had: two are compared from it.
+                 AND NOT EXISTS (SELECT 1 FROM collab_versions x WHERE x.room_id = v.room_id
+                                    AND x.participant_id <> v.participant_id AND x.path = v.path AND x.saved = v.saved)`,
               [room.id, participant.id, versions.map((f) => f.path), VERSIONS],
             );
           }
@@ -825,7 +828,9 @@ export class CollabConflicts {
       for (const row of open.rows) {
         const files = row.kind === "lines" ? [row.cause_file] : [row.cause_file, row.effect_file];
         const now = sidesOf(files, a, b);
-        const gone = fate(row.sides, now, a, b);
+        const became = fate(row.sides, now, a, b);
+        // A gone name that landed is still called: the other's code is now broken, not fixed.
+        const gone = became === "landed" && row.kind === "name" ? "unknown" : became;
         // Not found again, but nothing shows it was put right: silence clears nothing.
         if (unjudged === null || files.some((f) => unjudged.has(f)) || gone === "unknown") {
           await db.query(
