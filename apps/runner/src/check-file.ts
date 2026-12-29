@@ -142,21 +142,6 @@ export interface Unchecked {
   readonly replaced?: PathList;
 }
 
-/** Saved paths, at most 20 of them named, each with the sessions that saved it. */
-export interface PathList {
-  readonly paths: readonly { readonly path: string; readonly sessions: readonly string[] }[];
-  /** How many there are, named or not. */
-  readonly count: number;
-}
-
-/** What a run did not take from the saved work. */
-export interface Unchecked {
-  /** Saved, changed or deleted by a participant and neither checked nor said to need no check. */
-  readonly leftOut?: PathList;
-  /** Saved by a participant where the operator has a protected file, which was used instead. */
-  readonly replaced?: PathList;
-}
-
 /** A path and every folder above it. */
 function* lineage(path: string): Generator<string, void, undefined> {
   for (let at = path; at !== '.'; at = posix.dirname(at)) yield at;
