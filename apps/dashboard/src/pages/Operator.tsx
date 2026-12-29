@@ -7,7 +7,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
-import { day, plural } from "../format.js";
+import { day, plural, storageSize } from "../format.js";
 import { useMe, useSignOut } from "../session.js";
 import { useTitle } from "../shell/Header.js";
 import type { OperatorCompany, OperatorUser } from "../types.js";
@@ -92,6 +92,10 @@ export function Operator() {
                         {plural(c.members, "person", "people")}, {plural(c.projects, "project")},{" "}
                         {plural(c.devices, "active device")}
                         {c.lastActivityAt === null ? "" : `, last active ${day(c.lastActivityAt)}`}
+                      </span>
+                      <span className="row-sub wrap">
+                        Storage: {storageSize(c.storageBytes)} of{" "}
+                        {storageSize(c.storageLimitBytes)} used
                       </span>
                       <span className="row-sub wrap">
                         {c.admins.length === 0

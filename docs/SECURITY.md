@@ -50,10 +50,14 @@ Known limits of the content scan, deliberately not handled yet:
 - notes, files, messages, company knowledge and draft specification documents stored before the written-text check above are served as stored;
 - a new snapshot manifest can reference a blob stored before this rule without uploading it again;
 - the handoff checkpoint listing still lists a blob that the checkpoint blob route then refuses to serve;
-- the blob upload route has no per-minute rate limit; large requests are capped in flight (below), and there is no aggregate blob quota (CR-06, CC-027).
+- the blob upload route has no per-minute rate limit; large requests are capped in flight (below), and stored bytes are limited per company ("Storage limits").
 
 ## Test isolation
 The runner control process is trusted and may need access to Docker to launch jobs; compromise of that control boundary can endanger the host. The job container must never mount Docker's socket, host home, credentials, other project volumes or broad host paths. Run non-root, read-only root filesystem where possible, writable tmpfs/work area only, disabled network, dropped capabilities, no-new-privileges, PID/CPU/memory/time/log limits. Dependency installation occurs separately in an operator-controlled image build. Do not run user source directly in the API process or runner control process.
+
+The job container is the same for every check, whatever the operator's check file asks: no network, user 1000:1000, read-only root filesystem and mounts, all capabilities dropped, no new privileges, `--pull never`, no image healthcheck, no Docker log of its output, and an image that declares a `VOLUME` is refused (it would be a writable disk). Its writable places are `/tmp` (the scratch limit of the check), `/dev/shm` (Docker's 64 MiB) and `/dev/mqueue`; all are held in memory, and what is written to `/dev/shm` or `/tmp` is charged to the container's memory limit.
+
+A symbolic link is recreated in the candidate only when the starting commit holds the very same one, it is relative, and it stays inside the project (a target that is not there is kept as it is); links are created after every file, so the host never writes or reads through one. A saved change cannot add, move or retarget a link. What was saved is in the checked tree with its bytes and mode, or the run is refused: a name Git cannot store, a file that is also used as a folder, or an edit Git would move with another participant's rename. Submodules are refused. A refusal's reason reaches customers and holds no path of the server; Git's, Node's and Docker's own words go to the run log.
 
 Docker on WSL2 is a useful pilot isolation boundary but not a sufficient promise for untrusted public submissions. The operator keeps the host private, patched and dedicated during the demo. Remote access uses a private tunnel/VPN or LAN plus TLS; no public router port forwarding is required.
 
@@ -68,6 +72,37 @@ Audit tables refuse UPDATE, DELETE and TRUNCATE by database trigger (migration 0
 
 ## Observability
 Log correlation IDs, versions, counts, bounded error categories and timing. Source snippets belong only in authorized, bounded findings; never log entire source payloads or native transcripts. Redact auth headers at ingress and before error serialization. Logs rotate by size. Report host versions and measured limits without machine usernames or absolute customer paths in shared evidence.
+
+## Storage limits (CR-06; first slice of CC-025 and CC-027)
+
+The uploads and the database are on one host disk, so one company filling it stops PostgreSQL for all. Two limits (`apps/server/src/pilot/storage.ts`):
+
+| Limit | Value | Over it |
+|---|---|---|
+| Stored bytes of one company: room blobs, uploaded files, reference documents and snapshot manifests, each at least one 4 KiB block | 5 GiB, `COCURRENT_COMPANY_STORAGE_BYTES` | 507, `COMPANY_STORAGE_FULL`, `Retry-After: 30`, nothing stored |
+| Free space on the volume of the data directory | 2 GiB, a constant | 507, `SERVER_STORAGE_FULL`, for every company |
+
+**Below the floor, every write is refused unless it is listed** (`KEPT_BELOW_FLOOR` in `pilot/routes.ts`), before its body is read, from a free-space reading at most a second old. Listed: sign-in and sign-out; heartbeat, receipts and `/operations` (small bodies, capped messages); blob and snapshot posts, which check for themselves so that what is already stored still passes; revoking a device; removing a member or changing a role; the operator's account actions; closing a room or releasing someone from it; and deletes. Everything else waits: uploads, drafts, submit, approve, threads, shares, notes, settings, pairing a device, session events and context acknowledgements. A new write route is refused until someone lists it; `storage-limits.integration.ts` fails until it is in one of the two lists.
+
+Over the company limit, what is already stored (a blob, a document, an exact retry of a snapshot) is still accepted, and reads, joins, heartbeats and sign-ins are unaffected. Nothing is persisted: a company's bytes are counted from its rows and blob directories when first needed, moved by each write, and counted again before a refusal (at most every 5 s, or ten times what a count takes). Reservations are taken synchronously, so two uploads cannot both take the last bytes; the count is per server process (there is one).
+
+A room never passes on the older save of a refused one. A companion that reports its capture head is left out by that head. One that does not is recorded as `blob_refused` or `snapshot_refused` until a later save is admitted. Every released companion treats 507 as "send again": the save arrives by itself once there is room.
+
+**Not counted against the company limit.** Each of these stops below the disk floor, except where a row says otherwise. Measured 2026-12-27 on a laptop, one member, one request at a time, incompressible text; database growth.
+
+| What a member writes | Each | Rate | Per second | Below the floor |
+|---|---|---|---|---|
+| Draft records. One text is at most 32 KiB; a record still has any number of sources, paths, tags and relations inside the 1 MiB request, and a draft is at most 4 million characters. The number of drafts is unlimited | up to about the request's size | 15/s | tens of MB with many fields | refused |
+| Submitted drafts (stored proposals) | up to the draft's size, at most about 4 MB | | | refused |
+| New drafts | 4 KB, or the size of the approved graph | 340/s | 1.4 MB and up | refused |
+| Engineer shares, thread posts and new threads | 9 to 10 KB | 680 to 780/s | 6 to 8 MB | refused |
+| PM notes | 9 KB | 120/s | 1.1 MB | refused |
+| Context reads (a delivery row each) | 0.9 KB | 750/s | 0.7 MB | **continues** (a read) |
+| Session messages (`/operations`) | about 3 KB (estimate) | 30 a minute | at most 100 MB a day | continues |
+| Other `/operations` writes, heartbeats, receipts, sign-ins | small | no general request limit | not measured | continue |
+| Verification runs (job, selection, result; output expires) | 18 KB with one participant and no output | one at a time on the host | | continue |
+
+So above the floor one member can still fill the disk down to it with text, drafts fastest; below it, what continues is under 1 MB a second. Request rate limits (none exists beyond sign-in, pairing, session events and messages) are a later ticket.
 
 ## Load limits (CC-024)
 
@@ -92,7 +127,10 @@ Room work never holds the last two connections, so requests that take no room lo
 | Abuse | Test | Positive control in it |
 |---|---|---|
 | Path traversal, hostile path spellings | `apps/server/test/abuse-matrix.integration.ts` | A legitimate path is admitted |
-| Symlinks and other non-file modes | same; `apps/runner/src/materialize-*.test.mjs` | 100644 and 100755 are admitted |
+| Symlinks and other non-file modes | same; `apps/runner/src/materialize-*.test.mjs` | 100644 and 100755 are admitted; a relative link of the starting commit is recreated |
+| A server path in a refusal reason | `apps/runner/src/refusal-reasons.test.mjs` | The same path is in the run log |
+| Something unlisted in the trusted folder (it is mounted whole) | `apps/runner/src/check-gate.test.mjs`, `check-harness.docker.mjs` | The listed folder passes |
+| A check file that loosens isolation or passes a ceiling | `apps/runner/src/check-gate.test.mjs` | A customer check at every ceiling is accepted |
 | Oversized blobs, overlays, manifests | `abuse-matrix.integration.ts` | The exact limit is admitted |
 | Deep, poisoned, malformed JSON | same | The server keeps serving |
 | Stalled requests | `apps/server/test/abuse-deadline.e2e.ts` | A gap, asserted: see the file |
@@ -103,9 +141,31 @@ Room work never holds the last two connections, so requests that take no room lo
 | Credential canaries | `abuse-matrix.integration.ts`, `credential-gate.integration.ts` | The canary is sent and searched for |
 | A candidate that exits 0 or patches globals | `packages/analysis/test/trusted-check.test.ts`, `apps/runner/src/abuse-checks.docker.mjs` | The compatible candidate passes |
 | A container that never ran or did not end | `apps/runner/src/demo-runner.test.mjs` | An exited container decides by its code |
-| Signals, writes outside `/tmp`, the harness's memory, survivors, floods, fork bombs, endless loops | `apps/runner/src/abuse-checks.docker.mjs` (container job) | Each attack says what it managed |
+| Signals, writes to the read-only trusted files, candidate and image (`/tmp`, `/dev/shm` and `/dev/mqueue` do take files), the harness's memory, survivors, floods, fork bombs, endless loops | `apps/runner/src/abuse-checks.docker.mjs` (container job) | Each attack says what it managed |
+| Against the starting harness: exit 0 early, a forged result, replaced tests or configuration, any change to the saved work or the check (write, rename, mount over, shadow, a planted package), leftovers between commands (files, shared memory, processes), floods | `apps/runner/src/check-harness.docker.mjs` (container job) | The working candidate passes |
 
-The harness's memory row rests on the host kernel: the candidate runs as the harness's own user, and only the kernel's ptrace restriction keeps it out of the parent's memory.
+**On the host that runs checks set `kernel.yama.ptrace_scope` to 1** (Ubuntu's default; `sysctl kernel.yama.ptrace_scope`). The candidate runs as the harness's own user, and only that kernel setting keeps it out of its parent's memory. Without it, even a check that judges from outside can be tampered with by the code it checks. Nothing refuses to run without it. Containers share the host's kernel, so it is set on the host, not in the image. Docker Desktop on macOS has no Yama at all (measured, 6.12 linuxkit): a candidate there opens the harness's memory. The test of this is skipped on such a kernel, except where `CI` is set.
+
+### What holds in the starting harness's check, and what does not
+
+With a `check.json` the runner lays the project out on the host once (the `candidate` paths of the saved work, without `package.json` or `node_modules`, then the protected files) and mounts it read-only at `/candidate`. The folders named under `writable` and `produces` are each a tmpfs on top of it (`nosuid`, `nodev`, `noexec`). The candidate has no capability that changes a mount.
+
+**A pass accounts for what was saved.** A saved path that was not taken from a `candidate` path, has no protected file in its place, lies in no `produces` folder and is not named under `ignored` makes a passing run `incomplete`; the result names it.
+
+**Rule for whoever writes the check: never let a tool look for tests in a candidate path.** A test found there is loaded into the process that judges and can write the verdict. Name the operator's tests (Jest `--roots "<rootDir>/test"`, Vitest `--dir test`, `node --test` with files or a glob).
+
+A command that changes the harness's limits, priority, processor set or memory score, which later commands would inherit, ends the check.
+
+**Holds:** every file of the check and of the saved work is read-only for the whole run. It cannot be written, renamed, replaced, deleted or mounted over, and no file or package can be added beside it.
+
+**Does not hold:**
+
+- Code loaded into the process that judges (a source file a test imports) can replace the assertions, write its own report or leave with 0.
+- What a tool writes to `/tmp` and reads again within one command (the transform caches of Jest and tsx) can be changed by a candidate process running beside it.
+- Tools pick up some files by themselves in candidate folders (`tsconfig.json`, `conftest.py`, `__mocks__`). A judge that has to hold against hostile code belongs outside every candidate path.
+- What a command produced stays writable for the later commands, also when trusted code made it.
+
+Where participants may be hostile, the judge must be its own program that runs their code as a child process and compares its answers, as the account check does.
 
 ## Trusted check entrypoint invariant
 Resolve profile commands from the immutable acceptance harness root (for example /checks in the runner image), using its trusted package.json, lockfile, compiler/test configuration and scripts. Candidate source is mounted separately at /candidate and is the subject under test. Never resolve `pnpm test:integration` from a participant-editable package.json: changing that script to `true` must not manufacture a pass. The harness explicitly imports/compiles the candidate source through reviewed paths and keeps its expected assertions read-only. A candidate lockfile/dependency change requires a new approved image/profile before verification. RUN-02 must include a negative case which tampers with candidate package scripts and test configuration while the trusted failing assertion still fails.

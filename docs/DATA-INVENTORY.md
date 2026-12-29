@@ -196,13 +196,13 @@ All under `COCURRENT_PILOT_DATA_DIR` (absolute path required, `pilot/config.ts`;
 
 ### 3.1 Uploaded files
 
-`<dataDir>/files/<uuid>.bin`, mode 0600 in a 0700 directory (`pilot/files.ts:113-134`). Plain text, Markdown or JSON, at most 256 KiB each (`PILOT_FILE_LIMITS`). Written by `POST /projects/:id/files`; read by the download route, `cocurrent_pilot_file` and the context builder. **No delete path.** A file row and its bytes live forever. No aggregate quota.
+`<dataDir>/files/<uuid>.bin`, mode 0600 in a 0700 directory (`pilot/files.ts:113-134`). Plain text, Markdown or JSON, at most 256 KiB each (`PILOT_FILE_LIMITS`). Written by `POST /projects/:id/files`; read by the download route, `cocurrent_pilot_file` and the context builder. **No delete path.** A file row and its bytes live forever. They count against the company's storage limit (docs/SECURITY.md "Storage limits").
 
 ### 3.2 Room blob store (CR-06)
 
 `<dataDir>/collab/<room project id>/blobs/<sha256>` (`collab/transport.ts:56`). Written by `PUT /rooms/:roomId/blobs/:sha256` (`transport.ts:347-366`) through `storeBlob` (`transport.ts:108`): exclusive create, 0600, 1 MiB per body (`MAX_BLOB_BYTES`, `transport.ts:41`). Each blob is a saved source file (SRC). It is written **before** any manifest references it. The 20 MiB overlay cap (`MAX_OVERLAY_BYTES`) applies to one snapshot, not to the store. Read by snapshot admission, the runner (through `session_snapshots.blobs_dir`) and the handoff checkpoint route (`collab/handoff.ts:1174`).
 
-Current retention: **collected only by the operator expiry** (§7b): a blob no kept manifest of the room names, once the file is older than the period. A re-upload of a stored blob refreshes its age. Nothing runs by itself, and the store has no per-project, per-device or aggregate quota. This matches CR-06 (engineering-library `05-review/CODE-REVIEW.md`). One correction to CR-06's wording: "existing event pruning" refers to `pruneEvents`, a function only tests call; no running job prunes events either.
+Current retention: **collected only by the operator expiry** (§7b): a blob no kept manifest of the room names, once the file is older than the period. A re-upload of a stored blob refreshes its age. Nothing runs by itself. The store counts against the company's storage limit and the server's disk floor (docs/SECURITY.md "Storage limits"). Retention matches CR-06 (engineering-library `05-review/CODE-REVIEW.md`). One correction to CR-06's wording: "existing event pruning" refers to `pruneEvents`, a function only tests call; no running job prunes events either.
 
 ### 3.3 Runner private area (when a runner is configured)
 
@@ -322,8 +322,8 @@ Room events, uploads, notes, messages, attempts, jobs and selections are never r
 
 | # | Gap (current code) | Store | Owner decision needed |
 |---|---|---|---|
-| G1 | Room blobs are collected only when an operator runs the expiry, and have no aggregate quota (CR-06) | §3.2 | D1, D3 |
-| G2 | Uploaded files and their rows are never deleted; no quota | §3.1, `pilot_files` | D1, D2 |
+| G1 | Room blobs are collected only when an operator runs the expiry (CR-06; bounded by the company storage limit) | §3.2 | D1, D3 |
+| G2 | Uploaded files and their rows are never deleted (bounded by the company storage limit). Drafts, threads, notes and other written text have no per-company limit; the disk floor stops them (docs/SECURITY.md "Storage limits") | §3.1, `pilot_files` | D1, D2 |
 | G3 | Event pruning exists only as a function; no job calls it, so `collab_events` grows forever | `collab_events` | D1 (event days) |
 | G4 | Expired rows (sessions, device pairings, request ledger, rate-limit buckets) are purged only when an operator runs the expiry | §2.2, §2.3 | D4 (purge cadence; low risk, no customer content) |
 | G5 | A runner run directory left by a failed removal or a killed process is never collected | §3.3 | D3 |

@@ -13,6 +13,7 @@ import { settingsJoinPolicy } from "./company/settings-routes.js";
 import { PURGE_PENDING, createPool, purgePending } from "./pool.js";
 import { migrate, readMigrations } from "./migrate.js";
 import { loadPilotConfig } from "./pilot/config.js";
+import { createStorage } from "./pilot/storage.js";
 import { registerPilot } from "./pilot/routes.js";
 import { registerStatic } from "./pilot/static.js";
 import { createOperability, RELEASE_ID } from "./operability.js";
@@ -32,6 +33,7 @@ import { loadConfig } from "./config.js";
  *   COCURRENT_DATABASE_URL=postgresql://... \
  *   COCURRENT_PILOT_ENABLED=1 \
  *   COCURRENT_PILOT_DATA_DIR=/absolute/private/dir \
+ *   COCURRENT_COMPANY_STORAGE_BYTES=5368709120 \
  *   COCURRENT_PILOT_WEB_DIR=/absolute/path/to/apps/dashboard/dist \
  *   COCURRENT_PILOT_PORT=4319 \
  *   COCURRENT_PILOT_HOST=127.0.0.1 \
@@ -247,9 +249,15 @@ export async function main(): Promise<number> {
   // Public: /healthz (liveness only) and a bare /readyz. Operator: the detailed /readyz and
   // /metrics. Readiness: the database, the schema and the verification runtime. 503 while
   // starting, shutting down, or opted out of verification.
+  const storage = createStorage({
+    pool,
+    dataDir: config.dataDir,
+    limitBytes: config.companyStorageBytes,
+  });
   operability.register(app, operator, {
     pool,
     verification,
+    storage,
     readiness: async () => {
       const base = await checkReadiness({ problems: [], pool, available });
       // A room that lost ownership is a per-room condition (cocurrent_verification_rooms), not
@@ -266,6 +274,7 @@ export async function main(): Promise<number> {
   registerPilot(app, {
     pool,
     config,
+    storage,
     collab: {
       joinPolicy: settingsJoinPolicy(pool),
       ...(verification === undefined ? {} : { verification }),

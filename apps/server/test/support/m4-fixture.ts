@@ -16,6 +16,7 @@ import {
   specProjectId,
 } from "../../src/collab/spec.js";
 import type { JoinPolicy } from "../../src/collab/participants.js";
+import type { Storage } from "../../src/pilot/storage.js";
 import type { CollabVerification } from "../../src/collab/verification.js";
 
 /**
@@ -420,12 +421,18 @@ export interface Server {
   readonly dataDir: string;
 }
 
-export async function startServer(pool: Pool, verification?: CollabVerification): Promise<Server> {
+export async function startServer(
+  pool: Pool,
+  verification?: CollabVerification,
+  /** A test hands in the storage limits, with a disk and a clock of its own. */
+  storage?: (dataDir: string) => Storage,
+): Promise<Server> {
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "collab-m4-data-")));
   const app = Fastify({ bodyLimit: 1_048_576 });
   app.addHook("onClose", async () => rmSync(dataDir, { recursive: true, force: true }));
   registerPilot(app, {
     pool,
+    ...(storage === undefined ? {} : { storage: storage(dataDir) }),
     config: {
       enabled: true,
       dataDir,

@@ -244,3 +244,23 @@ tests:
             exp_annotations:
               summary: Availability error budget burning at 14.4x; investigate the latest release.
               runbook: docs/OPERATIONS.md#failure-detection
+
+  # Under 4 GiB free for 5 minutes pages; at exactly 4 GiB, or for a moment, nothing does.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_data_volume_free_bytes{job="cocurrent-pilot",instance="pilot"}'
+        values: "4294967296x5 4294967295x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CocurrentDiskLow
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: CocurrentDiskLow
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: CocurrentDiskLow
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: Under 4 GiB free on the data volume; new saves and uploads are refused under 2 GiB.
+              runbook: docs/OPERATIONS.md#storage

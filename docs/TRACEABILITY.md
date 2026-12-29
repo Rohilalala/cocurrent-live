@@ -24,7 +24,8 @@ Living record for ticket CC-041. Updated 2026-12-25 from `git log --first-parent
 | CC-018/019 Races, recovery | #21, #66 | READY_FOR_REVIEW | Deterministic lock schedules; heartbeat race fixed; join grace (D10); companions coming back after an outage | A capture blocks the companion's one thread |
 | CC-021 Retention, audit, data | #20, #53, #55, #56, #60, #61, #63, #65 | READY_FOR_REVIEW | Inventory with drift test; credential refusal in written text; export, expiry, deletion with 30-day undo; append-only audit | Owner decisions listed in `docs/DATA-INVENTORY.md` (retention periods, log age, output redaction, off-host backup) |
 | CC-023 Capacity | #41 | READY_FOR_REVIEW | Laptop baseline and rerunnable harness (`docs/CAPACITY.md`) | Target-host run; owner decision on targets |
-| CC-024 Abuse matrix | #23, #67, and the follow-up that carries this update | READY_FOR_REVIEW | Matrix with positive controls (docs/SECURITY.md); cap on large requests and room-lock turns; a sweep of every registered route; fixed: 500s under one member's load, a pass for a check that never ran, a capture block lost in a busy room. Candidate `process.exit(0)` recording a pass was fixed in #23 (`ad4ecff`), now held by `trusted-check.test.ts` | CR-06 (CC-027); no general request rate limit; members keeping eight turns busy in slow rooms can delay others' room work (not requests that take no room lock) |
+| CC-024 Abuse matrix | #23, #67, and the follow-up that carries this update | READY_FOR_REVIEW | Matrix with positive controls (docs/SECURITY.md); cap on large requests and room-lock turns; a sweep of every registered route; fixed: 500s under one member's load, a pass for a check that never ran, a capture block lost in a busy room. Candidate `process.exit(0)` recording a pass was fixed in #23 (`ad4ecff`), now held by `trusted-check.test.ts` | CR-06 limited by the storage limits (CC-027, first slice; written text has no per-company limit); no general request rate limit; members keeping eight turns busy in slow rooms can delay others' room work (not requests that take no room lock) |
+| CC-025 and CC-027, first slice: storage limits | the pull request that carries this update | READY_FOR_REVIEW | A limit on stored bytes per company and a floor on free disk, 507 and nothing written over either, saves resent without a file change, shown to admins and the operator, two gauges and an alert (docs/SECURITY.md "Storage limits") | Written text (drafts, threads, shares) has no per-company limit (the disk floor stops it); no run quota or fair sharing between companies; no paid tiers |
 | CC-031 Accessibility, narrow views | #68 | READY_FOR_REVIEW | Browser review with repairs and regression tests (`docs/ACCESSIBILITY.md`) | No screen reader was run; other open items are in `docs/ACCESSIBILITY.md` |
 | CC-035 Measured bottleneck | #46, #47, #51 | READY_FOR_REVIEW | Named statements, before and after in `docs/CAPACITY.md` | Measured on a laptop from CC-023; no partner workload yet (CC-033) |
 | CC-036 Customer guide | #22 | READY_FOR_REVIEW | Commands checked against source | The guide is a draft; independent user validation (CC-020/033) |
@@ -32,7 +33,7 @@ Living record for ticket CC-041. Updated 2026-12-25 from `git log --first-parent
 | CC-041 Traceability | #27 | READY_FOR_REVIEW | This file | Kept current at every merge |
 | Review gap G09 docs | #25 | READY_FOR_REVIEW | Six stale statements corrected | `/devices/pair` link (code) |
 
-Not started (no pull request merged into `uat`): CC-012 (first part, check approval and room pins, in review; the two-client acceptance is not run), CC-017, CC-020, CC-022, CC-025–030, CC-032–034, CC-037–038, CC-040, CC-042–052 (hosting, spend, people or later milestones).
+Not started (no pull request merged into `uat`): CC-017, CC-020, CC-022, CC-026, CC-028–030, CC-032–034, CC-037–038, CC-040, CC-042–052 (hosting, spend, people or later milestones). CC-012 is under way: the runner, check approval and room pins are in; the two-client acceptance is not run.
 
 Merged without a ticket number: live conflict engine (#11, #28), device hygiene (#29), capture-blocked signal (#42), companion and connector fixes (#52, #57, #62) and smaller corrections (#30, #33, #35, #38, #44, #49, #50, #54, #58, #59).
 
@@ -46,9 +47,9 @@ Merged without a ticket number: live conflict engine (#11, #28), device hygiene 
 | R04 Approved context before coding | #16, #38 | Native delivery proof (CC-012, CC-017) |
 | R05 Atomic scope conflicts | #19, #21 | Beta defect repair (CC-034) |
 | R06 Saved-file capture | #13, #23, #37, #42, #45, #52 | Real watcher fixtures on partner repositories |
-| R07 Verification in production path | #24 | A provisioned staging environment (CC-013) |
+| R07 Verification in production path | #24; CC-012: any safely shaped check on a project of up to 50,000 files and 1 GiB, with a starting harness, not only the demo check; the approver approves it and a room gets its check and starting commit in the dashboard | A command that builds the check file for an operator; a provisioned staging environment (CC-013) |
 | R08 Verdict binding | #19, #24, #42 | Load on the target host (CC-023) |
-| R09 Isolation | #12, #13, #23 | Separate worker (D07) |
+| R09 Isolation | #12, #13, #23; CC-012 runner: the same container for any check, abuse cases against the starting harness | Separate worker (D07); `kernel.yama.ptrace_scope` 1 on the host that runs checks; candidate code loaded into the judging process can still change that verdict |
 | R10 Replay and failure | #19, #21, #66 | Game day (CC-037) |
 | R11 Handoff and departure | #19, #21, #66 | Closed: D10 decided |
 | R12 Truthful states | #24 (room view fix), #31 (dashboard refresh), #42, #68 | Onboarding and status paths (CC-022); screen reader check |
@@ -59,6 +60,6 @@ Merged without a ticket number: live conflict engine (#11, #28), device hygiene 
 | R17 Data boundaries | #13, #20, #23, #53, #56, #60, #61, #63 | Retention decisions (`docs/DATA-INVENTORY.md`) |
 | R18 Capacity | Laptop baseline and rerunnable harness (#41), named statements (#46) | Target-host run of the same command; owner decision on targets or reduced limits |
 | R19 Accessibility | #68 | Screen reader, real phone and Windows High Contrast checks by a person (`docs/ACCESSIBILITY.md`) |
-| R20 Paid limits | — | CC-025–029 (conditional) |
+| R20 Paid limits | storage limit per company and disk floor (docs/SECURITY.md "Storage limits"); no paid tiers | CC-025 and CC-027 first slice; CC-026, 028, 029 (conditional) |
 | R21 Customer can self-serve | #22, #25 | User validation (CC-020, CC-033) |
 | R22 Traceability | this file | Kept current at every merge |

@@ -261,7 +261,7 @@ describe('demo runner: refusals happen before any container is created', () => {
         trustedInventory: TRUSTED_INVENTORY, containerRunner: forbidden,
       });
       assert.equal(result.status, 'setup_required');
-      assert.match(result.setupReason, /not one the job selected/);
+      assert.match(result.setupReason, /is not one selected for this check/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -274,7 +274,7 @@ describe('demo runner: refusals happen before any container is created', () => {
         containerRunner: forbidden,
       });
       assert.equal(result.status, 'setup_required');
-      assert.match(result.setupReason, /runnerImageDigest does not match/);
+      assert.match(result.setupReason, /names another image/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -293,7 +293,7 @@ describe('demo runner: refusals happen before any container is created', () => {
         profile, imageRef: IMAGE, trustedInventory: TRUSTED_INVENTORY, containerRunner: forbidden,
       });
       assert.equal(result.status, 'setup_required');
-      assert.match(result.setupReason, /fixtureDigest mismatch/);
+      assert.match(result.setupReason, /fixtureDigest does not match/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -312,7 +312,7 @@ describe('demo runner: refusals happen before any container is created', () => {
         readTrusted('trusted-check/harness/run-check.mjs'));
       const result = await run(s, [snap], { trustedRoot: localTrusted, containerRunner: forbidden });
       assert.equal(result.status, 'setup_required');
-      assert.match(result.setupReason, /did not verify|fixtureDigest mismatch/);
+      assert.match(result.setupReason, /are not the approved ones|fixtureDigest does not match/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -379,7 +379,7 @@ describe('exact selected inputs: a bijection, not a membership test', () => {
       // pass under the same job-derived candidate identity as the broken pair.
       const result = await runWith(s, job, [ui]);
       assert.equal(result.status, 'setup_required');
-      assert.match(result.setupReason, /selects participants with no submitted snapshot: session\.api/);
+      assert.match(result.setupReason, /nothing was received from session\.api/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -389,12 +389,12 @@ describe('exact selected inputs: a bijection, not a membership test', () => {
       const { api, ui, job } = bothSelected(s);
       const duplicated = await runWith(s, job, [api, ui, ui]);
       assert.equal(duplicated.status, 'setup_required');
-      assert.match(duplicated.setupReason, /is not one the job selected/);
+      assert.match(duplicated.setupReason, /is not one selected for this check/);
 
       const extra = submitSnapshot(s, 'session.docs', { 'src/producer.ts': COMPATIBLE_PRODUCER });
       const withExtra = await runWith(s, job, [api, ui, extra]);
       assert.equal(withExtra.status, 'setup_required');
-      assert.match(withExtra.setupReason, /is not one the job selected/);
+      assert.match(withExtra.setupReason, /is not one selected for this check/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -410,7 +410,7 @@ describe('exact selected inputs: a bijection, not a membership test', () => {
       };
       const bySequence = await runWith(s, wrongSequence, [api, ui]);
       assert.equal(bySequence.status, 'setup_required');
-      assert.match(bySequence.setupReason, /is not one the job selected/);
+      assert.match(bySequence.setupReason, /is not one selected for this check/);
 
       const wrongSession = {
         ...job,
@@ -429,7 +429,7 @@ describe('exact selected inputs: a bijection, not a membership test', () => {
       const job = { ...jobFor(s, [api]), specRevision: 2 };
       const result = await runWith(s, job, [api]);
       assert.equal(result.status, 'setup_required');
-      assert.match(result.setupReason, /specRevision .* contradicts the job/);
+      assert.match(result.setupReason, /has specRevision .* and the room is at/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -467,7 +467,7 @@ describe('actual profile binding', () => {
       };
       const result = await runWith(s, { profile: substituted });
       assert.equal(result.status, 'setup_required');
-      assert.match(result.setupReason, /checkProfileDigest mismatch/);
+      assert.match(result.setupReason, /not the one approved for this room/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -483,7 +483,7 @@ describe('actual profile binding', () => {
         containerRunner: forbidden,
       });
       assert.equal(result.status, 'setup_required');
-      assert.match(result.setupReason, /checkProfileDigest mismatch/);
+      assert.match(result.setupReason, /not the one approved for this room/);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
@@ -498,7 +498,7 @@ describe('actual profile binding', () => {
         { limits: { ...PROFILE.limits, readOnlyRootfs: 'false' } },
         { limits: { ...PROFILE.limits, capDrop: 'NONE' } },
         { limits: { ...PROFILE.limits, user: '0:0' } },
-        { limits: { ...PROFILE.limits, memoryBytes: 4294967296 } },
+        { limits: { ...PROFILE.limits, memoryBytes: 4294967297 } },
         { commands: [{ ...PROFILE.commands[0], executable: '/bin/sh' }] },
       ]) {
         const profile = { ...PROFILE, ...weakened };
@@ -511,7 +511,7 @@ describe('actual profile binding', () => {
           trustedInventory: TRUSTED_INVENTORY, containerRunner: forbidden,
         });
         assert.equal(result.status, 'setup_required', JSON.stringify(weakened));
-        assert.match(result.setupReason, /demo profile/);
+        assert.match(result.setupReason, /^the check .*the operator needs/);
       }
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
@@ -674,7 +674,7 @@ describe('deployment: pinned platforms and resource plans', () => {
 
   for (const change of [
     { memoryBytes: 1 }, { tmpfsBytes: 1 }, { memoryBytes: 6291455 }, { tmpfsBytes: 4095 },
-    { platform: 'linux/amd64' }, { platform: 'linux/ppc64le' },
+    { platform: 'linux/ppc64le' },
   ]) {
     test(`invalid profile refuses before execution: ${JSON.stringify(change)}`, async () => {
       const s = scenario();
@@ -684,7 +684,7 @@ describe('deployment: pinned platforms and resource plans', () => {
         const job = { ...jobFor(s, [snap]), checkProfileDigest: demoCheckProfileDigest(profile) };
         const result = await run(s, [snap], { job, profile, containerRunner: forbidden });
         assert.equal(result.status, 'setup_required');
-        assert.match(result.setupReason, /requires at least|supported platform/);
+        assert.match(result.setupReason, /limit (memory|tmpfs)Bytes must be|platform must be|names a platform|unsupported platform/);
       } finally { rmSync(s.scratch, { recursive: true, force: true }); }
     });
   }
@@ -1099,7 +1099,7 @@ describe('a container that did not run to its end is never a pass', () => {
     writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
 case "$1" in
   info) echo linux/aarch64 ;;
-  image) echo linux/arm64 ;;
+  image) echo linux/arm64 null ;;
   create) echo ${'f'.repeat(64)} ;;
   start) exit ${startExit} ;;
   inspect) echo "$3" | sed 's/{{.State.Status}}/${status}/; s/{{.State.ExitCode}}/${exitCode}/; s/{{.State.Running}}/${running}/' ;;

@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { candidateDigest, type CheckProfile, type RunnerJob } from "@cocurrent/contracts";
 import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
 import { createOperability } from "../src/operability.js";
+import { createStorage } from "../src/pilot/storage.js";
 import { OWNERSHIP_LOCK_NAMESPACE, ownerBackendQuery, projectLockKey } from "../src/ownership.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { withRoomLock } from "../src/collab/rooms.js";
@@ -202,8 +203,10 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     ops = createOperability(RELEASE, { write: (line) => void logs.push(line) });
     app = Fastify({ ...ops.serverOptions, bodyLimit: 1_048_576 });
     operator = Fastify(ops.serverOptions);
+    const storage = createStorage({ pool: appPool, dataDir });
     ops.register(app, operator, {
       pool: appPool,
+      storage,
       // Every read fresh, so a flip is visible on the next request.
       cacheMs: 0,
       readiness: async () => [
@@ -222,6 +225,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
         sessionTtlHours: 12,
       },
       collab: { joinPolicy: FIXTURE_JOIN_POLICY },
+      storage,
     });
     await app.listen({ host: "127.0.0.1", port: 0 });
     const address = app.server.address();
@@ -267,6 +271,13 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(metric(text, "cocurrent_ready")).toBe(1);
     expect(metric(text, 'cocurrent_readiness_check{check="database"}')).toBe(1);
     expect(metric(text, "cocurrent_verification_queue_depth")).toBe(0);
+    // CC-027: the disk, and the fullest company as a share with no name or id on it.
+    expect(metric(text, "cocurrent_data_volume_free_bytes")).toBeGreaterThan(0);
+    await vi.waitFor(async () =>
+      expect(metric(await scrape(), "cocurrent_company_storage_fullest_ratio")).toBeGreaterThanOrEqual(
+        0,
+      ),
+    );
     const lostBefore = metric(text, "cocurrent_db_connections_lost_total") ?? 0;
 
     await proxy.down();
