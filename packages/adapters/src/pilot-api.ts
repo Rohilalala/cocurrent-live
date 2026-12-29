@@ -194,10 +194,17 @@ export async function createDevicePairing(
   deviceName: string,
   projectId: string,
 ): Promise<PilotDevicePairingCreated> {
-  return pilotRequest<PilotDevicePairingCreated>(options, "POST", "/pilot/v1/device-pairings", {
-    deviceName,
-    projectId,
-  });
+  const created = await pilotRequest<PilotDevicePairingCreated>(
+    options,
+    "POST",
+    "/pilot/v1/device-pairings",
+    { deviceName, projectId },
+  );
+  // Appended to the origin and opened in a browser: anything else could name another host.
+  if (created.verificationPath !== "/devices/pair") {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the server named another verification page");
+  }
+  return created;
 }
 
 export async function readDevicePairing(
