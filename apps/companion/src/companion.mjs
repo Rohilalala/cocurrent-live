@@ -13,6 +13,7 @@ import path from 'node:path';
 import { CAPTURE_UNDETERMINED, captureDigest } from '../../../packages/contracts/dist/capture.js';
 import { startDemoCapture } from '../demo/index.mjs';
 import { createCaptureBlock } from './capture-block.mjs';
+import { ownChanges } from './changes.mjs';
 import { openTransportStore } from './store.mjs';
 import { TransportUnavailable, createTransport, refusalReason, verdict } from './transport.mjs';
 
@@ -224,6 +225,33 @@ export async function runCompanion({
     });
   }
 
+  /**
+   * Which of the manifest's files are this person's own change, and what each started from, sent
+   * before the manifest so that the comparison its admission starts has both. Nothing here blocks or
+   * delays a save beyond a missing answer: a refusal leaves a file, or this save, uncompared.
+   */
+  let comparing = true;
+  async function tellChanges(manifest) {
+    if (!comparing) return;
+    let own;
+    try {
+      own = ownChanges({ worktree, baseCommit: manifest.baseCommit, files: manifest.files });
+    } catch (error) {
+      log('changes_error', { sequence: manifest.sequence, code: error?.status ?? error?.name });
+      return;
+    }
+    for (const [sha256, bytes] of own.blobs) {
+      const put = await transport.putOriginal(roomId, sha256, bytes);
+      // No such route: this server compares nothing, and is not asked again.
+      if (put.status === 404 && put.body?.error?.message === 'no such route') {
+        comparing = false;
+        return;
+      }
+    }
+    const told = await transport.postChanges(roomId, { sequence: manifest.sequence, files: own.files });
+    if (told.status === 404 && told.body?.error?.message === 'no such route') comparing = false;
+  }
+
   /** Upload one prepared manifest; only the server's answer settles it. It gives up, between
    * requests, once a newer capture has superseded it. */
   async function send(manifest) {
@@ -239,6 +267,8 @@ export async function runCompanion({
         if (verdict(put) === 'fault') return waits(manifest, put);
         if (verdict(put) === 'refused') return refused(manifest, put, RECORDED_BLOB, 'blob_refused');
       }
+      if (!isPending(manifest.sequence)) return;
+      await tellChanges(manifest);
       if (!isPending(manifest.sequence)) return;
       const answer = await transport.postSnapshot(roomId, manifest);
       if (verdict(answer) === 'fault') return waits(manifest, answer);
