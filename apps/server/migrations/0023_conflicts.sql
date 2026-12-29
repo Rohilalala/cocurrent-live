@@ -9,7 +9,7 @@
 -- Forward-only. Manual rollback, never run by the harness, with the server stopped.
 -- test/deletion-rollback.integration.ts runs the lines between the markers (before 0022's).
 -- BEGIN ROLLBACK
--- DROP TABLE collab_findings, collab_pairs, collab_changes;
+-- DROP TABLE collab_findings, collab_pairs, collab_versions, collab_changes;
 -- DELETE FROM cocurrent_migrations WHERE version = '0023';
 -- END ROLLBACK
 
@@ -18,10 +18,23 @@ CREATE TABLE collab_changes (
   participant_id UUID        NOT NULL REFERENCES collab_participants (id),
   sequence       BIGINT      NOT NULL CHECK (sequence >= 1),
   files          JSONB       NOT NULL,
-  -- When the commit each file started from was made: of two starts, which is the older.
-  started_at     BIGINT,
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (room_id, participant_id, sequence)
+);
+
+-- What each had saved as their OWN change, per file, newest kept: two who both once had one
+-- version are compared from it.
+CREATE TABLE collab_versions (
+  room_id        UUID        NOT NULL REFERENCES collab_rooms (id),
+  participant_id UUID        NOT NULL REFERENCES collab_participants (id),
+  path           TEXT        NOT NULL,
+  -- SHA-256 of the text, CRLF read as LF.
+  saved          TEXT        NOT NULL CHECK (saved ~ '^[0-9a-f]{64}$'),
+  -- The stored file holding those bytes, named by their SHA-256.
+  file           TEXT        NOT NULL CHECK (file ~ '^[0-9a-f]{64}$'),
+  sequence       BIGINT      NOT NULL CHECK (sequence >= 1),
+  seen_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (room_id, participant_id, path, saved)
 );
 
 CREATE TABLE collab_pairs (

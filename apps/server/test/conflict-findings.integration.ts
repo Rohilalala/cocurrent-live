@@ -67,6 +67,8 @@ const big = (n: number) => Array.from({ length: 6_000 }, (_, i) => `export funct
 
 const crlf = (text: string) => text.replaceAll("\n", "\r\n");
 
+const elsewhere = (text: string) => text.replace("return 1;", "return 2;");
+
 /** What one save says: path → [the version started from, the saved one]. */
 type Work = Record<string, readonly [string | null, string | null]>;
 
@@ -172,9 +174,17 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
         const put = await call(server.origin, who, "PUT", `/rooms/${ws}/originals/${sha(start)}`, Buffer.from(start));
         expect(put.status, JSON.stringify(put.json)).toBe(200);
       }
-      files.push({ path, start: start === null ? null : sha(start) });
+      const now = work[path]![1];
+      // What a companion says: the start, what is saved now (as text, and as the manifest names it).
+      files.push({
+        path,
+        start: start === null ? null : sha(start),
+        saved: now === null ? null : sha(now.replaceAll("\r\n", "\n")),
+        file: now === null ? null : sha(now),
+        ...(o.startedAt === undefined ? {} : { at: o.startedAt }),
+      });
     }
-    const sent = await call(server.origin, who, "POST", `/rooms/${ws}/changes`, { sequence: (latest.sequence ?? 0) + 1, files: [...files, ...(o.extra ?? [])], ...(o.startedAt === undefined ? {} : { startedAt: o.startedAt }) });
+    const sent = await call(server.origin, who, "POST", `/rooms/${ws}/changes`, { sequence: (latest.sequence ?? 0) + 1, files: [...files, ...(o.extra ?? [])] });
     expect(sent.status, JSON.stringify(sent.json)).toBe(200);
     const saved = await saveSnapshot(server.origin, who, ws, PINS, Object.entries(work).map(([p, [, now]]) => [p, now] as const));
     expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
@@ -490,25 +500,81 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     expect([compared, pair.rows[0]?.failure]).toEqual([0, "too large to compare"]);
   });
 
-  test("when the search for taken-over work runs out of time, those files are not judged", async () => {
+  describe("two who once had the same version of a file are compared from it", () => {
+    test("reviewing the other's branch leaves no trace: clashing on afterwards is found again", async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, lines(LINES_A));
+      await save(r.arjun, r.ws, lines(LINES_B));
+      // Arjun checks her branch out: the bytes are hers, and nothing there is his change.
+      await save(r.arjun, r.ws, lines(LINES_A), { changes: [] });
+      await save(r.arjun, r.ws, lines(LINES_B.replace("b: 2", "b: 3")));
+      expect((await told(r.priya, r.ws)).filter((t) => t === SAME_LINES_PRIYA)).toHaveLength(2);
+    });
+
+    test("work taken over, while the other moved on elsewhere in the file, is no clash", async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, lines(LINES_A));
+      await save(r.arjun, r.ws, lines(LINES_A));
+      await save(r.priya, r.ws, lines(elsewhere(LINES_A)));
+      await save(r.arjun, r.ws, lines(LINES_A.replace("a: 1", "a: 1, mine: 2")));
+      expect(await told(r.arjun, r.ws)).toEqual([]);
+    });
+
+    test("work taken over across line endings is the same version", async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, lines(LINES_A));
+      await save(r.arjun, r.ws, lines(crlf(LINES_A)));
+      await save(r.priya, r.ws, lines(elsewhere(LINES_A)));
+      await save(r.arjun, r.ws, lines(crlf(LINES_A.replace("a: 1", "a: 1, mine: 2"))));
+      expect(await told(r.arjun, r.ws)).toEqual([]);
+    });
+
+    test("and both changing the same lines from it is a clash", async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, lines(LINES_A));
+      await save(r.arjun, r.ws, lines(LINES_A));
+      await save(r.priya, r.ws, lines(LINES_A.replace("a: 1", "a: 2")));
+      await save(r.arjun, r.ws, lines(LINES_A.replace("a: 1", "a: 3")));
+      expect(await told(r.arjun, r.ws)).toEqual([SAME_LINES_PRIYA.replace("Arjun", "Priya")]);
+    });
+
+    test("when that version is gone from the store the file is not judged", async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, lines(LINES_A));
+      await save(r.arjun, r.ws, lines(LINES_A));
+      await save(r.priya, r.ws, lines(LINES_A.replace("a: 1", "a: 2")));
+      unseen.add(sha(LINES_A));
+      await save(r.arjun, r.ws, lines(LINES_A.replace("a: 1", "a: 3")));
+      expect(await told(r.arjun, r.ws)).toEqual([]);
+      const pair = await pool.query<{ left_out: string[] }>("SELECT left_out FROM collab_pairs WHERE room_id = $1", [r.id]);
+      expect(pair.rows[0]?.left_out).toEqual(["src/user.ts"]);
+    });
+  });
+
+  test("the list of the newest admitted snapshot is kept, whatever arrives after it", async () => {
     const r = await newRoom();
     await save(r.priya, r.ws, lines(LINES_A));
-    // Much history to search: 300 earlier snapshots of 300 files.
-    await pool.query(
-      `INSERT INTO session_snapshots (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit, spec_revision, intent_revision, manifest, blobs_dir)
-       SELECT s.project_id, s.session_id, s.sequence + g, md5(g::text) || md5(g::text || 'x'), s.epoch_id, s.base_commit, s.spec_revision, s.intent_revision,
-              jsonb_build_object('files', (SELECT jsonb_agg(jsonb_build_object('path', 'f' || i, 'sha256', md5(i::text || g::text))) FROM generate_series(1, 300) i) || (s.manifest -> 'files')),
-              s.blobs_dir
-         FROM session_snapshots s, generate_series(1, 300) g WHERE s.project_id = $1`,
-      [r.ws],
-    );
-    await pool.query("UPDATE collab_changes SET sequence = 301 WHERE room_id = $1", [r.id]);
-    active = make({ searchTimeoutMs: 1 });
-    await save(r.arjun, r.ws, lines(LINES_B));
-    expect(await told(r.arjun, r.ws)).toEqual([]);
-    const pair = await pool.query<{ left_out: string[]; failure: string | null }>("SELECT left_out, failure FROM collab_pairs WHERE room_id = $1", [r.id]);
-    expect(pair.rows).toEqual([{ left_out: ["src/user.ts"], failure: null }]);
+    for (const sequence of [2, 3, 4]) expect((await call(server.origin, r.priya, "POST", `/rooms/${r.ws}/changes`, { sequence, files: [] })).status).toBe(200);
+    const kept = await pool.query<{ sequence: string }>("SELECT sequence::text FROM collab_changes WHERE room_id = $1 ORDER BY sequence", [r.id]);
+    expect(kept.rows.map((k) => k.sequence)).toEqual(["1", "3", "4"]);
   });
+
+  for (const how of ["resolves it on top", "takes the other's as it is"] as const) {
+    test(`one side's change has landed and the other ${how}: cleared, and said again if it recurs`, async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, lines(LINES_A));
+      await save(r.arjun, r.ws, lines(LINES_B));
+      // Priya commits and pushes: the file leaves her list, her bytes are the same.
+      await save(r.priya, r.ws, { ...lines(LINES_A), "src/x.ts": [null, "export {};\n"] }, { changes: ["src/x.ts"] });
+      expect(await findings(r.id)).toEqual([{ kind: "lines", announced: true, resolved: false }]);
+      if (how === "resolves it on top") await save(r.arjun, r.ws, { "src/user.ts": [LINES_A, LINES_A.replace("a: 1", "a: 1, b: 2")] });
+      else await save(r.arjun, r.ws, { ...lines(LINES_A), "src/y.ts": [null, "export {};\n"] }, { changes: ["src/y.ts"] });
+      expect(await findings(r.id)).toEqual([{ kind: "lines", announced: true, resolved: true }]);
+      await save(r.priya, r.ws, { "src/user.ts": [LINES_A, LINES_A.replace("a: 1", "a: 7")] });
+      await save(r.arjun, r.ws, { "src/user.ts": [LINES_A, LINES_A.replace("a: 1", "a: 8")] });
+      expect((await told(r.priya, r.ws)).filter((t) => t.startsWith("Conflict:"))).toHaveLength(2);
+    });
+  }
 
   test("a method that is gone is not spoken: whose it was is not known", async () => {
     const r = await newRoom();
@@ -656,7 +722,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     await save(r.arjun, r.ws, work(2));
     const heard = await told(r.priya, r.ws);
     expect(heard).toHaveLength(4);
-    expect(heard[3]).toBe('and 2 more clashes with "Arjun"; status lists them');
+    expect(heard[3]).toBe('and 2 more clashes with "Arjun": "src/f3.ts", "src/f4.ts"');
   });
 
   test("a change list is counted against the company, and only the newest two are kept", async () => {

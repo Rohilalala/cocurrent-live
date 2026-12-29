@@ -58,7 +58,7 @@ const changes = (repo, base, cache) => {
   const { files } = captureOverlay({ root: repo, baseCommit: base, onBytes: (e) => bytes.set(e.path, e.bytes) });
   return ownChanges({ worktree: repo, baseCommit: base, files, read: async (f) => bytes.get(f.path), cache });
 };
-const starts = (own) => own.files.map(({ path, start }) => ({ path, start }));
+const starts = (own) => own.files.map(({ path: at, start }) => ({ path: at, start }));
 const paths = async (result) => (await result).files.filter((f) => !f.context).map((f) => f.path);
 
 test('someone who pulled: what others changed is not theirs, their own edit is', async () => {
@@ -291,13 +291,13 @@ test('a maintainer who merged everybody has nothing of theirs, and starts their 
   git(t.origin, 'branch', 'develop');
   const me = t.clone('maintainer');
   git(me, 'checkout', '-q', 'develop');
-  for (const [who, file] of [['ann', 'a'], ['bob', 'b']]) {
-    const mate = t.clone(who);
-    git(mate, 'checkout', '-q', '-b', who, 'origin/develop');
-    commit(mate, `src/${file}.ts`, `${file} by ${who}\n`);
-    git(mate, 'push', '-q', 'origin', who);
+  for (const [name, file] of [['ann', 'a'], ['bob', 'b']]) {
+    const mate = t.clone(name);
+    git(mate, 'checkout', '-q', '-b', name, 'origin/develop');
+    commit(mate, `src/${file}.ts`, `${file} by ${name}\n`);
+    git(mate, 'push', '-q', 'origin', name);
     git(me, 'fetch', '-q');
-    git(me, 'merge', '-q', '--no-ff', '--no-edit', `origin/${who}`);
+    git(me, 'merge', '-q', '--no-ff', '--no-edit', `origin/${name}`);
   }
   git(me, 'push', '-q', 'origin', 'develop');
   assert.deepEqual(await paths(changes(me, t.base)), []);

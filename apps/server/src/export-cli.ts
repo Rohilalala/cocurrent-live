@@ -535,10 +535,13 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     // …the versions a comparison was told their changes started from…
     await each<{ ws: string; sha256: string }>(
       client,
-      `${sets} SELECT DISTINCT r.project_id AS ws, f->>'start' AS sha256
+      `${sets} SELECT r.project_id AS ws, f->>'start' AS sha256
          FROM (SELECT * FROM collab_changes WHERE ${filter("collab_changes") ?? "false"}) c
          JOIN collab_rooms r ON r.id = c.room_id, jsonb_array_elements(c.files) f
-        WHERE f->>'start' IS NOT NULL`,
+        WHERE f->>'start' IS NOT NULL
+       UNION SELECT r.project_id, v.file
+         FROM (SELECT * FROM collab_versions WHERE ${filter("collab_versions") ?? "false"}) v
+         JOIN collab_rooms r ON r.id = v.room_id`,
       (page) => {
         for (const b of page) {
           if (!SHA256.test(b.sha256)) throw new Error("a stored change list holds an invalid sha256");

@@ -104,6 +104,9 @@ describe.skipIf(DATABASE_URL === "")("two teammates, two computers", () => {
     mkdirSync(join(home, "credentials"), { recursive: true, mode: 0o700 });
     const clone = join(computer, "repo");
     git(root, ["clone", "--quiet", origin, clone]);
+  // Each computer has its own identity, and works where the team integrates.
+  git(clone, ["config", "user.email", `${name.toLowerCase()}@localhost`]);
+  git(clone, ["checkout", "--quiet", "develop"]);
     const credentialFile = join(home, "credentials", `${device.id}.credential`);
     writeFileSync(credentialFile, device.secret, { mode: 0o600 });
     writeFileSync(
@@ -140,14 +143,31 @@ describe.skipIf(DATABASE_URL === "")("two teammates, two computers", () => {
     git(origin, ["add", "."]);
     git(origin, ["commit", "--quiet", "-m", "start"]);
     const base = git(origin, ["rev-parse", "HEAD"]);
+    // The team integrates on develop, ahead of the default branch with a colleague's work.
+    const onDevelop = (file: string) => {
+      git(origin, ["checkout", "--quiet", "develop"]);
+      write(origin, file, "export {};\n");
+      git(origin, ["add", "."]);
+      git(origin, ["commit", "--quiet", "-m", "a colleague"]);
+      git(origin, ["checkout", "--quiet", "main"]);
+    };
+    git(origin, ["branch", "develop"]);
+    onDevelop("src/colleague.ts");
     const room = await fixtureRoom(pool, fx.project, { epochId: "epoch.two", baseCommit: base, profileId: fx.profileId });
     const priya = await person("Priya", "backend", origin, room.ws, "task.api", "src/producer.ts");
     const arjun = await person("Arjun", "frontend", origin, room.ws, "task.ui", "src/consumer.ts");
     const heard = { priya: await hook(priya, "session-start"), arjun: await hook(arjun, "session-start") };
     expect(heard).toEqual({ priya: [], arjun: [] });
 
+    // develop moves on after both have cloned.
+    onDevelop("src/later.ts");
+    git(arjun.clone, ["fetch", "--quiet"]);
+    git(priya.clone, ["checkout", "--quiet", "-b", "priya/rename"]);
     const started = performance.now();
     write(priya.clone, "src/user.ts", USER.replace("getUser", "fetchUser").replace('"hello"', '"good morning"'));
+    // Committed and pushed on her own branch: still her work, not yet anybody else's.
+    git(priya.clone, ["commit", "--quiet", "-am", "rename", "--author=Priya <priya@localhost>"]);
+    git(priya.clone, ["push", "--quiet", "origin", "priya/rename"]);
     write(arjun.clone, "src/page.ts", `import { getUser } from "./user";\nexport const p = getUser("1");\n`);
     write(arjun.clone, "src/user.ts", USER.replace('"hello"', '"hi"'));
     await until(priya, 2, heard.priya);
@@ -169,9 +189,11 @@ describe.skipIf(DATABASE_URL === "")("two teammates, two computers", () => {
     // Arjun takes the new name and drops his edit of the greeting.
     write(arjun.clone, "src/page.ts", `import { fetchUser } from "./user";\nexport const p = fetchUser("2");\n`);
     write(arjun.clone, "src/user.ts", USER);
-    const cleared: string[] = [];
-    await until(arjun, 2, cleared);
-    expect(cleared.every((line) => line.startsWith("Cleared: ")), JSON.stringify(cleared)).toBe(true);
+    for (const p of [arjun, priya]) {
+      const cleared: string[] = [];
+      await until(p, 2, cleared);
+      expect(cleared.every((line) => line.startsWith("Cleared: ")), JSON.stringify(cleared)).toBe(true);
+    }
     process.stderr.write(`measured: save to notice ${String(Math.round(toFirst))} ms with ${String(QUIET_MS)} ms of quiet; compare process RSS ${execFileSync("ps", ["-o", "rss=", "-p", String(compare.pid)], { encoding: "utf8" }).trim()} KB\n`);
   }, 240_000);
 });

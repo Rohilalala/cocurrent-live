@@ -11,7 +11,6 @@ import { onDisk, type Storage } from "../pilot/storage.js";
 import type { CompareFinding, CompareInput, Comparer, Side } from "./compare-client.js";
 import { appendEvent } from "./events.js";
 import { withRoomLock } from "./rooms.js";
-import { rollback } from "../pool.js";
 import {
   MAX_BLOB_BYTES,
   ended,
@@ -28,8 +27,9 @@ import { wireId } from "./participants.js";
  * CONFLICT-1: on every admitted save, that participant's work against each other participant's,
  * in the compare process; what clashes is stored and told to the two of them only.
  *
- * The server holds no repository. A companion says which saved files are its person's own change
- * and sends the version each started from; a path the two started differently from is left out.
+ * The server holds no repository. A companion says which saved files are its person's own change,
+ * names what is saved, and sends the version each started from. Two who both once had one version
+ * of a file as their change are compared from it; otherwise from their starts.
  * A finding is said only once it has held (both quiet, or two minutes), and cleared only by a newer
  * comparison in which its files have changed. A comparison that fails clears nothing, and after five
  * minutes the two are told that they are not being compared.
@@ -72,14 +72,8 @@ export const CANNOT_MS = 300_000;
 const NOTICES = 3;
 /** Files one pair is compared over; more is a mass change nobody reads line by line. */
 const MAX_PATHS = 1_000;
-/**
- * How far back the search for taken-over work looks: the other's newest snapshots. Measured with
- * manifests of 2,000 files (PostgreSQL 17): 100 take 37 ms, 200 take 70 ms, 500 take 370 ms, on a
- * database everybody shares. Work taken over more than this many saves ago is compared again.
- */
-const SEARCHED = 200;
-/** Past this the answer is "not known", and the files it was about are not judged. */
-const SEARCH_TIMEOUT_MS = 1_000;
+/** Versions of one file kept per person: a copy is taken of a recent one. */
+const VERSIONS = 50;
 /** Why two are not being compared, as they read it. */
 const WHY: Readonly<Record<string, string>> = {
   "no list of changes": "one of you sends no list of changes",
@@ -96,9 +90,16 @@ export interface ChangedFile {
   readonly path: string;
   /** SHA-256 of the version the person started from; null when the file did not exist. */
   readonly start: string | null;
+  /** The text saved now, hashed with CRLF read as LF, and the stored file's own name. */
+  readonly saved?: string | null;
+  readonly file?: string | null;
+  /** When the commit of `start` was made: of two starts, which is the older. */
+  readonly at?: number;
   /** Only read (a go.mod), not a change of theirs. */
   readonly context?: boolean;
 }
+
+const isSha = (value: unknown): value is string => typeof value === "string" && SHA256.test(value);
 
 const safePath = (p: unknown): p is string =>
   typeof p === "string" && p.length <= 1_024 && !p.startsWith("/") && !/[\0\\]/.test(p) &&
@@ -140,13 +141,16 @@ export function registerConflictRoutes(
     // Sent before the snapshot it describes, so the comparison its admission starts has both.
     scope.post<{ Params: { roomId: string } }>("/rooms/:roomId/changes", async (req, reply) => {
       const actor = await requireDevice(pool, req);
-      const body = (req.body ?? {}) as { sequence?: unknown; files?: unknown; startedAt?: unknown };
+      const body = (req.body ?? {}) as { sequence?: unknown; files?: unknown };
       const files = body.files as ChangedFile[];
       if (
         !Number.isSafeInteger(body.sequence) || (body.sequence as number) < 1 ||
-        !(body.startedAt === undefined || (Number.isSafeInteger(body.startedAt) && (body.startedAt as number) >= 0)) ||
         !Array.isArray(files) || files.length > MAX_CHANGES ||
-        !files.every((f) => safePath(f?.path) && (f.start === null || (typeof f.start === "string" && SHA256.test(f.start))))
+        !files.every(
+          (f) =>
+            safePath(f?.path) && (f.start === null || isSha(f.start)) && (f.saved == null || isSha(f.saved)) && (f.file == null || isSha(f.file)) &&
+            (f.at === undefined || (Number.isSafeInteger(f.at) && f.at >= 0)),
+        )
       ) {
         throw invalid("changes are a sequence and a list of repository paths with their starting version");
       }
@@ -156,7 +160,11 @@ export function registerConflictRoutes(
       if ((await measure(roomBlobDir(blobRoot, room.project_id), starts)).total > budget) {
         throw refuse("PAYLOAD_TOO_LARGE", "CHANGES_TOO_LARGE", "these changes are too large to compare");
       }
-      const kept = files.map(({ path, start, context }) => ({ path, start, ...(context === true ? { context } : {}) }));
+      const kept: ChangedFile[] = files.map(({ path, start, saved, file, at, context }) => ({
+        path, start, saved: saved ?? null, file: file ?? null, ...(at === undefined ? {} : { at }), ...(context === true ? { context } : {}),
+      }));
+      // One row for each version of the person's own change.
+      const versions = kept.filter((f) => f.context !== true && f.saved != null && f.file != null);
       const listed = JSON.stringify(kept);
       const settle = (await storage.admit(room.pilot_project_id, onDisk(Buffer.byteLength(listed))))();
       let stored = false;
@@ -164,18 +172,35 @@ export function registerConflictRoutes(
       try {
         await withRoomLock(pool, room.id, actor.userId, async (db) => {
           await db.query(
-            `INSERT INTO collab_changes (room_id, participant_id, sequence, files, started_at) VALUES ($1, $2, $3, $4::jsonb, $5)
-             ON CONFLICT (room_id, participant_id, sequence) DO UPDATE
-               SET files = excluded.files, started_at = excluded.started_at, updated_at = now()`,
-            [room.id, participant.id, String(body.sequence), listed, body.startedAt ?? null],
+            `INSERT INTO collab_changes (room_id, participant_id, sequence, files) VALUES ($1, $2, $3, $4::jsonb)
+             ON CONFLICT (room_id, participant_id, sequence) DO UPDATE SET files = excluded.files, updated_at = now()`,
+            [room.id, participant.id, String(body.sequence), listed],
           );
-          // The newest two, whatever their numbers: the admitted snapshot's and the one on its way.
+          // The newest two, whatever their numbers, and always the newest admitted snapshot's.
           await db.query(
             `DELETE FROM collab_changes WHERE room_id = $1 AND participant_id = $2 AND sequence NOT IN
                (SELECT sequence FROM collab_changes WHERE room_id = $1 AND participant_id = $2
-                 ORDER BY updated_at DESC, sequence DESC LIMIT 2)`,
-            [room.id, participant.id],
+                 ORDER BY updated_at DESC, sequence DESC LIMIT 2)
+               AND sequence IS DISTINCT FROM
+               (SELECT max(sequence) FROM session_snapshots WHERE project_id = $3 AND session_id = $4)`,
+            [room.id, participant.id, room.project_id, wireId.participant(participant.id)],
           );
+          if (versions.length > 0) {
+            await db.query(
+              `INSERT INTO collab_versions (room_id, participant_id, path, saved, file, sequence)
+               SELECT DISTINCT ON (v.path, v.saved) $1, $2, v.path, v.saved, v.file, $3
+                 FROM unnest($4::text[], $5::text[], $6::text[]) AS v(path, saved, file)
+               ON CONFLICT (room_id, participant_id, path, saved) DO UPDATE SET file = excluded.file, sequence = excluded.sequence`,
+              [room.id, participant.id, String(body.sequence), versions.map((f) => f.path), versions.map((f) => f.saved), versions.map((f) => f.file)],
+            );
+            await db.query(
+              `DELETE FROM collab_versions v USING (
+                 SELECT path, saved, row_number() OVER (PARTITION BY path ORDER BY seen_at DESC, sequence DESC) AS n
+                   FROM collab_versions WHERE room_id = $1 AND participant_id = $2 AND path = ANY ($3::text[])) o
+               WHERE v.room_id = $1 AND v.participant_id = $2 AND v.path = o.path AND v.saved = o.saved AND o.n > $4`,
+              [room.id, participant.id, versions.map((f) => f.path), VERSIONS],
+            );
+          }
           const has = await db.query("SELECT 1 FROM session_snapshots WHERE project_id = $1 AND session_id = $2 AND sequence = $3", [
             room.project_id, wireId.participant(participant.id), String(body.sequence),
           ]);
@@ -234,6 +259,17 @@ export function notice(w: Words, teammate: string): string {
   return "Conflict: your saved work clashes with a teammate's. Ask them before going on.";
 }
 
+/** The line for what one batch does not say one by one: the count, and as many file names as fit. */
+export function andMore(count: number, cleared: boolean, teammate: string, files: readonly string[]): string {
+  let line = `and ${String(count)} more ${cleared ? "cleared" : "clashes"} with ${quoted(teammate, 40)}`;
+  for (const [i, file] of [...new Set(files)].entries()) {
+    const next = `${line}${i === 0 ? ": " : ", "}${quoted(file.length > 60 ? `…${file.slice(-59)}` : file, 60)}`;
+    if (next.length > SUMMARY) break;
+    line = next;
+  }
+  return line;
+}
+
 /* -------------------------------------------------------------- the pairs */
 
 interface Pair {
@@ -249,15 +285,14 @@ interface Participant {
   readonly state: string;
 }
 
-/** Per file and side: the saved bytes, and whether the file was that person's change. */
-type Sides = Record<string, readonly (readonly [string | null, boolean])[]>;
+/** Per file and side: the saved bytes, whether the file was that person's change, and as what text. */
+type Sides = Record<string, readonly (readonly [string | null, boolean, string | null])[]>;
 
 interface Saved {
   readonly sequence: number;
   /** Path → sha256 of the saved bytes, null for a deletion. Only what differs from the room's base. */
   readonly files: ReadonlyMap<string, string | null>;
   readonly changes: readonly ChangedFile[] | null;
-  readonly startedAt: number | null;
 }
 
 interface Found extends Omit<Words, "causeIsReader" | "cleared"> {
@@ -283,26 +318,35 @@ interface FindingRow {
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-/** Path → starting version of what the person changed. */
-const ownStarts = (s: Saved) => new Map((s.changes ?? []).filter((c) => !c.context).map((c) => [c.path, c.start]));
+const ownFiles = (s: Saved) => new Map((s.changes ?? []).filter((c) => !c.context).map((c) => [c.path, c]));
 
 const sidesOf = (files: readonly string[], a: Saved, b: Saved): Sides => {
-  const own = [ownStarts(a), ownStarts(b)];
+  const own = [ownFiles(a), ownFiles(b)];
   return Object.fromEntries(
-    files.map((f) => [f, [a, b].map((s, i) => [s.files.has(f) ? s.files.get(f)! : "base", own[i]!.has(f)] as const)]),
+    files.map((f) => [f, [a, b].map((s, i) => [s.files.has(f) ? s.files.get(f)! : "base", own[i]!.has(f), own[i]!.get(f)?.saved ?? null] as const)]),
   );
 };
 
-/** A side that had the file as its change dropped it, with the very same bytes: it went somewhere. */
-const dropped = (was: Sides, is: Sides) =>
-  Object.keys(was).some((f) => was[f]!.some(([sha, listed], i) => listed && !is[f]![i]![1] && is[f]![i]![0] === sha));
-const sameBytes = (was: Sides, is: Sides) => Object.keys(was).every((f) => was[f]!.every(([sha], i) => is[f]![i]![0] === sha));
-
-/** The saved versions of files both sides changed. */
-const inBoth = (mine: readonly (readonly [string, string | null])[], theirs: readonly (readonly [string, string | null])[]) => {
-  const other = new Set(theirs.map(([path]) => path));
-  return mine.filter((f): f is readonly [string, string] => f[1] !== null && other.has(f[0]));
-};
+/**
+ * What became of a file a side had as its change and no longer lists, its bytes the very same.
+ * Landed: the other now starts from those bytes, or holds them without calling them theirs.
+ * Unknown: it went somewhere nobody can see (committed and pushed, say), so nothing is judged.
+ */
+function fate(was: Sides, is: Sides, a: Saved, b: Saved): "landed" | "unknown" | null {
+  const own = [ownFiles(a), ownFiles(b)];
+  let found: "landed" | null = null;
+  for (const f of Object.keys(was)) {
+    for (const [i, [bytes, listed, text]] of was[f]!.entries()) {
+      if (!listed || is[f]![i]![1] || is[f]![i]![0] !== bytes) continue;
+      const other = is[f]![1 - i]!;
+      const landed = other[1] ? text !== null && own[1 - i]!.get(f)?.start === text : bytes !== "base" && other[0] === bytes;
+      if (!landed) return "unknown";
+      found = "landed";
+    }
+  }
+  return found;
+}
+const sameBytes = (was: Sides, is: Sides) => Object.keys(was).every((f) => was[f]!.every(([bytes], i) => is[f]![i]![0] === bytes));
 
 export interface ConflictsOptions {
   readonly pool: Pool;
@@ -315,7 +359,6 @@ export interface ConflictsOptions {
   readonly budgetBytes?: number;
   readonly cannotMs?: number;
   readonly maxPaths?: number;
-  readonly searchTimeoutMs?: number;
   /** Ids and states only. */
   readonly onEvent?: (event: string, payload: Record<string, unknown>) => void;
 }
@@ -467,9 +510,8 @@ export class CollabConflicts {
       sequence: string;
       files: { path: string; sha256: string | null }[];
       changes: ChangedFile[] | null;
-      started_at: string | null;
     }>(
-      `SELECT s.sequence::text, s.manifest -> 'files' AS files, c.files AS changes, c.started_at::text
+      `SELECT s.sequence::text, s.manifest -> 'files' AS files, c.files AS changes
          FROM collab_rooms r
          JOIN LATERAL (SELECT sequence, manifest, base_commit FROM session_snapshots
                         WHERE project_id = r.project_id AND session_id = $3
@@ -485,7 +527,6 @@ export class CollabConflicts {
           sequence: Number(row.sequence),
           files: new Map(row.files.map((f) => [f.path, f.sha256])),
           changes: row.changes,
-          startedAt: row.started_at === null ? null : Number(row.started_at),
         };
   }
 
@@ -579,36 +620,19 @@ export class CollabConflicts {
   }
 
   /**
-   * Which of these saved versions the other one had saved themself, among their newest snapshots,
-   * or null when the database could not answer in time. Their manifests are expanded once.
+   * Per path, the newest version both once had as their own change: a true common ancestor, however
+   * it got from one to the other (a hand-off, a patch, a copy, either line ending).
    */
-  private async heldBy(pair: Pair, participant: string, files: readonly (readonly [string, string])[]): Promise<Set<string> | null> {
-    if (files.length === 0) return new Set();
-    const db = await this.o.pool.connect();
-    let broken: Error | undefined;
-    try {
-      await db.query("BEGIN READ ONLY");
-      await db.query(`SET LOCAL statement_timeout = ${String(Math.trunc(this.o.searchTimeoutMs ?? SEARCH_TIMEOUT_MS))}`);
-      const res = await db.query<{ path: string }>(
-        `WITH recent AS (
-           SELECT s.manifest -> 'files' AS files FROM session_snapshots s JOIN collab_rooms r ON r.project_id = s.project_id
-            WHERE r.id = $1 AND s.session_id = $4 ORDER BY s.sequence DESC LIMIT ${String(SEARCHED)})
-         SELECT DISTINCT q.path FROM recent
-           CROSS JOIN LATERAL jsonb_array_elements(recent.files) AS f
-           JOIN unnest($2::text[], $3::text[]) AS q(path, sha)
-             ON q.path = f.value ->> 'path' AND q.sha = f.value ->> 'sha256'`,
-        [pair.room, files.map(([path]) => path), files.map(([, sha]) => sha), wireId.participant(participant)],
-      );
-      await db.query("COMMIT");
-      return new Set(res.rows.map((r) => r.path));
-    } catch (error) {
-      broken = await rollback(db);
-      // query_canceled: ran out of its time.
-      if ((error as { code?: string }).code === "57014") return null;
-      throw error;
-    } finally {
-      db.release(broken);
-    }
+  private async common(pair: Pair, paths: readonly string[]): Promise<Map<string, { saved: string; files: readonly string[] }>> {
+    const res = await this.o.pool.query<{ path: string; saved: string; a: string; b: string }>(
+      `SELECT DISTINCT ON (x.path) x.path, x.saved, x.file AS a, y.file AS b
+         FROM collab_versions x
+         JOIN collab_versions y ON y.room_id = x.room_id AND y.participant_id = $3 AND y.path = x.path AND y.saved = x.saved
+        WHERE x.room_id = $1 AND x.participant_id = $2 AND x.path = ANY ($4::text[])
+        ORDER BY x.path, greatest(x.seen_at, y.seen_at) DESC, x.saved`,
+      [pair.room, pair.a, pair.b, paths],
+    );
+    return new Map(res.rows.map((r) => [r.path, { saved: r.saved, files: [r.a, r.b] }]));
   }
 
   /** Why the pair was not compared, or null when it was. */
@@ -617,7 +641,7 @@ export class CollabConflicts {
     const dir = roomBlobDir(this.o.blobRoot, res.rows[0]!.ws);
     const leftOut = new Set<string>();
     // Only what an admitted manifest holds is looked at: a list may name anything.
-    const listed = (s: Saved, changed: Map<string, string | null>) => {
+    const listed = (s: Saved, changed: ReadonlyMap<string, ChangedFile>) => {
       const files: (readonly [string, string | null])[] = [];
       for (const path of changed.keys()) {
         if (GENERATED.test(path)) continue;
@@ -628,38 +652,32 @@ export class CollabConflicts {
       }
       return files;
     };
-    const [mine, theirs] = [ownStarts(a), ownStarts(b)];
-    let [savedA, savedB] = [listed(a, mine), listed(b, theirs)];
-    // Before anything is searched or read: how many files, and how many bytes.
+    const [mine, theirs] = [ownFiles(a), ownFiles(b)];
+    const [savedA, savedB] = [listed(a, mine), listed(b, theirs)];
+    // Before anything is looked up or read: how many files, and how many bytes.
     if (new Set([...savedA, ...savedB].map(([path]) => path)).size > (this.o.maxPaths ?? MAX_PATHS)) return "too large to compare";
+    const inB = new Set(savedB.map(([path]) => path));
+    const common = await this.common(pair, savedA.map(([path]) => path).filter((path) => inB.has(path)));
     const everyStart = [...(a.changes ?? []), ...(b.changes ?? [])].map((c) => c.start);
-    const everySaved = [...savedA, ...savedB].map(([, sha]) => sha);
-    const { total, stored } = await measure(dir, [...everyStart, ...everySaved].filter((sha) => sha !== null));
+    const everySaved = [...savedA, ...savedB].map(([, bytes]) => bytes);
+    const everyCommon = [...common.values()].flatMap((c) => c.files);
+    const { total, stored } = await measure(dir, [...everyStart, ...everySaved, ...everyCommon].filter((name) => name !== null));
     if (total > this.budgetBytes) return "too large to compare";
-    // Work one took over from the other (a hand-off, a patch, a copy) is continued, not clashed
-    // with. Only a file both changed can clash that way.
-    const [askA, askB] = [inBoth(savedA, savedB), inBoth(savedB, savedA)];
-    const receivedByB = await this.heldBy(pair, pair.b, askA);
-    const receivedByA = receivedByB === null ? null : await this.heldBy(pair, pair.a, askB);
-    // Not known whether it was taken over: not judged, so never a warning about it.
-    if (receivedByA === null || receivedByB === null) for (const [path] of [...askA, ...askB]) leftOut.add(path);
-    else {
-      savedA = savedA.filter(([path]) => !receivedByB.has(path));
-      savedB = savedB.filter(([path]) => !receivedByA.has(path));
-    }
-    // Two starts for one file: the older change can be moved onto the newer one, if we know which is which.
+    // Two starts for one file, where the two never had one version: the older change can be moved
+    // onto the newer one, if we know which is which.
     const older = new Map<string, { side: Side; start: string; onto: string }>();
-    for (const [path, shaA] of savedA) {
-      const shaB = savedB.find(([p]) => p === path)?.[1];
-      const [startA, startB] = [mine.get(path), theirs.get(path)];
-      if (shaB === undefined || startA === startB) continue;
-      if (shaA === null || shaB === null || startA == null || startB == null || a.startedAt === null || b.startedAt === null || a.startedAt === b.startedAt) leftOut.add(path);
-      else if (a.startedAt < b.startedAt) older.set(path, { side: "a", start: startA, onto: startB });
-      else older.set(path, { side: "b", start: startB, onto: startA });
+    for (const [path, bytesA] of savedA) {
+      const bytesB = savedB.find(([p]) => p === path)?.[1];
+      const [fileA, fileB] = [mine.get(path)!, theirs.get(path)];
+      if (bytesB === undefined || common.has(path) || fileA.start === fileB!.start) continue;
+      const known = bytesA !== null && bytesB !== null && fileA.start !== null && fileB!.start !== null && fileA.at !== undefined && fileB!.at !== undefined;
+      if (!known || fileA.at === fileB!.at) leftOut.add(path);
+      else if (fileA.at! < fileB!.at!) older.set(path, { side: "a", start: fileA.start!, onto: fileB!.start! });
+      else older.set(path, { side: "b", start: fileB!.start!, onto: fileA.start! });
     }
     const wanted = new Set([...savedA, ...savedB].map(([path]) => path));
     const starts = [...new Map([...(a.changes ?? []), ...(b.changes ?? [])].map((c) => [c.path, c]))]
-      .filter(([path, c]) => !leftOut.has(path) && (c.context === true ? /(^|\/)go\.mod$/.test(path) : wanted.has(path)))
+      .filter(([path, c]) => !leftOut.has(path) && !common.has(path) && (c.context === true ? /(^|\/)go\.mod$/.test(path) : wanted.has(path)))
       .flatMap(([path, c]) => {
         const start = older.get(path)?.onto ?? c.start;
         return start === null ? [] : [[path, start] as const];
@@ -677,23 +695,38 @@ export class CollabConflicts {
       return text;
     };
     const originals: Record<string, string> = {};
+    /** Sides still at the common version: they have changed nothing since, so there is no clash. */
+    const still = { a: new Set<string>(), b: new Set<string>() };
+    for (const [path, version] of common) {
+      const text = (await read(version.files[0]!)) ?? (await read(version.files[1]!));
+      if (text === null) {
+        leftOut.add(path);
+        continue;
+      }
+      originals[path] = text;
+      for (const [side, saved] of [["a", savedA], ["b", savedB]] as const) {
+        const bytes = saved.find(([p]) => p === path)![1];
+        const now = bytes === null ? null : await read(bytes);
+        if (now !== null && createHash("sha256").update(now).digest("hex") === version.saved) still[side].add(path);
+      }
+    }
     for (const [path, sha] of starts) {
       const text = await read(sha);
       // Refused or never sent: without it the path cannot be judged.
       if (text === null) leftOut.add(path);
       else originals[path] = text;
     }
-    const side = async (saved: readonly (readonly [string, string | null])[]) => {
+    const side = async (saved: readonly (readonly [string, string | null])[], unchanged: ReadonlySet<string>) => {
       const files: Record<string, string | null> = {};
       for (const [path, sha] of saved) {
-        if (leftOut.has(path)) continue;
+        if (leftOut.has(path) || unchanged.has(path)) continue;
         const text = sha === null ? null : await read(sha);
         if (sha !== null && text === null) leftOut.add(path);
         else files[path] = text;
       }
       return files;
     };
-    const [sentA, sentB] = [await side(savedA), await side(savedB)];
+    const [sentA, sentB] = [await side(savedA, still.a), await side(savedB, still.b)];
     const rebase: NonNullable<CompareInput["rebase"]>[number][] = [];
     for (const [path, o] of older) {
       const from = await read(o.start);
@@ -787,20 +820,21 @@ export class CollabConflicts {
       for (const row of open.rows) {
         const files = row.kind === "lines" ? [row.cause_file] : [row.cause_file, row.effect_file];
         const now = sidesOf(files, a, b);
+        const gone = fate(row.sides, now, a, b);
         // Not found again, but nothing shows it was put right: silence clears nothing.
-        if (unjudged === null || files.some((f) => unjudged.has(f)) || dropped(row.sides, now)) {
+        if (unjudged === null || files.some((f) => unjudged.has(f)) || gone === "unknown") {
           await db.query(
             `UPDATE collab_findings SET unjudged = true, cleared_since = NULL
               WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4`,
             [...ids, row.key],
           );
-        } else if (row.announced_at === null && sameBytes(row.sides, now)) {
+        } else if (row.announced_at === null && gone === null && sameBytes(row.sides, now)) {
           // Held means found by every comparison: this one did not.
           await db.query(
             "UPDATE collab_findings SET unjudged = true WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4",
             [...ids, row.key],
           );
-        } else if (!sameBytes(row.sides, now)) {
+        } else if (gone === "landed" || !sameBytes(row.sides, now)) {
           await db.query(
             row.announced_at === null
               ? "DELETE FROM collab_findings WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4"
@@ -859,10 +893,9 @@ export class CollabConflicts {
       for (const cleared of [false, true]) {
         const count = rest.filter((r) => (r.cleared_since !== null) === cleared).length;
         if (count === 0) continue;
+        const files = rest.filter((r) => (r.cleared_since !== null) === cleared).map((r) => r.cause_file);
         await this.tellBoth(db, pair, both, `cf_${hash([...ids, "more", cleared, rest.map((r) => r.key)]).slice(0, 16)}`, cleared ? "cleared" : "open", (teammate) =>
-          cleared
-            ? `and ${String(count)} more cleared with ${quoted(teammate, 40)}`
-            : `and ${String(count)} more clashes with ${quoted(teammate, 40)}; status lists them`,
+          andMore(count, cleared, teammate, files),
         );
       }
       for (const row of due) {

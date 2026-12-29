@@ -586,6 +586,8 @@ async function purgeComparisons(db: PoolClient, user: string, apply: boolean): P
         AND NOT EXISTS (SELECT 1 FROM collab_changes o, jsonb_array_elements(o.files) g
                          WHERE o.room_id = c.room_id AND o.participant_id <> ALL ($1::uuid[])
                            AND g ->> 'start' = f ->> 'start')
+        AND NOT EXISTS (SELECT 1 FROM collab_versions v WHERE v.room_id = c.room_id
+                           AND v.participant_id <> ALL ($1::uuid[]) AND v.file = f ->> 'start')
         AND NOT EXISTS (SELECT 1 FROM session_snapshots s, jsonb_array_elements(s.manifest -> 'files') g
                          WHERE s.project_id = r.project_id AND g ->> 'sha256' = f ->> 'start')`,
     [theirs],
@@ -594,6 +596,7 @@ async function purgeComparisons(db: PoolClient, user: string, apply: boolean): P
     for (const table of ["collab_findings", "collab_pairs"]) {
       await db.query(`DELETE FROM ${table} WHERE participant_a = ANY ($1::uuid[]) OR participant_b = ANY ($1::uuid[])`, [theirs]);
     }
+    await db.query("DELETE FROM collab_versions WHERE participant_id = ANY ($1::uuid[])", [theirs]);
     await db.query("DELETE FROM collab_changes WHERE participant_id = ANY ($1::uuid[])", [theirs]);
   }
   return only.rows.map((r) => `collab/${r.ws}/blobs/${r.sha}`);

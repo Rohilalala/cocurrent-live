@@ -245,6 +245,14 @@ export async function seed(
       sequence: 1,
       files: j([{ path: `${w}.ts`, start: null }]),
     });
+    await insert(pool, "collab_versions", {
+      room_id: room,
+      participant_id: p.participant,
+      path: `${w}.ts`,
+      saved: hex(),
+      file: hex(),
+      sequence: 1,
+    });
     await insert(pool, "collab_contribution_views", {
       view_hash: hex(),
       project_id: ws,

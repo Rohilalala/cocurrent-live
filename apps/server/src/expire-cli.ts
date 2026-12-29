@@ -237,12 +237,13 @@ async function namedInPlan(
   return new Set([...res.rows.map((r) => r.sha), ...(await originals(db, room, names))]);
 }
 
-/** Those of `names` that are a starting version the comparison still reads (collab/conflicts.ts). */
+/** Those of `names` that are a version the comparison still reads (collab/conflicts.ts). */
 async function originals(db: Pool | PoolClient, room: Pick<Room, "id" | "ws">, names: string[]): Promise<string[]> {
   const res = await db.query<{ sha: string }>(
-    `SELECT DISTINCT f ->> 'start' AS sha
+    `SELECT f ->> 'start' AS sha
        FROM collab_changes c, jsonb_array_elements(c.files) f
-      WHERE c.room_id = $1 AND f ->> 'start' = ANY($2)`,
+      WHERE c.room_id = $1 AND f ->> 'start' = ANY($2)
+     UNION SELECT file FROM collab_versions WHERE room_id = $1 AND file = ANY($2)`,
     [room.id, names],
   );
   return res.rows.map((r) => r.sha);
@@ -304,6 +305,12 @@ async function expireRows(
            JOIN pilot_users u ON u.id = m.user_id
           WHERE p.id IN (f.participant_a, f.participant_b)
             AND (p.state IN ('finished', 'left') OR m.removed_at IS NOT NULL OR u.disabled_at IS NOT NULL))`,
+      [room.id, cut.old],
+    );
+    await db.query(
+      `DELETE FROM collab_versions v USING collab_participants p
+        WHERE v.room_id = $1 AND p.id = v.participant_id AND p.state IN ('finished', 'left')
+          AND v.seen_at < $2`,
       [room.id, cut.old],
     );
     await db.query(

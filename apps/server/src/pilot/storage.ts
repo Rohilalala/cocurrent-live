@@ -157,7 +157,7 @@ export function createStorage(o: StorageOptions): Storage {
    * still stored until it is purged.
    */
   async function measure(org: string): Promise<number> {
-    const rows = await pool.query<Record<"files" | "documents" | "manifests" | "changes" | "findings", string>>(
+    const rows = await pool.query<Record<"files" | "documents" | "manifests" | "changes" | "versions" | "findings", string>>(
       `WITH p AS (SELECT id FROM pilot_project_records WHERE organization_id = $1)
        SELECT (SELECT coalesce(sum(greatest(1, ceil(f.byte_size / 4096.0)) * 4096), 0)
                  FROM pilot_files f JOIN p ON p.id = f.project_id) AS files,
@@ -170,6 +170,8 @@ export function createStorage(o: StorageOptions): Storage {
               (SELECT coalesce(sum(greatest(1, ceil(pg_column_size(c.*) / 4096.0)) * 4096), 0)
                  FROM collab_changes c JOIN collab_rooms r ON r.id = c.room_id
                  JOIN p ON p.id = r.pilot_project_id) AS changes,
+              (SELECT coalesce(sum(pg_column_size(v.*)), 0) FROM collab_versions v
+                 JOIN collab_rooms r ON r.id = v.room_id JOIN p ON p.id = r.pilot_project_id) AS versions,
               (SELECT coalesce(sum(pg_column_size(f.*)), 0) FROM collab_findings f
                  JOIN collab_rooms r ON r.id = f.room_id JOIN p ON p.id = r.pilot_project_id) AS findings`,
       [org],
@@ -181,7 +183,7 @@ export function createStorage(o: StorageOptions): Storage {
       [org],
     );
     const sums = rows.rows[0];
-    let total = ["files", "documents", "manifests", "changes", "findings"].reduce((sum, k) => sum + Number(sums?.[k as keyof typeof sums]), 0);
+    let total = ["files", "documents", "manifests", "changes", "versions", "findings"].reduce((sum, k) => sum + Number(sums?.[k as keyof typeof sums]), 0);
     for (const { ws } of rooms.rows) {
       total += await directoryBytes(join(dataDir, "collab", ws, "blobs"));
     }

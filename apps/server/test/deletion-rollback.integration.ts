@@ -21,7 +21,7 @@ const rollbackOf = (migration: string) =>
 /** History is append-only, so what came after 0022 is rolled back first, newest first. */
 const rollback = () => rollbackOf("0023_conflicts.sql") + rollbackOf("0022_deletion.sql");
 /** Tables 0023 adds: its rollback drops them with their rows. */
-const LATER = ["cocurrent_migrations", "collab_changes", "collab_pairs", "collab_findings"];
+const LATER = ["cocurrent_migrations", "collab_changes", "collab_versions", "collab_pairs", "collab_findings"];
 
 describe.skipIf(DATABASE_URL === "")("rollback of migration 0022, then migrate again", () => {
   let pool: Pool;

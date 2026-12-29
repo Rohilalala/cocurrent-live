@@ -199,12 +199,29 @@ parentPort.on("message", ({ dir }) => {
     servers.push({ close: () => (hostile.closeAllConnections(), hostile.close()) });
     const client = compareClient(socket, { timeoutMs: 500 });
     const finding = { kind: "text_conflict", causeSide: "a", causeFile: "src/user.ts", effectFile: "src/user.ts", gone: false };
+    const whole = { findings: [finding], unparsed: [], leftOut: [], truncated: false };
+    answer = (res) => res.end(JSON.stringify(whole));
+    expect((await client.compare(RENAME)).findings).toHaveLength(1);
+    /** A whole answer with one thing wrong: each check has to refuse its own. */
+    const wrong = (change: Record<string, unknown>) => JSON.stringify({ ...whole, ...change });
     for (const body of [
       "x".repeat(5_000_000),
       "not json",
-      JSON.stringify({ findings: [{ ...finding, causeFile: "/etc/passwd" }], unparsed: [] }),
-      JSON.stringify({ findings: [{ ...finding, symbol: "s".repeat(1_000) }], unparsed: [] }),
-      JSON.stringify({ findings: [{ ...finding, kind: "anything" }], unparsed: [] }),
+      ...[
+        { causeFile: "/etc/passwd" },
+        { effectFile: "/etc/passwd" },
+        { causeSide: "c" },
+        { gone: "yes" },
+        { symbol: "s".repeat(1_000) },
+        { renamedTo: 7 },
+        { kind: "anything" },
+      ].map((bad) => wrong({ findings: [{ ...finding, ...bad }] })),
+      wrong({ findings: Array.from({ length: 201 }, () => finding) }),
+      wrong({ unparsed: [{ side: "a", file: "/etc/passwd" }] }),
+      wrong({ unparsed: [{ side: "c", file: "src/user.ts" }] }),
+      wrong({ leftOut: ["/etc/passwd"] }),
+      wrong({ leftOut: undefined }),
+      wrong({ truncated: "no" }),
     ]) {
       answer = (res) => res.end(body);
       await expect(client.compare(RENAME)).rejects.toThrow();

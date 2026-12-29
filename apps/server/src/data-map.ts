@@ -66,6 +66,7 @@ export const DATA_MAP: readonly TableScope[] = [
   ),
   t("collab_pairs", `room_id IN ${R}`, `participant_a IN ${PT} OR participant_b IN ${PT}`),
   t("collab_changes", `room_id IN ${R}`, `participant_id IN ${PT}`),
+  t("collab_versions", `room_id IN ${R}`, `participant_id IN ${PT}`),
   t("collab_contribution_views", `project_id IN ${WS}`, `session_id IN ${WPT}`),
   t("collab_contributions", `room_id IN ${R}`, `participant_id IN ${PT}`),
   // Verification combines several people's work, so none of it is one person's.
