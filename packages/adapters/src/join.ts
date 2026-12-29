@@ -22,7 +22,7 @@ import {
 import { SETTINGS_FILE, readSettingsFile, type ProjectSettings } from "./settings-file.js";
 
 /** How a person types this: by name when the link is on their PATH, else the full path. */
-function typed(): string {
+export function typed(): string {
   const installed = process.env.COCURRENT_LAUNCHER;
   const found = (process.env.PATH ?? "")
     .split(path.delimiter)
@@ -242,27 +242,34 @@ export function hooksSwitchedOff(dir: string): string {
 export const hooksOffLine = (file: string): string =>
   `WARNING: ${file} switches off all Claude Code hooks, so Cocurrent cannot protect sessions here.`;
 
-/** The line a session is told when the folder and its settings file do not agree. "" when they do. */
-export function settingsNote(dir: string, binding: PilotBinding | null): string {
+/**
+ * What the repository's settings file means for a session here: why this folder is not protected
+ * (`off`, a reason of `protectionOff`, with the server it names), or, for a connected folder, a
+ * line to add when the file says something else than what the person accepted.
+ */
+export function folderSettings(
+  dir: string,
+  binding: PilotBinding | null,
+): { off: "" | "NOT_CONNECTED" | "BAD_SETTINGS_FILE"; server: string; note: string } {
+  const quiet = { off: "" as const, server: "", note: "" };
   let file: ProjectSettings | null;
   try {
     file = readSettingsFile(dir);
   } catch (cause) {
-    const why = (cause as Error).message;
     return binding === null
-      ? `Cocurrent is NOT protecting this session: ${why}.`
-      : `Cocurrent: ${why}. This folder stays connected to ${binding.origin}.`;
+      ? { ...quiet, off: "BAD_SETTINGS_FILE" }
+      : {
+          ...quiet,
+          note: `Cocurrent: ${(cause as Error).message}. This folder stays connected to ${binding.origin}.`,
+        };
   }
-  if (file === null) return "";
-  if (binding === null) {
-    return (
-      `Cocurrent is NOT protecting this session: this repository names a Cocurrent server ` +
-      `(${file.server}) and this folder is not connected to it. To connect, run yourself: ${typed()} join`
-    );
-  }
-  if (file.server === binding.origin && file.project === binding.projectId) return "";
-  return (
-    `Cocurrent: ${SETTINGS_FILE} here now names ${file.server} (project ${file.project}). It is not ` +
-    `used: this folder stays connected to ${binding.origin}. To change that, run yourself: ${typed()} join`
-  );
+  if (file === null) return quiet;
+  if (binding === null) return { ...quiet, off: "NOT_CONNECTED", server: file.server };
+  if (file.server === binding.origin && file.project === binding.projectId) return quiet;
+  return {
+    ...quiet,
+    note:
+      `Cocurrent: ${SETTINGS_FILE} here now names ${file.server} (project ${file.project}). It is not ` +
+      `used: this folder stays connected to ${binding.origin}. To change that, run yourself: ${typed()} join`,
+  };
 }

@@ -387,4 +387,19 @@ describe("after the yes", () => {
     const bridge = await run(who, who.repo, ["mcp"], { stdin: frames });
     expect(bridge.text).toMatch(/"instructions":"[^}]*NOT protecting/);
   }, 60_000);
+
+  it("says the folder is not connected after a refusal, and after a disconnect", async () => {
+    const who = person();
+    const session = (event: string, id: string) => hook(who, who.repo, event, id);
+    await run(who, who.repo, ["join"], { answer: "no" });
+    expect((await session("session-start", "r")).text).toContain("(NOT_CONNECTED)");
+
+    await run(who, who.repo, ["join"], { answer: HOST });
+    await session("session-start", "w");
+    await run(who, who.repo, ["logout"]);
+    const withdrawn = await session("user-prompt-submit", "w");
+    expect(withdrawn.text).toContain("NOT protecting this session (NOT_CONNECTED)");
+    expect(withdrawn.text).toContain("cocurrent join");
+    expect(withdrawn.text).not.toContain("cocurrent-pilot pair");
+  }, 60_000);
 });

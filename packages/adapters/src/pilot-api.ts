@@ -41,6 +41,8 @@ export interface PilotHttpOptions {
   readonly pairingSecret?: string;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
+  /** What the server says beside the answer, for a caller that wants it. */
+  readonly onHeaders?: (headers: Headers) => void;
 }
 
 interface PilotEnvelopeError {
@@ -165,6 +167,7 @@ export async function pilotRequest<T>(
   let raw: string;
   try {
     const response = await doFetch(target, init);
+    options.onHeaders?.(response.headers);
     raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
   } catch (cause) {
     throw transportRefusal(

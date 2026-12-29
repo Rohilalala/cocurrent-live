@@ -8,7 +8,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -51,6 +51,10 @@ const state = {
   /** Drop every connection, as an unreachable server does. */
   down: false,
   roomRevision: 0,
+  /** Accept every request and never answer it. */
+  hung: false,
+  /** Say, beside a delivery, that nobody watches this folder. */
+  unwatched: false,
 };
 
 function itemsFor(): {
@@ -123,6 +127,14 @@ beforeAll(async () => {
       });
       const respond = (): void => {
         const url = req.url ?? "";
+        if (state.hung) return;
+        if (state.unwatched && url.startsWith("/pilot/v1/collab/context")) {
+          res.setHeader("x-cocurrent-unwatched", "1");
+        }
+        if (url === "/pilot/v1/device/me") {
+          send(res, 200, { ok: true, data: { deviceId: "dev-1" } });
+          return;
+        }
         if (state.down) {
           res.destroy();
           return;
@@ -409,6 +421,8 @@ beforeEach(() => {
     importsReceived: [],
     down: false,
     roomRevision: 0,
+    hung: false,
+    unwatched: false,
   });
 });
 
@@ -978,6 +992,126 @@ describe("quiet unless it matters", () => {
     },
     60_000,
   );
+});
+
+describe("protection that stopped somewhere else", () => {
+  it("says a linked worktree's files are not watched, whatever the server sees of the clone", async () => {
+    const real = fs.realpathSync(workspace);
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd: real,
+        stdio: "ignore",
+      });
+    git("init", "-q");
+    git("commit", "-qm", "one", "--allow-empty");
+    bindWorkspace();
+    const file = path.join(home, "bindings.json");
+    const [binding] = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>[];
+    fs.writeFileSync(file, JSON.stringify([{ ...binding, commonDir: path.join(real, ".git") }]));
+    const tree = `${real}-tree`;
+    git("worktree", "add", "-q", tree);
+    try {
+      const said = await run(["hook", "session-start"], hookInput("tree", { cwd: tree }));
+      expect(said.stdout).toContain("NOT protecting this session (WORKTREE)");
+      expect(said.stdout).toContain(real);
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+    }
+  });
+
+  it("says once that no companion watches the folder, and once that one does again", async () => {
+    bindWorkspace();
+    await runHook("session-start", "u1");
+    state.unwatched = true;
+    const off = saidLine(await runHook("pre-tool-use", "u1"));
+    expect(off).toMatch(OFF);
+    expect(off).toContain("NOT_WATCHED");
+    expect(off).toContain("cocurrent-pilot companion");
+    expect((await runHook("user-prompt-submit", "u1")).stdout).toBe("");
+    expect((await runHook("pre-tool-use", "u1")).stdout).toBe("");
+    state.unwatched = false;
+    expect(saidLine(await runHook("user-prompt-submit", "u1"))).toBe(BACK);
+    expect((await runHook("pre-tool-use", "u1")).stdout).toBe("");
+  }, 30_000);
+
+  it("says it with the first context when nobody watches from the start", async () => {
+    bindWorkspace();
+    state.unwatched = true;
+    const first = await runHook("session-start", "u2");
+    expect(added(first)).toContain("build the backend slice");
+    expect((JSON.parse(first.stdout) as { systemMessage: string }).systemMessage).toContain(
+      "NOT_WATCHED",
+    );
+  });
+
+  it("loses about a second, not five, to a server that accepts and never answers", async () => {
+    bindWorkspace();
+    await runHook("session-start", "h1");
+    state.hung = true;
+    const first = await runHook("user-prompt-submit", "h1");
+    expect(saidLine(first)).toContain("TIMEOUT");
+    for (const name of ["user-prompt-submit", "pre-tool-use", "user-prompt-submit"] as const) {
+      const started = Date.now();
+      const again = await runHook(name, "h1");
+      const took = Date.now() - started;
+      expect([name, again.code, again.stdout]).toEqual([name, 0, ""]);
+      // The 1 s probe and the time a process takes to start.
+      expect(took).toBeLessThan(2_500);
+    }
+    state.hung = false;
+    expect(saidLine(await runHook("user-prompt-submit", "h1"))).toBe(BACK);
+  }, 40_000);
+
+  it("says once that the folder was logged out in the middle of a session", async () => {
+    bindWorkspace();
+    await runHook("session-start", "l1");
+    expect((await run(["logout"])).code).toBe(0);
+    const off = saidLine(await runHook("user-prompt-submit", "l1"));
+    expect(off).toContain("LOGGED_OUT");
+    expect(off).toContain("cocurrent-pilot pair");
+    for (const name of ["user-prompt-submit", "session-start"] as const) {
+      expect((await runHook(name, "l1")).stdout).toBe("");
+    }
+    // A session that never had context here is none of ours.
+    expect((await runHook("user-prompt-submit", "l2")).stdout).toBe("");
+  }, 30_000);
+
+  it("gives up before the client's limit and says so, rather than being killed", async () => {
+    bindWorkspace();
+    await runHook("session-start", "d1");
+    // A client that never closes stdin: nothing else bounds that wait.
+    const started = Date.now();
+    const result = await new Promise<RunResult>((resolve) => {
+      const child = spawn(process.execPath, [CLI, "hook", "pre-tool-use"], {
+        env: { ...process.env, COCURRENT_PILOT_HOME: home },
+        cwd: workspace,
+      });
+      let stdout = "";
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.on("close", (code) => resolve({ code: code ?? 0, stdout, stderr: "" }));
+    });
+    expect(Date.now() - started).toBeLessThan(10_000); // the client's limit for this hook
+    expect(saidLine(result)).toContain("TOO_SLOW");
+  }, 20_000);
+
+  it("removes a session's notice record when it ends, and any older than 30 days", async () => {
+    bindWorkspace();
+    await runHook("session-start", "n1");
+    await runHook("session-start", "n2");
+    state.down = true;
+    await runHook("user-prompt-submit", "n1");
+    await runHook("user-prompt-submit", "n2");
+    const notices = path.join(home, "notices");
+    expect(fs.readdirSync(notices)).toHaveLength(2);
+    await run(["hook", "session-end"], hookInput("n1"));
+    const [left] = fs.readdirSync(notices);
+    expect(fs.readdirSync(notices)).toHaveLength(1);
+    const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(path.join(notices, left as string), old, old);
+    state.down = false;
+    await runHook("session-start", "n3");
+    expect(fs.readdirSync(notices)).toHaveLength(0);
+  }, 30_000);
 });
 
 describe("installer", () => {

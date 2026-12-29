@@ -371,8 +371,11 @@ result proves nothing about it. **Untested** requirements are listed in
   "Cocurrent is NOT protecting this session (UNREACHABLE): the server at ... cannot be reached"
   (or `TIMEOUT`), and once more, "Cocurrent is protecting this session again.", when it is back.
   Check your forward. Do **not** re-pair: the pairing is fine. The same line, with another reason,
-  is given when the device is revoked, your access changes, the approved context is too large, or
-  Cocurrent itself fails.
+  is given when the device is revoked, your access changes, the approved context is too large,
+  Cocurrent itself fails, the folder is logged out in mid-session (`LOGGED_OUT`), or no companion
+  has been watching this folder for 90 seconds (`NOT_WATCHED`: start `cocurrent-pilot companion`).
+- A server that accepts and never answers costs one prompt 5 seconds; after that each one asks a
+  small question first and waits at most 1 second for it.
 
 ## Working with others
 
