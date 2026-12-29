@@ -22,11 +22,25 @@ feature ──PR──▶ uat ──PR──▶ staging ──PR──▶ produc
 ## Rules
 
 - Nobody pushes directly to `uat`, `staging` or `production`; every change is a reviewed pull request. No automatic merges.
-- `CI` must pass on every pull request. `Promotion` fails a pull request into `staging` or `production` whose source branch is not the allowed one above.
-- The private repository is on GitHub Free, so these rules are not enforced by branch protection. Add branch protection (required PR, required `CI` and `Promotion` checks, no force push) when the repository moves to a paid plan.
+- `CI` must pass on every pull request, and `CI database and containers` whenever it runs. `Promotion` fails a pull request into `staging` or `production` whose source branch is not the allowed one above.
+- A branch must contain `uat` and be green before it is merged into `uat`. The merge is not tested again, so the person merging checks both.
+- The private repository is on GitHub Free, so these rules are not enforced by branch protection. Add branch protection (required PR, required `CI` and `Promotion` checks, up-to-date branches, no force push) when the repository moves to a paid plan. `CI database and containers` cannot simply be made required: a check of a workflow skipped by its path filter stays pending.
 - Promote the exact commit that passed the lower environment; never rebuild a different source under the same release.
 - Hotfix: branch `hotfix/<name>` from `production`, PR into `production`, then back-merge `production` → `staging` → `uat`.
 - Release identity follows engineering plan versions (`v0.1` … `v1.0.1`); tag only on `production`, using the next unused version after the existing `0.2.0`.
+
+## What runs on GitHub
+
+The account has 2,000 minutes a month and every job is billed rounded up to a whole minute.
+
+| Workflow | Jobs | Pull requests into `uat`, `staging`, `production` | Pushes |
+|---|---|---|---|
+| `CI` | build, typecheck, lint, unit tests, alert rules | all | `staging`, `production` |
+| `CI database and containers` | integration tests on PostgreSQL 17, runner container tests (arm64) | unless only documents change (the list is in the workflow) | `staging`, `production` |
+| `Backup rehearsal` | backup and restore on a real stack | when its paths change | none |
+| `Promotion` | source branch guard | into `staging` and `production` only | none |
+
+A newer push to a pull request cancels its older runs; runs of `staging` and `production` are never cancelled. Every job has a time limit.
 
 ## Environments
 

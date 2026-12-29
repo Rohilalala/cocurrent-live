@@ -6,10 +6,14 @@
 //
 // check.json:
 //   { "candidate": ["src"],
+//     "ignored": ["README.md", "docs"],
 //     "writable": ["node_modules/.vite-temp"],
 //     "commands": [ { "name": "test", "run": ["node", "..."], PROOF } ] }
 // `candidate` names the only paths taken from the saved work. Nothing else the participants hold is
-// ever seen, and no package.json or node_modules of theirs.
+// ever seen, and no package.json or node_modules of theirs. Each must hold something.
+// `ignored` (may be left out) names what a participant may save that needs no check. Anything else
+// that was saved, is not taken, has no protected file in its place and is in no `produces` folder
+// keeps a pass from being one: the run is `incomplete` and names it.
 // `writable` (may be left out) names folders for caches and scratch, outside every candidate and
 // protected path. They are empty before every command.
 // PROOF is what shows the command really ran, exactly one of:
@@ -24,9 +28,14 @@
 // `writable` and `produces` folders can be written there. The commands run in /candidate, in order.
 // Exit 0 only if every one ends with 0 and shows its proof. Before each, every other process is
 // gone and /tmp, shared memory, message queues, the `writable` folders and the folders it is to
-// produce are empty.
+// produce are empty. A command that changed the limits or priority of this process, which the
+// later ones would inherit, ends the check.
 //
 // WHAT HOLDS: every file of the check and of the saved work is read-only for the whole run.
+//
+// NEVER LET A TOOL LOOK FOR TESTS IN A CANDIDATE PATH. A test it finds there is loaded into the
+// process that judges and can write the verdict. Name the operator's: Jest `--roots
+// "<rootDir>/test"`, Vitest `--dir test`, `node --test` with files or a glob (not a folder).
 //
 // WHAT DOES NOT:
 // - Code loaded into the process that judges (a source file a test imports) can change that
@@ -61,6 +70,15 @@ const env = {
   NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --disable-sigusr1`.trim(),
 };
 
+const own = (file) => readFileSync(`/proc/self/${file}`, 'utf8');
+
+/** What a command can change of this process that every later one would be started with. */
+function inherited() {
+  const stat = own('stat').split(') ').at(-1).split(' ');
+  // Fields 19 and 41: niceness and scheduling policy.
+  return [own('limits'), own('oom_score_adj'), stat[16], stat[38], own('status').match(/^Cpus_allowed:.*/m)].join('\n');
+}
+
 const running = () => readdirSync('/proc').some((pid) => {
   if (!/^\d+$/.test(pid) || pid === '1') return false;
   try {
@@ -70,6 +88,17 @@ const running = () => readdirSync('/proc').some((pid) => {
     return false;
   }
 });
+
+const started = inherited();
+/** End the check if this process is not as it was: what runs next would inherit the change. */
+function stopIfChanged() {
+  let now;
+  try { now = inherited(); } catch { /* it cannot even be read: changed */ }
+  if (now === started) return;
+  process.stdout.write('== check failed: a command changed the limits or priority of the check itself, '
+    + 'which later commands would run under\n');
+  process.exit(1);
+}
 
 /** Kill every other process in the container and wait until none can still run. */
 function killOthers() {
@@ -114,7 +143,9 @@ function run([program, ...args]) {
     child.stderr.on('data', keep);
     child.once('error', (error) => resolve({ ended: error.message, tail }));
     // Whatever it left behind holds these pipes open, so it goes first.
-    child.once('exit', killOthers);
+    // Looked at when nothing of the command is left to change it again. Under a low limit the
+    // killing itself can fail, and the look still has to be had.
+    child.once('exit', () => { try { killOthers(); } finally { stopIfChanged(); } });
     child.once('close', (code, signal) => resolve({ ended: signal ?? code, tail }));
   });
 }
@@ -147,7 +178,8 @@ async function main() {
     const why = ended !== 0 ? `ended with ${ended}` : unproven(command, report);
     if (why !== null) {
       process.stdout.write(`${tail}\n== check failed: ${command.name} ${why}\n`);
-      if (/EROFS|read-only file system/i.test(tail)) {
+      // Some tools only say that a folder of the read-only project or image could not be made.
+      if (/EROFS|read-only file system|ENOENT.*mkdir '\/(candidate|node_modules)\//i.test(tail)) {
         process.stdout.write('== the project is read-only during a check: name build outputs under `produces` '
           + 'and caches under `writable` in check.json\n');
       }

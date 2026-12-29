@@ -184,6 +184,12 @@ Room work never holds the last two connections, so requests that take no room lo
 
 With a `check.json` the runner lays the project out on the host once (the `candidate` paths of the saved work, without `package.json` or `node_modules`, then the protected files) and mounts it read-only at `/candidate`. The folders named under `writable` and `produces` are each a tmpfs on top of it (`nosuid`, `nodev`, `noexec`). The candidate has no capability that changes a mount.
 
+**A pass accounts for what was saved.** A saved path that was not taken from a `candidate` path, has no protected file in its place, lies in no `produces` folder and is not named under `ignored` makes a passing run `incomplete`; the result names it.
+
+**Rule for whoever writes the check: never let a tool look for tests in a candidate path.** A test found there is loaded into the process that judges and can write the verdict. Name the operator's tests (Jest `--roots "<rootDir>/test"`, Vitest `--dir test`, `node --test` with files or a glob).
+
+A command that changes the harness's limits, priority, processor set or memory score, which later commands would inherit, ends the check.
+
 **Holds:** every file of the check and of the saved work is read-only for the whole run. It cannot be written, renamed, replaced, deleted or mounted over, and no file or package can be added beside it.
 
 **Does not hold:**

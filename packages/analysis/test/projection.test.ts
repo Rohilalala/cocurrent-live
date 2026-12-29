@@ -406,6 +406,27 @@ test('SYNTHETIC: setup_required, conflict, incomplete and cancelled keep their o
   }
 });
 
+// What the runner reports when the commands passed over only part of the saved work.
+test('SYNTHETIC: a passed check in an incomplete result covers nothing', () => {
+  const projection = projectDemoStatus(
+    input({
+      result: {
+        candidateDigest: DIGEST,
+        attemptId: 'attempt.1',
+        status: 'incomplete',
+        checks: [{ checkId: 'check.email', result: 'passed', exitCode: 0 }],
+      },
+    }),
+  );
+  assert.equal(projection.state, 'incomplete');
+  assert.equal(projection.current, false);
+  assert.deepEqual(projection.coveredAcceptanceIds, []);
+  assert.deepEqual(projection.verifiedCheckIds, []);
+  assert.deepEqual(projection.uncoveredAcceptanceIds, ['ac.email']);
+  // ponytail: this package still calls a gap it is not told the name of a contradiction.
+  assert.match(projection.findings.map((finding) => finding.summary).join(), /INCOMPLETE_WITHOUT_EXCLUDED_SESSIONS/);
+});
+
 test('SYNTHETIC: an unresolved current identity refuses currency rather than assuming it', () => {
   const projection = projectDemoStatus(input({ currentIdentity: null }));
   assert.equal(projection.current, false);
