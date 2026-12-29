@@ -128,7 +128,7 @@ parentPort.on("message", ({ dir }) => {
     );
     const root = join(dir, "tmp-root");
     let hang = true;
-    const service = createCompareService({ root, timeoutMs: () => (hang ? 1_000 : 20_000), ...{ entry: () => (hang ? pathToFileURL(stuck) : undefined) } });
+    const service = createCompareService({ root, timeoutMs: () => (hang ? 1_000 : 20_000), entry: () => (hang ? pathToFileURL(stuck) : undefined) });
     const socket = join(dir, "stuck.sock");
     await service.listen(socket);
     servers.push(service);

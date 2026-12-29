@@ -361,16 +361,16 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
 
   test("a change list whose originals are over the budget is refused", async () => {
     const r = await newRoom();
-    const big = await startServer(pool, undefined, undefined, () => make({ budgetBytes: 2 * USER.length + 10 }));
+    const small = await startServer(pool, undefined, undefined, () => make({ budgetBytes: 2 * USER.length + 10 }));
     try {
-      const put = await call(big.origin, r.priya, "PUT", `/rooms/${r.ws}/originals/${sha(USER)}`, Buffer.from(USER));
+      const put = await call(small.origin, r.priya, "PUT", `/rooms/${r.ws}/originals/${sha(USER)}`, Buffer.from(USER));
       expect(put.status).toBe(200);
       const list = (n: number) => ({ sequence: 1, files: Array.from({ length: n }, (_, i) => ({ path: `src/f${String(i)}.ts`, start: sha(USER) })) });
-      expect((await call(big.origin, r.priya, "POST", `/rooms/${r.ws}/changes`, list(2))).status).toBe(200);
-      const over = await call(big.origin, r.priya, "POST", `/rooms/${r.ws}/changes`, list(3));
+      expect((await call(small.origin, r.priya, "POST", `/rooms/${r.ws}/changes`, list(2))).status).toBe(200);
+      const over = await call(small.origin, r.priya, "POST", `/rooms/${r.ws}/changes`, list(3));
       expect([over.status, over.json.error.details[0]]).toEqual([413, "CHANGES_TOO_LARGE"]);
     } finally {
-      await big.app.close();
+      await small.app.close();
     }
   });
 
