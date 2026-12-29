@@ -656,8 +656,7 @@ async function admit(
       audience: { kind: "participants", participantIds: touched },
       subjectRef: `participant:${wireId.participant(participantId)}`,
       revision: eventRevision,
-      summary:
-        "A teammate declared work that touches yours (same task, requirement or interface): call status",
+      summary: "A teammate's work touches yours: call status",
       payload: { participantId: wireId.participant(participantId), intentRevision: eventRevision },
     });
   }

@@ -421,7 +421,7 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     // Another session takes up the same task: that is p1's business, once.
     const p3 = await party(room, "backend", "task.api", ["src/other.ts"]);
     const touched =
-      "intent.changed (to you): A teammate declared work that touches yours (same task, requirement or interface): call status";
+      "intent.changed (to you): A teammate's work touches yours: call status";
     expect(await news()).toEqual([true, [touched]]);
     const again = await op(p3, "change", {
       intent: intentFor("task.api", ["src/other.ts", "src/more.ts"], 1),
