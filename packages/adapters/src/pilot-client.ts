@@ -261,6 +261,17 @@ export function readBindings(env: NodeJS.ProcessEnv = process.env): PilotBinding
   }
 }
 
+/** A pairing file that is there and cannot be read: not the same as a folder never paired. */
+export function bindingsDamaged(env: NodeJS.ProcessEnv = process.env): boolean {
+  const file = bindingsFile(env);
+  if (!fs.existsSync(file)) return false;
+  try {
+    return !Array.isArray(JSON.parse(fs.readFileSync(file, "utf8")));
+  } catch {
+    return true;
+  }
+}
+
 export function writeBindings(
   bindings: readonly PilotBinding[],
   env: NodeJS.ProcessEnv = process.env,

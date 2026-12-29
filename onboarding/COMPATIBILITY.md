@@ -50,7 +50,7 @@ fidelity, uploads, sharing, graph import and conflict handling all **PASS**;
 hook-level delivery, blocking and role change **PASS as hook executable** —
 produced by invoking the hook binary with simulated stdin, not by a running
 Claude session. That file also states that **human-Claude verification was not
-done**. This package does not change that, and does not claim otherwise.
+done**. Blocking was removed on 2026-12-29: no hook stops a prompt now. This package does not change that, and does not claim otherwise.
 
 Two findings in that file are stale against the current base commit and were
 re-checked here: the pilot now has a supported entry point

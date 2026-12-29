@@ -27,7 +27,7 @@ import {
   type SessionOutputReport,
 } from "@cocurrent/contracts";
 
-/** Default deadline for a single request. Short: a hook blocks a prompt. */
+/** Default deadline for a single request. Short: a prompt waits for its hook. */
 export const PILOT_REQUEST_TIMEOUT_MS = 5_000;
 
 /** Hard cap on a response body. The largest legitimate bundle is far below this. */

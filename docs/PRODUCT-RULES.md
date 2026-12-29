@@ -35,3 +35,5 @@ R16. Limit handling is user-mediated. A paused agent writes memory/checkpoint an
 R17. Findings must name affected task/contract/file, evidence, revision, severity and action. Debounce transients; deduplicate by stable finding key; clear findings only with newer relevant evidence.
 
 R18. Requirements graph coverage is as good as approved mappings and source completeness. Unmapped files and untested criteria remain visible gaps, not inferred success.
+
+R19. Cocurrent never stops a prompt, a tool or a save, whatever fails. While nothing is new it adds nothing to the agent's conversation. A session it stops protecting is told so in one line, once, and told once when it is protected again; silence never stands for safety. This replaces the earlier rule that work waits for approved context. (Product owner, 2026-12-29.)

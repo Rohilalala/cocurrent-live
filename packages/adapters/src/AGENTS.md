@@ -56,8 +56,13 @@ output's own `cursor`: an intent carries the confirmed progress and only complet
 (PLAN §7.4 G6; a recovered output re-reads its notices). Never let a prefetched reply's binding
 identity delete rows: a differing stored identity is decided by a fresh read under the lease, and a
 genuine change's discard commits in the same transaction as the next intent (G7).
-Elapsed time never permits a takeover: a busy lease is the event's fallback (PreToolUse "update
-deferred" exit 0, SessionStart exit 0, UserPromptSubmit exit 2, bridge DELIVERY_BUSY).
+Elapsed time never permits a takeover: a busy lease is the event's fallback (every hook "update
+deferred" exit 0, bridge DELIVERY_BUSY).
+No hook stops a prompt or a tool: every path exits 0 (PRODUCT-RULES R19). A hook writes NOTHING
+while nothing is new (`onlyWhenNew`: same stable context, no pending notice, however far the vector
+moved), and nothing written moves no intent, fence, cursor or report. When a session stops being
+protected it is told in one line, once, and once when it is back: `sayProtection`, remembered under
+`<pilot home>/notices/` across the hook processes. Never print a server's message in that line.
 The bridge writes every frame with the synchronous `writeAll(1, …)`: a session frame is written
 inside its lease, so no earlier frame may still sit in an asynchronous stdout buffer. One bridge
 process serves one native session and refuses a second `sessionKey`. Without a key, `context` is a
@@ -105,10 +110,9 @@ install and trust checks the other commands use, reports `ok`/`missing`/`unknown
 step each, and exits non-zero only because something is missing. It must never create a room,
 appoint a lead, approve a specification, enable a join, start a companion or invent runner
 configuration, and it must never present a fixture-configured server as production-ready.
-SessionStart exits 0 on a CONTEXT_TOO_LARGE the session store throws locally, exactly as it does
-for the server's typed refusal: it writes the diagnostic to stderr, writes no context to stdout,
-completes no delivery and advances no cursor. UserPromptSubmit still exits 2 on that refusal and
-PreToolUse still defers; `scripts/m8/a47-clean-clone.mjs` proves the installer's and doctor's file
+A CONTEXT_TOO_LARGE the session store throws locally is the same news as the server's typed
+refusal: exit 0, the one "not protecting" line and no context on stdout, no delivery completed and
+no cursor advanced. `scripts/m8/a47-clean-clone.mjs` proves the installer's and doctor's file
 behaviour in a fresh clone under an isolated HOME.
 CC-007 (CR-07): per client, `doctor` keeps installed files, the exact client version
 (`QUALIFIED_VERSIONS`, from retained native evidence only), Codex hook discovery (Git layout:
