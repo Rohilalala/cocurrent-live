@@ -1,0 +1,60 @@
+-- CONFLICT-1: teammates' saved work compared pair by pair (docs/conflict-engine).
+--
+--   collab_changes   which files of one admitted snapshot are that participant's OWN change, and
+--                    the version each started from (a blob in the room's store). The companion
+--                    says so: the server holds no repository.
+--   collab_pairs     the newest pair of snapshots compared, so an older result never replaces it.
+--   collab_findings  what clashes, between which two, and whether it was said.
+--
+-- Forward-only. Manual rollback, never run by the harness, with the server stopped:
+--   DROP TABLE collab_findings, collab_pairs, collab_changes;
+--   DELETE FROM cocurrent_migrations WHERE version = '0023';
+
+CREATE TABLE collab_changes (
+  room_id        UUID        NOT NULL REFERENCES collab_rooms (id),
+  participant_id UUID        NOT NULL REFERENCES collab_participants (id),
+  sequence       BIGINT      NOT NULL CHECK (sequence >= 1),
+  files          JSONB       NOT NULL,
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (room_id, participant_id, sequence)
+);
+
+CREATE TABLE collab_pairs (
+  room_id       UUID        NOT NULL REFERENCES collab_rooms (id),
+  participant_a UUID        NOT NULL REFERENCES collab_participants (id),
+  participant_b UUID        NOT NULL REFERENCES collab_participants (id),
+  a_sequence    BIGINT      NOT NULL CHECK (a_sequence >= 1),
+  b_sequence    BIGINT      NOT NULL CHECK (b_sequence >= 1),
+  checked_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Why the newest attempt did not compare them, or NULL when it did.
+  failure       TEXT        CHECK (length(failure) <= 100),
+  -- Paths the comparison could not judge: the two started from different versions, or one is missing.
+  left_out      TEXT[]      NOT NULL DEFAULT '{}',
+  PRIMARY KEY (room_id, participant_a, participant_b),
+  CHECK (participant_a < participant_b)
+);
+
+CREATE TABLE collab_findings (
+  room_id       UUID        NOT NULL REFERENCES collab_rooms (id),
+  participant_a UUID        NOT NULL REFERENCES collab_participants (id),
+  participant_b UUID        NOT NULL REFERENCES collab_participants (id),
+  -- The identity of the problem (kind, files, name), never the finder's message.
+  key           TEXT        NOT NULL,
+  kind          TEXT        NOT NULL CHECK (kind IN ('lines', 'name')),
+  cause         UUID        NOT NULL REFERENCES collab_participants (id),
+  cause_file    TEXT        NOT NULL,
+  effect_file   TEXT        NOT NULL,
+  symbol        TEXT,
+  renamed_to    TEXT,
+  gone          BOOLEAN     NOT NULL,
+  a_sequence    BIGINT      NOT NULL,
+  b_sequence    BIGINT      NOT NULL,
+  -- Of the saved bytes of its files on both sides: nothing clears it while they are the same.
+  content       TEXT        NOT NULL,
+  first_seen    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  announced_at  TIMESTAMPTZ,
+  cleared_since TIMESTAMPTZ,
+  resolved_at   TIMESTAMPTZ,
+  PRIMARY KEY (room_id, participant_a, participant_b, key),
+  CHECK (participant_a < participant_b)
+);

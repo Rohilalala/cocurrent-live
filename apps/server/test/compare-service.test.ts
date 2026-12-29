@@ -82,6 +82,13 @@ describe("the compare service", () => {
     expect(watched.calls().filter((c) => c !== "git merge-file")).toEqual([]);
   }, 60_000);
 
+  test("a file with hundreds of changed functions still reports its overlapping lines", async () => {
+    const { socket } = await start({ PATH: process.env["PATH"] });
+    const many = (n: number) => Array.from({ length: 3_000 }, (_, i) => `export function f${String(i)}() {\n  return ${String(n)};\n}\n`).join("\n");
+    const result = await compareClient(socket).compare({ originals: { "m.ts": many(0) }, a: { "m.ts": many(1) }, b: { "m.ts": many(2) } });
+    expect(result.findings.filter((f) => f.kind === "text_conflict")).toHaveLength(1);
+  }, 60_000);
+
   test("a path outside the folder is refused, and the next request still answers", async () => {
     const { socket } = await start({ PATH: process.env["PATH"] });
     const client = compareClient(socket);

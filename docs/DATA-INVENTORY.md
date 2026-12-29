@@ -94,6 +94,9 @@ Every table and view the migrations create, in migration order. "Indefinite" mea
 | `collab_plan_steps` | Participant plan steps (CTX) | `collab/plan.ts`, `collab/handoff.ts` | `collab/plan.ts`, `collab/handoff.ts` | Indefinite | Keep while room exists | Push |
 | `collab_handoffs` | Offer: claims, scope paths, 2,000-char summary, checkpoint snapshot pins (CTX, SRC refs) | `collab/handoff.ts`, `collab/lifecycle.ts` | same plus `company/rooms.ts` | Indefinite; pins the checkpoint snapshot | Pinned while open | Push: offer summary. Checkpoint bytes go to the receiver's CLI (`checkpoint materialize`), not to a tool result |
 | `collab_contribution_views` | Snapshot with removed scopes, re-hashed (SRC refs, VER) | `collab/verification.ts` | `collab/verification.ts` | Indefinite | P-SRC | No |
+| `collab_changes` | Per admitted snapshot: which paths are that participant's own change and the SHA-256 of the version each started from (SRC paths). The versions themselves are files in the room store | `collab/conflicts.ts` | `collab/conflicts.ts`, `expire-cli.ts` | Older lists dropped at the next save; 30 days default expiry after finish or leave | P-SRC | No |
+| `collab_pairs` | Newest pair of snapshots compared, why a comparison failed, paths left out (SRC paths) | `collab/conflicts.ts` | `collab/conflicts.ts` | Indefinite | P-SRC | No |
+| `collab_findings` | What clashes between two participants: file paths, an exported name, when said and cleared (SRC) | `collab/conflicts.ts` | `collab/conflicts.ts` | Cleared findings removed by expiry | P-SRC | Push: a notice to the two participants |
 
 ### 2.4 Company dashboard (0015)
 
@@ -170,6 +173,9 @@ Every column of every table the migrations leave; sensitive ones (content, perso
 | `collab_plan_steps` | `id`, `room_id`, `owner_participant_id`, **`title`**, `task_ids`, `claim_ids`, `state`, `ordinal`, `revision`, `created_at`, `updated_at` | Any project member | Nothing | source |
 | `collab_handoffs` | `id`, `room_id`, `from_participant_id`, `to_kind`, `to_participant_id`, `to_task_role`, `target_participant_ids`, `claim_ids`, **`scope_paths`**, `plan_step_ids`, `next_task_ids`, **`summary`**, `checkpoint_sequence`, `checkpoint_manifest_hash`, `checkpoint_scope_digest`, `checkpoint_base_commit`, `checkpoint_epoch_id`, `git_commit`, `state`, `revision`, `decided_by`, `decided_at`, `receiver_sequence`, `receiver_manifest_hash`, `created_at` | Any project member | Nothing | source |
 | `collab_contribution_views` | `view_hash`, `project_id`, `session_id`, `sequence`, `raw_manifest_hash`, **`removed_scopes`**, `created_at` | Server only | Nothing | source |
+| `collab_changes` | `room_id`, `participant_id`, `sequence`, **`files`**, `updated_at` | Server only | Expiry, after finish or leave | source |
+| `collab_pairs` | `room_id`, `participant_a`, `participant_b`, `a_sequence`, `b_sequence`, `checked_at`, `failure`, **`left_out`** | Server only | Nothing | source |
+| `collab_findings` | `room_id`, `participant_a`, `participant_b`, `key`, `kind`, `cause`, **`cause_file`**, **`effect_file`**, **`symbol`**, **`renamed_to`**, `gone`, `a_sequence`, `b_sequence`, `content`, `first_seen`, `announced_at`, `cleared_since`, `resolved_at` | The two participants, as notices | Expiry, once cleared | source |
 | `pilot_company_member_records` | `organization_id`, **`user_id`**, **`role`**, `added_by`, `created_at` | Company members | Removing the person; a restore re-applying a removal | source |
 | `pilot_teams` | `id`, `organization_id`, `parent_id`, **`name`**, `position`, `created_at` | Company members | Removing the team | test: `company-teams.integration.ts` |
 | `pilot_team_members` | `team_id`, `organization_id`, **`user_id`**, `position` | Company members | Removing the team or the person; a restore re-applying a removal | source |

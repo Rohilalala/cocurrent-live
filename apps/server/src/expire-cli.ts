@@ -230,7 +230,18 @@ async function namedInPlan(
                           AND o.session_id = s.session_id AND o.sequence = s.sequence)`,
     [room.id, room.ws, cut.old, store, names.filter((n) => BLOB.test(n))],
   );
-  return new Set(res.rows.map((r) => r.sha));
+  return new Set([...res.rows.map((r) => r.sha), ...(await originals(db, room, names))]);
+}
+
+/** Those of `names` that are a starting version the comparison still reads (collab/conflicts.ts). */
+async function originals(db: Pool | PoolClient, room: Room, names: string[]): Promise<string[]> {
+  const res = await db.query<{ sha: string }>(
+    `SELECT DISTINCT f ->> 'start' AS sha
+       FROM collab_changes c, jsonb_array_elements(c.files) f
+      WHERE c.room_id = $1 AND f ->> 'start' = ANY($2)`,
+    [room.id, names],
+  );
+  return res.rows.map((r) => r.sha);
 }
 
 async function plan(
@@ -278,6 +289,14 @@ async function expireRows(
         USING (SELECT session_id, sequence FROM old WHERE kept IS NULL LIMIT ${String(ROWS)}) d
         WHERE s.project_id = $2 AND s.session_id = d.session_id AND s.sequence = d.sequence`,
       [room.id, room.ws, cut.old],
+    );
+    // Conflicts long cleared, and the change lists of those who are gone.
+    await db.query("DELETE FROM collab_findings WHERE room_id = $1 AND resolved_at < $2", [room.id, cut.old]);
+    await db.query(
+      `DELETE FROM collab_changes c USING collab_participants p
+        WHERE c.room_id = $1 AND p.id = c.participant_id AND p.state IN ('finished', 'left')
+          AND c.updated_at < $2`,
+      [room.id, cut.old],
     );
     // Both columns: a NULL projection stays NULL.
     const outputs = await db.query<{ bytes: number }>(
@@ -332,8 +351,9 @@ async function scanned(pool: Pool, room: Room, store: string, shas: string[]) {
         WHERE (s.project_id = $1 OR s.blobs_dir = $2) AND f ->> 'sha256' = ANY($3)`,
       [room.ws, store, shas],
     );
+    const kept = await originals(client, room, shas);
     await client.query("COMMIT");
-    return new Set(res.rows.map((r) => r.sha));
+    return new Set([...res.rows.map((r) => r.sha), ...kept]);
   } catch (err) {
     broken = await rollback(client);
     throw err;
@@ -359,7 +379,7 @@ async function namedSince(
         AND f ->> 'sha256' = ANY($4)`,
     [room.ws, after.map((r) => r.session_id), after.map((r) => r.sequence), shas],
   );
-  return new Set(res.rows.map((r) => r.sha));
+  return new Set([...res.rows.map((r) => r.sha), ...(await originals(db, room, shas))]);
 }
 
 /**

@@ -59,6 +59,13 @@ export const DATA_MAP: readonly TableScope[] = [
   t("collab_transport_receipts", `participant_id IN ${PT}`, `participant_id IN ${PT}`),
   t("collab_session_outputs", `participant_id IN ${PT} OR device_id IN ${D}`, `device_id IN ${D}`),
   t("collab_session_resets", `device_id IN ${D}`, `device_id IN ${D}`),
+  t(
+    "collab_findings",
+    `room_id IN ${R}`,
+    `participant_a IN ${PT} OR participant_b IN ${PT}`,
+  ),
+  t("collab_pairs", `room_id IN ${R}`, `participant_a IN ${PT} OR participant_b IN ${PT}`),
+  t("collab_changes", `room_id IN ${R}`, `participant_id IN ${PT}`),
   t("collab_contribution_views", `project_id IN ${WS}`, `session_id IN ${WPT}`),
   t("collab_contributions", `room_id IN ${R}`, `participant_id IN ${PT}`),
   // Verification combines several people's work, so none of it is one person's.
@@ -215,6 +222,8 @@ const NOT_VERIFIERS = new Set([
   "collab_contribution_views.raw_manifest_hash",
   "collab_contribution_views.view_hash",
   "collab_contributions.final_manifest_hash",
+  // A finding's identity: kind, files and name.
+  "collab_findings.key",
   "collab_handoffs.checkpoint_manifest_hash",
   "collab_handoffs.checkpoint_scope_digest",
   "collab_handoffs.receiver_manifest_hash",

@@ -157,7 +157,7 @@ export function createStorage(o: StorageOptions): Storage {
    * still stored until it is purged.
    */
   async function measure(org: string): Promise<number> {
-    const rows = await pool.query<{ files: string; documents: string; manifests: string }>(
+    const rows = await pool.query<Record<"files" | "documents" | "manifests" | "changes" | "findings", string>>(
       `WITH p AS (SELECT id FROM pilot_project_records WHERE organization_id = $1)
        SELECT (SELECT coalesce(sum(greatest(1, ceil(f.byte_size / 4096.0)) * 4096), 0)
                  FROM pilot_files f JOIN p ON p.id = f.project_id) AS files,
@@ -166,7 +166,12 @@ export function createStorage(o: StorageOptions): Storage {
               (SELECT coalesce(sum(greatest(1, ceil(pg_column_size(s.manifest) / 4096.0)) * 4096), 0)
                  FROM session_snapshots s
                  JOIN collab_rooms r ON r.project_id = s.project_id
-                 JOIN p ON p.id = r.pilot_project_id) AS manifests`,
+                 JOIN p ON p.id = r.pilot_project_id) AS manifests,
+              (SELECT coalesce(sum(greatest(1, ceil(pg_column_size(c.*) / 4096.0)) * 4096), 0)
+                 FROM collab_changes c JOIN collab_rooms r ON r.id = c.room_id
+                 JOIN p ON p.id = r.pilot_project_id) AS changes,
+              (SELECT coalesce(sum(pg_column_size(f.*)), 0) FROM collab_findings f
+                 JOIN collab_rooms r ON r.id = f.room_id JOIN p ON p.id = r.pilot_project_id) AS findings`,
       [org],
     );
     const rooms = await pool.query<{ ws: string }>(
@@ -176,7 +181,7 @@ export function createStorage(o: StorageOptions): Storage {
       [org],
     );
     const sums = rows.rows[0];
-    let total = Number(sums?.files) + Number(sums?.documents) + Number(sums?.manifests);
+    let total = ["files", "documents", "manifests", "changes", "findings"].reduce((sum, k) => sum + Number(sums?.[k as keyof typeof sums]), 0);
     for (const { ws } of rooms.rows) {
       total += await directoryBytes(join(dataDir, "collab", ws, "blobs"));
     }

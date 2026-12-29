@@ -35,8 +35,14 @@ function compare({ originals, a, b }: CompareInput): CompareResult {
     writeFileSync(join(dir, "tsconfig.json"), TSCONFIG);
     const overlay = (session: Side, files: CompareInput["a"]): Overlay => ({ session, snapshot: session, files: new Map(Object.entries(files)) });
     const result = analyzePair(new Workspace(dir), overlay("a", a), overlay("b", b), { types: false });
+    // Cut by what matters: a changed function counts only beside overlapping lines of its file.
+    const clashing = new Set(result.findings.filter((f) => f.kind === "text_conflict").map((f) => f.cause.file));
+    const wanted = [
+      ...result.findings.filter((f) => f.kind !== "same_symbol_edit"),
+      ...result.findings.filter((f) => f.kind === "same_symbol_edit" && clashing.has(f.cause.file)),
+    ];
     return {
-      findings: result.findings.slice(0, MAX_FINDINGS).map((f) => {
+      findings: wanted.slice(0, MAX_FINDINGS).map((f) => {
         const symbol = f.cause.symbol?.slice(0, MAX_NAME);
         const renamedTo = f.cause.renamedTo?.slice(0, MAX_NAME);
         return {
