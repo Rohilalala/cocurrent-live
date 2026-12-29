@@ -1769,3 +1769,122 @@ test('a capture identical to the queued one still clears a block set in between'
     await c.companion.stop();
   }
 });
+
+test('nothing about comparing holds up a save, and a starting version is sent once', async () => {
+  let down = true;
+  const originals = [];
+  const c = await started({ gate: (route) => {
+    if (!route.includes('/originals/') && !route.endsWith('/changes')) return undefined;
+    if (down) throw new TypeError('fetch failed');
+    if (route.includes('/originals/')) originals.push(route);
+    return undefined;
+  } });
+  try {
+    // The fixture's README is tracked: changing it has a starting version to send.
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => c.server.accepted() > 0, 'saved although those routes never answer');
+    down = false;
+    const tracked = String(git(c.root, ['ls-files', 'src'])).split('\n')[0];
+    assert.ok(tracked);
+    for (const n of [3, 4]) {
+      const admitted = c.server.admissions.length;
+      writeFileSync(path.join(c.root, tracked), `changed ${String(n)}\n`);
+      await waitFor(() => c.server.admissions.length > admitted, `save ${String(n)}`);
+    }
+    await waitFor(() => originals.length >= 1, 'the starting version');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(originals.length, 1);
+  } finally { await c.companion.stop(); }
+});
+
+const answer = (status, message) => new Response(JSON.stringify(status === 200 ? { ok: true, data: {} } : { ok: false, error: { code: 'INVALID_INPUT', message, details: [] } }), { status });
+
+for (const status of [400, 413]) {
+  test(`a change list refused for what it is (${status}) is logged and not sent again`, async () => {
+    const told = [];
+    const c = await started({ gate: (route) => {
+      if (!route.endsWith('/changes')) return undefined;
+      told.push(route);
+      return answer(status, 'refused for what it is');
+    } });
+    try {
+      await waitFor(() => c.logs.some((l) => l.event === 'changes_refused' && l.status === status), 'logged');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(told.length, 1);
+    } finally { await c.companion.stop(); }
+  });
+}
+
+test('a change list the server cannot take now is sent again on a heartbeat, with no new save', async () => {
+  let refuse = 2;
+  const told = [];
+  const c = await started({ gate: (route, init) => {
+    if (!route.endsWith('/changes')) return undefined;
+    told.push(JSON.parse(init.body).sequence);
+    if (refuse > 0) { refuse -= 1; return answer(429, 'too many'); }
+    return answer(200);
+  } });
+  try {
+    await waitFor(() => told.length >= 3, 'sent again until it is taken');
+    assert.equal(c.logs.filter((l) => l.event === 'changes_refused' && l.status === 429).length, 2);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(told.length, 3);
+    assert.equal(c.server.admissions.length, 1);
+  } finally { await c.companion.stop(); }
+});
+
+test('a starting version the list dropped is sent again when it is named again', async () => {
+  const originals = [];
+  const c = await started({ gate: (route) => {
+    if (route.includes('/originals/')) originals.push(route);
+    return route.includes('/originals/') || route.endsWith('/changes') ? answer(200) : undefined;
+  } });
+  try {
+    await waitFor(() => c.server.admissions.length === 1, 'the first capture');
+    const tracked = String(git(c.root, ['ls-files', 'src'])).split('\n')[0];
+    assert.ok(tracked);
+    const original = readFileSync(path.join(c.root, tracked));
+    const save = async (content, label) => {
+      const admitted = c.server.admissions.length;
+      writeFileSync(path.join(c.root, tracked), content);
+      await waitFor(() => c.server.admissions.length > admitted, label);
+    };
+    await save('edited\n', 'edited');
+    await save(original, 'undone');
+    await save('edited again\n', 'edited again');
+    await waitFor(() => originals.length >= 2, 'sent again');
+    assert.equal(originals.length, 2);
+  } finally { await c.companion.stop(); }
+});
+
+test('a newer capture stops the telling of an older one', async () => {
+  const told = [];
+  let release;
+  const held = new Promise((done) => { release = done; });
+  let first = true;
+  const c = await started({ gate: async (route, init) => {
+    if (route.includes('/originals/')) {
+      if (first) { first = false; await held; }
+      return answer(200);
+    }
+    if (!route.endsWith('/changes')) return undefined;
+    told.push(JSON.parse(init.body).sequence);
+    return answer(200);
+  } });
+  const preparedCount = () => c.logs.filter((l) => l.event === 'snapshot_prepared').length;
+  try {
+    await waitFor(() => c.server.admissions.length === 1, 'the first capture');
+    const tracked = String(git(c.root, ['ls-files', 'src'])).split('\n')[0];
+    writeFileSync(path.join(c.root, tracked), 'edited\n');
+    await waitFor(() => !first, 'the older one is being told');
+    const before = preparedCount();
+    writeFileSync(path.join(c.root, tracked), 'edited more\n');
+    await waitFor(() => preparedCount() > before, 'a newer capture');
+    // Neither save waited for the telling that hangs.
+    await waitFor(() => c.server.admissions.length === 3, 'both are saved');
+    release();
+    await waitFor(() => told.length >= 2, 'the newer one is told');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(told.length, 2, String(told));
+  } finally { release(); await c.companion.stop(); }
+});

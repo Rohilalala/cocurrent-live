@@ -1,8 +1,8 @@
 # Live conflict engine
 
-**Status: proposed design, not implemented, not scheduled** (2026-10-06).
+**Status (2026-12-29): partly built.** The library and its local command exist (`packages/conflicts`), and the first slice is connected to the server (ARCHITECTURE §12a). The rest of these documents is still the 2026-10-06 proposal; where they differ from §12a, §12a describes the code.
 
-While several native coding sessions build the same TypeScript product at once, the engine tells each session — within seconds of a save, at its next tool call — when its in-progress code and another session's in-progress code break each other: overlapping edits, both editing one function, a changed export a teammate's new code imports, or a type error that exists only when the two sessions' work is combined. It is deterministic (Git, the TypeScript compiler, the trusted test runner); it uses no model, and its findings are advisory.
+While several native coding sessions build one product at once, the engine tells each session — within seconds of a save, at its next tool call — when its in-progress code and another session's in-progress code break each other: overlapping edits, both editing one function, a changed export a teammate's new code imports, or a type error that exists only when the two sessions' work is combined. It is deterministic (Git, the TypeScript compiler, the trusted test runner); it uses no model, and its findings are advisory.
 
 | Document | Contents |
 |---|---|

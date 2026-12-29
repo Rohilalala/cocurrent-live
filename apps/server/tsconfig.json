@@ -10,6 +10,7 @@
   "references": [
     { "path": "../../packages/contracts" },
     { "path": "../../packages/context" },
-    { "path": "../../packages/analysis" }
+    { "path": "../../packages/analysis" },
+    { "path": "../../packages/conflicts" }
   ]
 }

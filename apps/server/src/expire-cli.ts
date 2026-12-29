@@ -234,7 +234,19 @@ async function namedInPlan(
                           AND o.session_id = s.session_id AND o.sequence = s.sequence)`,
     [room.id, room.ws, cut.old, store, names.filter((n) => BLOB.test(n))],
   );
-  return new Set(res.rows.map((r) => r.sha));
+  return new Set([...res.rows.map((r) => r.sha), ...(await originals(db, room, names))]);
+}
+
+/** Those of `names` that are a version the comparison still reads (collab/conflicts.ts). */
+async function originals(db: Pool | PoolClient, room: Pick<Room, "id" | "ws">, names: string[]): Promise<string[]> {
+  const res = await db.query<{ sha: string }>(
+    `SELECT f ->> 'start' AS sha
+       FROM collab_changes c, jsonb_array_elements(c.files) f
+      WHERE c.room_id = $1 AND f ->> 'start' = ANY($2)
+     UNION SELECT file FROM collab_versions WHERE room_id = $1 AND file = ANY($2)`,
+    [room.id, names],
+  );
+  return res.rows.map((r) => r.sha);
 }
 
 async function plan(
@@ -283,6 +295,48 @@ async function expireRows(
         WHERE s.project_id = $2 AND s.session_id = d.session_id AND s.sequence = d.sequence`,
       [room.id, room.ws, cut.old],
     );
+    // Conflicts long cleared, and the change lists of those who are gone.
+    await db.query("DELETE FROM collab_findings WHERE room_id = $1 AND resolved_at < $2", [room.id, cut.old]);
+    // And what was still open with someone who is gone.
+    await db.query(
+      `DELETE FROM collab_findings f WHERE f.room_id = $1 AND f.first_seen < $2 AND EXISTS (
+         SELECT 1 FROM collab_participants p
+           JOIN pilot_membership_records m ON m.id = p.member_id
+           JOIN pilot_users u ON u.id = m.user_id
+          WHERE p.id IN (f.participant_a, f.participant_b)
+            AND (p.state IN ('finished', 'left') OR m.removed_at IS NOT NULL OR u.disabled_at IS NOT NULL))`,
+      [room.id, cut.old],
+    );
+    // Versions past the period: all of someone who is gone. Of someone active, all but what a
+    // comparison still needs: what their newest snapshot holds, a version someone else also had of
+    // a file it still changes (without it the two would be compared from their starts, and could
+    // be warned about work one took from the other), and the files of an open finding.
+    await db.query(
+      `DELETE FROM collab_versions v
+        USING collab_participants p
+           JOIN pilot_membership_records m ON m.id = p.member_id
+           JOIN pilot_users u ON u.id = m.user_id
+        WHERE v.room_id = $1 AND p.id = v.participant_id AND v.seen_at < $2 AND (
+          p.state IN ('finished', 'left') OR m.removed_at IS NOT NULL OR u.disabled_at IS NOT NULL
+          OR NOT (
+            EXISTS (SELECT 1 FROM jsonb_array_elements((
+                      SELECT s.manifest -> 'files' FROM session_snapshots s
+                       WHERE s.project_id = $3 AND s.session_id = 'pt.' || p.id::text
+                       ORDER BY s.sequence DESC LIMIT 1)) f
+                     WHERE f ->> 'path' = v.path AND (f ->> 'sha256' = v.file OR EXISTS (
+                             SELECT 1 FROM collab_versions o WHERE o.room_id = v.room_id
+                                AND o.participant_id <> v.participant_id AND o.path = v.path AND o.saved = v.saved)))
+            OR EXISTS (SELECT 1 FROM collab_findings c
+                        WHERE c.room_id = v.room_id AND c.resolved_at IS NULL AND p.id IN (c.participant_a, c.participant_b)
+                          AND v.path IN (c.cause_file, c.effect_file))))`,
+      [room.id, cut.old, room.ws],
+    );
+    await db.query(
+      `DELETE FROM collab_changes c USING collab_participants p
+        WHERE c.room_id = $1 AND p.id = c.participant_id AND p.state IN ('finished', 'left')
+          AND c.updated_at < $2`,
+      [room.id, cut.old],
+    );
     // Both columns: a NULL projection stays NULL.
     const outputs = await db.query<{ bytes: number }>(
       `WITH d AS (
@@ -323,7 +377,7 @@ async function expireRows(
 }
 
 /** Those of `shas` that any manifest of the room names, however long that takes to read. */
-async function scanned(pool: Pool, room: Room, store: string, shas: string[]) {
+async function scanned(pool: Pool, room: Pick<Room, "id" | "ws">, store: string, shas: string[]) {
   const client = await pool.connect();
   let broken: Error | undefined;
   try {
@@ -336,8 +390,9 @@ async function scanned(pool: Pool, room: Room, store: string, shas: string[]) {
         WHERE (s.project_id = $1 OR s.blobs_dir = $2) AND f ->> 'sha256' = ANY($3)`,
       [room.ws, store, shas],
     );
+    const kept = await originals(client, room, shas);
     await client.query("COMMIT");
-    return new Set(res.rows.map((r) => r.sha));
+    return new Set([...res.rows.map((r) => r.sha), ...kept]);
   } catch (err) {
     broken = await rollback(client);
     throw err;
@@ -349,7 +404,7 @@ async function scanned(pool: Pool, room: Room, store: string, shas: string[]) {
 /** Those of `shas` named by a manifest admitted after `after`: each session's sequence then. */
 async function namedSince(
   db: PoolClient,
-  room: Room,
+  room: Pick<Room, "id" | "ws">,
   after: { session_id: string; sequence: string }[],
   shas: string[],
 ): Promise<Set<string>> {
@@ -363,7 +418,7 @@ async function namedSince(
         AND f ->> 'sha256' = ANY($4)`,
     [room.ws, after.map((r) => r.session_id), after.map((r) => r.sequence), shas],
   );
-  return new Set(res.rows.map((r) => r.sha));
+  return new Set([...res.rows.map((r) => r.sha), ...(await originals(db, room, shas))]);
 }
 
 /**
@@ -385,7 +440,22 @@ async function expireFiles(
   step: ExpiryOptions["step"],
   into: ProjectExpiry,
 ): Promise<void> {
-  const files = oldFiles(store, cut.old);
+  await removeUnnamed(pool, room, store, oldFiles(store, cut.old), cut.old, step, into);
+}
+
+/**
+ * Those of `files` in a room's store that nothing names and nothing has touched since `old`. The
+ * one way a stored file is removed while the server runs: expiry, and the purge of a person.
+ */
+export async function removeUnnamed(
+  pool: Pool,
+  room: Pick<Room, "id" | "ws">,
+  store: string,
+  files: readonly string[],
+  old: Date,
+  step: ExpiryOptions["step"],
+  into: Pick<ProjectExpiry, "blobs" | "bytes" | "kept">,
+): Promise<void> {
   if (files.length === 0) return;
   const after = await withRoomLock(
     pool,
@@ -426,7 +496,7 @@ async function expireFiles(
         }
         await step?.("renamed", name);
         const info = lstatSync(aside);
-        if (info.mtime >= cut.old) {
+        if (info.mtime >= old) {
           renameSync(aside, path);
           continue;
         }

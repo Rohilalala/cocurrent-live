@@ -8,15 +8,20 @@
 import { AsyncResource } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 // The one definition of a capture's content identity, shared with the server (build contracts first).
 import { CAPTURE_UNDETERMINED, captureDigest } from '../../../packages/contracts/dist/capture.js';
 import { startDemoCapture } from '../demo/index.mjs';
 import { createCaptureBlock } from './capture-block.mjs';
+import { ownChanges } from './changes.mjs';
 import { openTransportStore } from './store.mjs';
 import { TransportUnavailable, createTransport, refusalReason, verdict } from './transport.mjs';
 
 export const DEFAULT_CADENCE = Object.freeze({ heartbeatMs: 15_000, pollMs: 5_000, pageLimit: 200 });
+
+/** No such route: this server compares nothing, and is not asked again. */
+const notCompared = (answer) => answer.status === 404 && answer.body?.error?.message === 'no such route';
 
 export class CompanionRefusal extends Error {
   constructor(code, message) {
@@ -224,6 +229,63 @@ export async function runCompanion({
     });
   }
 
+  /**
+   * Which of the manifest's files are this person's own change, and what each started from, sent
+   * beside the manifest: whichever arrives second starts the comparison. Nothing here holds up a
+   * save, and whatever fails leaves a file, or this save, uncompared.
+   * What did not get through for now (a fault, 429, 507) is told again after the next acknowledged
+   * heartbeat; what the server refuses for what it is (400, 413) waits for a change.
+   */
+  let comparing = true;
+  /** Starting versions the server holds and the last list named: each goes over the wire once. */
+  const sentStarts = new Set();
+  /** What has been hashed and looked up, kept across saves (changes.mjs). */
+  const changesCache = {};
+  let untold = null;
+  let telling = null;
+  /** One telling at a time, in order; a superseded one stops by itself. */
+  function tellChanges(manifest) {
+    const run = (telling ?? Promise.resolve()).then(() => tell(manifest)).finally(() => { if (telling === run) telling = null; });
+    telling = run;
+    return run;
+  }
+  async function tell(manifest) {
+    if (!comparing || dead) return;
+    const superseded = () => dead || store.pending().some((p) => p.sequence > manifest.sequence)
+      || (store.lastAccepted()?.sequence ?? 0) > manifest.sequence;
+    const keep = (answer) => {
+      // No such route: this server compares nothing, and is not asked again.
+      if (notCompared(answer)) comparing = false;
+      else {
+        if (verdict(answer) === 'fault') untold = manifest;
+        log('changes_refused', { sequence: manifest.sequence, status: answer.status, reason: refusalReason(answer) });
+      }
+    };
+    untold = null;
+    try {
+      const own = await ownChanges({
+        worktree, baseCommit: manifest.baseCommit, files: manifest.files, cache: changesCache,
+        read: (file) => readFile(path.join(blobsDirOf(), file.sha256)),
+      });
+      const named = new Set(own.files.map((f) => f.start));
+      for (const sha256 of sentStarts) if (!named.has(sha256)) sentStarts.delete(sha256);
+      for (const [sha256, bytes] of own.blobs) {
+        if (sentStarts.has(sha256)) continue;
+        if (superseded()) return;
+        const put = await transport.putOriginal(roomId, sha256, bytes);
+        if (verdict(put) === 'ok') sentStarts.add(sha256);
+        // A refused original only leaves its path uncompared: the list still goes.
+        else if (notCompared(put) || verdict(put) === 'fault') return keep(put);
+      }
+      if (superseded()) return;
+      const answer = await transport.postChanges(roomId, { sequence: manifest.sequence, files: own.files });
+      if (verdict(answer) !== 'ok') keep(answer);
+    } catch (error) {
+      if (!dead) untold = manifest;
+      log('changes_error', { sequence: manifest.sequence, code: error?.code ?? error?.status ?? error?.name });
+    }
+  }
+
   /** Upload one prepared manifest; only the server's answer settles it. It gives up, between
    * requests, once a newer capture has superseded it. */
   async function send(manifest) {
@@ -240,6 +302,7 @@ export async function runCompanion({
         if (verdict(put) === 'refused') return refused(manifest, put, RECORDED_BLOB, 'blob_refused');
       }
       if (!isPending(manifest.sequence)) return;
+      void tellChanges(manifest);
       const answer = await transport.postSnapshot(roomId, manifest);
       if (verdict(answer) === 'fault') return waits(manifest, answer);
       if (verdict(answer) === 'refused') return refused(manifest, answer, RECORDED_SNAPSHOT, 'snapshot_refused');
@@ -442,6 +505,7 @@ export async function runCompanion({
     if (order < runStart) return;
     const before = ackedHead;
     ackedHead = reported;
+    if (untold !== null && telling === null) void tellChanges(untold);
     // The head is acknowledged, or contact is back: send what is pending now.
     if (reported === head && (before !== reported || recovered)) void upload();
     if (reported !== head || order < judgedOrder) return;
@@ -522,7 +586,7 @@ export async function runCompanion({
     clearInterval(heartbeatTimer);
     clearInterval(poll?.timer);
     const captureDone = Promise.resolve(capturing).then((c) => c?.stop());
-    const underWay = () => Promise.allSettled([captureDone, uploading, poll?.drain(), ...waiting.keys()]);
+    const underWay = () => Promise.allSettled([captureDone, uploading, telling, poll?.drain(), ...waiting.keys()]);
     await within(STOP_DRAIN_MS, Promise.all([captureDone, uploading, poll?.drain()]));
     if (!ended) {
       // A head the server has not acknowledged goes out once more: nothing else will tell it.

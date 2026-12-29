@@ -68,6 +68,9 @@ export function createTransport({ origin: named, credential, fetchImpl = fetch }
   return {
     abort: () => cut.abort(),
     putBlob: (roomId, sha256, bytes) => request('PUT', `${room(roomId)}/blobs/${sha256}`, bytes),
+    // What a comparison of teammates' work needs; a server that compares nothing answers 404.
+    putOriginal: (roomId, sha256, bytes) => request('PUT', `${room(roomId)}/originals/${sha256}`, bytes),
+    postChanges: (roomId, body) => request('POST', `${room(roomId)}/changes`, body, { kind: 'manifest' }),
     postSnapshot: (roomId, manifest) => request('POST', `${room(roomId)}/snapshots`, manifest, { kind: 'manifest' }),
     latest: (roomId) => request('GET', `${room(roomId)}/snapshots/latest`, undefined, { withinMs: PIN_TIMEOUT_MS }),
     // The feature asks the answer to carry the captureOrder the server holds.

@@ -1,6 +1,6 @@
 # Live conflict engine — operations
 
-Status: Proposed 2026-10-06. Applies once the engine is implemented (see [DELIVERY.md](DELIVERY.md)).
+Status: Proposed 2026-10-06, and none of the variables, metrics or alerts below exists. Slice 1 has one setting, `COCURRENT_COMPARE_SOCKET` (docs/CONFIGURATION.md).
 
 ## Configuration
 
