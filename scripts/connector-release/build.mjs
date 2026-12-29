@@ -74,7 +74,7 @@ export function archive({ node, target, out }) {
   mkdirSync(out, { recursive: true });
   const file = path.join(out, `cocurrent-${target}.tar.gz`);
   // COPYFILE_DISABLE: macOS tar would add `._` files with each file's extended attributes.
-  execFileSync('tar', ['-czf', file, '-C', stage, 'node', 'app'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  execFileSync('tar', ['--no-xattrs', '-czf', file, '-C', stage, 'node', 'app'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
   rmSync(stage, { recursive: true, force: true });
   return file;
 }
