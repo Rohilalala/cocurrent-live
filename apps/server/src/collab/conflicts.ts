@@ -293,6 +293,8 @@ interface Saved {
   /** Path → sha256 of the saved bytes, null for a deletion. Only what differs from the room's base. */
   readonly files: ReadonlyMap<string, string | null>;
   readonly changes: readonly ChangedFile[] | null;
+  /** Files the save could not carry (the manifest says so): nothing is known about them. */
+  readonly unsupported: readonly string[];
 }
 
 interface Found extends Omit<Words, "causeIsReader" | "cleared"> {
@@ -510,8 +512,9 @@ export class CollabConflicts {
       sequence: string;
       files: { path: string; sha256: string | null }[];
       changes: ChangedFile[] | null;
+      unsupported: { path: string }[] | null;
     }>(
-      `SELECT s.sequence::text, s.manifest -> 'files' AS files, c.files AS changes
+      `SELECT s.sequence::text, s.manifest -> 'files' AS files, s.manifest -> 'unsupported' AS unsupported, c.files AS changes
          FROM collab_rooms r
          JOIN LATERAL (SELECT sequence, manifest, base_commit FROM session_snapshots
                         WHERE project_id = r.project_id AND session_id = $3
@@ -527,6 +530,7 @@ export class CollabConflicts {
           sequence: Number(row.sequence),
           files: new Map(row.files.map((f) => [f.path, f.sha256])),
           changes: row.changes,
+          unsupported: (row.unsupported ?? []).map((u) => u.path),
         };
   }
 
@@ -639,12 +643,13 @@ export class CollabConflicts {
   private async compare(pair: Pair, a: Saved, b: Saved): Promise<string | null> {
     const res = await this.o.pool.query<{ ws: string }>("SELECT project_id AS ws FROM collab_rooms WHERE id = $1", [pair.room]);
     const dir = roomBlobDir(this.o.blobRoot, res.rows[0]!.ws);
-    const leftOut = new Set<string>();
+    // Not "back at the starting version": a file a save could not carry is not judged at all.
+    const leftOut = new Set<string>([...a.unsupported, ...b.unsupported]);
     // Only what an admitted manifest holds is looked at: a list may name anything.
     const listed = (s: Saved, changed: ReadonlyMap<string, ChangedFile>) => {
       const files: (readonly [string, string | null])[] = [];
       for (const path of changed.keys()) {
-        if (GENERATED.test(path)) continue;
+        if (GENERATED.test(path) || leftOut.has(path)) continue;
         const sha = s.files.get(path);
         // Not in the manifest: the saved file is back at the room's base, which the server has not.
         if (sha === undefined) leftOut.add(path);

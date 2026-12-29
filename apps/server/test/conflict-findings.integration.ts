@@ -576,6 +576,25 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     });
   }
 
+  test("a file the save could not carry is not judged, and clears nothing", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(LINES_A));
+    await save(r.arjun, r.ws, lines(LINES_B));
+    comparer = { compare: () => Promise.reject(new Error("unreachable")) };
+    await save(r.arjun, r.ws, { "src/x.ts": [null, "export {};\n"] });
+    // A manifest that says why the file is not in it (capture-partial).
+    await pool.query(
+      `UPDATE session_snapshots SET manifest = manifest || '{"unsupported":[{"path":"src/user.ts","reason":"binary"}]}'::jsonb
+        WHERE project_id = $1 AND sequence = 2`,
+      [r.ws],
+    );
+    comparer = real;
+    active.admitted(r.id);
+    await active.idle();
+    expect(await findings(r.id)).toEqual([{ kind: "lines", announced: true, resolved: false }]);
+    expect((await told(r.priya, r.ws)).filter((t) => t.startsWith("Cleared"))).toEqual([]);
+  });
+
   test("a method that is gone is not spoken: whose it was is not known", async () => {
     const r = await newRoom();
     const py = "class User:\n    def save(self):\n        return 1\n";
