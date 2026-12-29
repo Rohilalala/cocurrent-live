@@ -307,11 +307,29 @@ async function expireRows(
             AND (p.state IN ('finished', 'left') OR m.removed_at IS NOT NULL OR u.disabled_at IS NOT NULL))`,
       [room.id, cut.old],
     );
+    // Versions past the period: all of someone who is gone. Of someone active, all but what a
+    // comparison still needs: what their newest snapshot holds, a version someone else also had of
+    // a file it still changes (without it the two would be compared from their starts, and could
+    // be warned about work one took from the other), and the files of an open finding.
     await db.query(
-      `DELETE FROM collab_versions v USING collab_participants p
-        WHERE v.room_id = $1 AND p.id = v.participant_id AND p.state IN ('finished', 'left')
-          AND v.seen_at < $2`,
-      [room.id, cut.old],
+      `DELETE FROM collab_versions v
+        USING collab_participants p
+           JOIN pilot_membership_records m ON m.id = p.member_id
+           JOIN pilot_users u ON u.id = m.user_id
+        WHERE v.room_id = $1 AND p.id = v.participant_id AND v.seen_at < $2 AND (
+          p.state IN ('finished', 'left') OR m.removed_at IS NOT NULL OR u.disabled_at IS NOT NULL
+          OR NOT (
+            EXISTS (SELECT 1 FROM jsonb_array_elements((
+                      SELECT s.manifest -> 'files' FROM session_snapshots s
+                       WHERE s.project_id = $3 AND s.session_id = 'pt.' || p.id::text
+                       ORDER BY s.sequence DESC LIMIT 1)) f
+                     WHERE f ->> 'path' = v.path AND (f ->> 'sha256' = v.file OR EXISTS (
+                             SELECT 1 FROM collab_versions o WHERE o.room_id = v.room_id
+                                AND o.participant_id <> v.participant_id AND o.path = v.path AND o.saved = v.saved)))
+            OR EXISTS (SELECT 1 FROM collab_findings c
+                        WHERE c.room_id = v.room_id AND c.resolved_at IS NULL AND p.id IN (c.participant_a, c.participant_b)
+                          AND v.path IN (c.cause_file, c.effect_file))))`,
+      [room.id, cut.old, room.ws],
     );
     await db.query(
       `DELETE FROM collab_changes c USING collab_participants p

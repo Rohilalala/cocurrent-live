@@ -165,7 +165,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     return { ...r, priya, arjun };
   }
 
-  async function save(who: Device, ws: string, work: Work, o: { changes?: string[]; extra?: { path: string; start: string }[]; startedAt?: number } = {}) {
+  async function save(who: Device, ws: string, work: Work, o: { changes?: string[]; extra?: { path: string; start: string | null; saved?: string; file?: string }[]; startedAt?: number } = {}) {
     const latest = (await call(server.origin, who, "GET", `/rooms/${ws}/snapshots/latest`)).json.data as { sequence: number | null };
     const files = [];
     for (const [path, [start]] of Object.entries(work)) {
@@ -777,6 +777,53 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
       expect(readdirSync(join(server.dataDir, "collab", r.ws, "blobs"))).toContain(sha(mine));
     });
   }
+
+  /** A stored file a version list names and no snapshot or change list does. */
+  async function onlyVersion(who: Device, ws: string, text: string, work: Work) {
+    await call(server.origin, who, "PUT", `/rooms/${ws}/originals/${sha(text)}`, Buffer.from(text));
+    await save(who, ws, work, { extra: [{ path: "src/old.ts", start: null, saved: sha(text), file: sha(text) }] });
+  }
+  const versionsOf = async (who: Device, roomId: string) =>
+    (await pool.query<{ file: string }>("SELECT v.file FROM collab_versions v JOIN collab_participants p ON p.id = v.participant_id WHERE v.room_id = $1 AND p.device_id = $2", [roomId, who.id])).rows.map((v) => v.file);
+
+  test("purging a person removes the files only their versions named, and keeps one a teammate names", async () => {
+    const r = await newRoom();
+    await onlyVersion(r.priya, r.ws, "only priya\n", lines(LINES_A));
+    await onlyVersion(r.priya, r.ws, "both named\n", lines(LINES_A.replace("a: 1", "a: 2")));
+    await onlyVersion(r.arjun, r.ws, "both named\n", { "src/page.ts": [null, CALLER] });
+    const at = { action: "mark" as const, kind: "person" as const, id: r.priya.userId, apply: true, dataDir: server.dataDir };
+    await runDeletion(pool, at);
+    await pool.query("UPDATE cocurrent_deletions SET marked_at = now() - interval '31 days' WHERE subject_id = $1", [r.priya.userId]);
+    await runDeletion(pool, { ...at, action: "purge" });
+    const store = readdirSync(join(server.dataDir, "collab", r.ws, "blobs"));
+    expect(store).not.toContain(sha("only priya\n"));
+    expect(store).toContain(sha("both named\n"));
+  });
+
+  for (const gone of ["removed from the project", "disabled"] as const) {
+    test(`old versions of someone ${gone} expire`, async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, lines(LINES_A));
+      await pool.query("UPDATE collab_versions SET seen_at = now() - interval '5 days' WHERE room_id = $1", [r.id]);
+      if (gone === "disabled") await pool.query("UPDATE pilot_users SET disabled_at = now() WHERE id = $1", [r.priya.userId]);
+      else await pool.query("UPDATE pilot_membership_records SET removed_at = now() WHERE user_id = $1", [r.priya.userId]);
+      await expireData(pool, { dataDir: server.dataDir, days: 1, apply: true });
+      expect(await versionsOf(r.priya, r.id)).toEqual([]);
+    });
+  }
+
+  test("an active person's old version expires; the current one, and one both still build on, stay", async () => {
+    const r = await newRoom();
+    const [older, shared, current] = [LINES_A, LINES_A.replace("a: 1", "a: 2"), LINES_A.replace("a: 1", "a: 3")];
+    await save(r.priya, r.ws, lines(older));
+    await save(r.priya, r.ws, lines(shared));
+    await save(r.arjun, r.ws, lines(shared));
+    await save(r.priya, r.ws, lines(current));
+    await pool.query("UPDATE collab_versions SET seen_at = now() - interval '5 days' WHERE room_id = $1", [r.id]);
+    await pool.query("DELETE FROM collab_findings WHERE room_id = $1", [r.id]);
+    await expireData(pool, { dataDir: server.dataDir, days: 1, apply: true });
+    expect((await versionsOf(r.priya, r.id)).toSorted()).toEqual([sha(shared), sha(current)].toSorted());
+  });
 
   test("open findings of someone who is gone expire", async () => {
     const r = await renamed();

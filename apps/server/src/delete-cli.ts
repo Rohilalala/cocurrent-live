@@ -569,8 +569,8 @@ async function purgePerson(
 }
 
 /**
- * What comparing their work kept (collab/conflicts.ts): the rows about them, and the starting
- * versions only they needed. A version a snapshot or someone else's list names stays.
+ * What comparing their work kept (collab/conflicts.ts): the rows about them, and the stored
+ * versions only they named. A file a snapshot, someone else's list or versions name stays.
  */
 async function purgeComparisons(db: PoolClient, user: string, apply: boolean): Promise<string[]> {
   const theirs = (
@@ -580,16 +580,19 @@ async function purgeComparisons(db: PoolClient, user: string, apply: boolean): P
     )
   ).rows.map((r) => r.id);
   const only = await db.query<{ ws: string; sha: string }>(
-    `SELECT DISTINCT r.project_id AS ws, f ->> 'start' AS sha
-       FROM collab_changes c JOIN collab_rooms r ON r.id = c.room_id, jsonb_array_elements(c.files) f
-      WHERE c.participant_id = ANY ($1::uuid[]) AND f ->> 'start' ~ '^[0-9a-f]{64}$'
+    `WITH named AS (
+       SELECT c.room_id, f ->> 'start' AS sha FROM collab_changes c, jsonb_array_elements(c.files) f
+        WHERE c.participant_id = ANY ($1::uuid[])
+       UNION SELECT room_id, file FROM collab_versions WHERE participant_id = ANY ($1::uuid[]))
+     SELECT DISTINCT r.project_id AS ws, n.sha
+       FROM named n JOIN collab_rooms r ON r.id = n.room_id
+      WHERE n.sha ~ '^[0-9a-f]{64}$'
         AND NOT EXISTS (SELECT 1 FROM collab_changes o, jsonb_array_elements(o.files) g
-                         WHERE o.room_id = c.room_id AND o.participant_id <> ALL ($1::uuid[])
-                           AND g ->> 'start' = f ->> 'start')
-        AND NOT EXISTS (SELECT 1 FROM collab_versions v WHERE v.room_id = c.room_id
-                           AND v.participant_id <> ALL ($1::uuid[]) AND v.file = f ->> 'start')
+                         WHERE o.room_id = n.room_id AND o.participant_id <> ALL ($1::uuid[]) AND g ->> 'start' = n.sha)
+        AND NOT EXISTS (SELECT 1 FROM collab_versions v WHERE v.room_id = n.room_id
+                           AND v.participant_id <> ALL ($1::uuid[]) AND v.file = n.sha)
         AND NOT EXISTS (SELECT 1 FROM session_snapshots s, jsonb_array_elements(s.manifest -> 'files') g
-                         WHERE s.project_id = r.project_id AND g ->> 'sha256' = f ->> 'start')`,
+                         WHERE s.project_id = r.project_id AND g ->> 'sha256' = n.sha)`,
     [theirs],
   );
   if (apply) {
