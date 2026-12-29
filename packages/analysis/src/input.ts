@@ -280,13 +280,6 @@ function imageDigest(value: unknown, path: string): string {
   return raw;
 }
 
-/**
- * What apps/runner reports back about one attempt.
- *
- * `candidateDigest` (what was verified) and `attemptId` (which execution) are separate
- * fields and are never collapsed: a retry of the same candidate produces the same digest
- * and a different attempt.
- */
 function parseLeftOut(value: unknown, path: string): NonNullable<ExecutionEvidence['leftOut']> {
   const leftOut = record(value, path);
   return {
@@ -295,6 +288,13 @@ function parseLeftOut(value: unknown, path: string): NonNullable<ExecutionEviden
   };
 }
 
+/**
+ * What apps/runner reports back about one attempt.
+ *
+ * `candidateDigest` (what was verified) and `attemptId` (which execution) are separate
+ * fields and are never collapsed: a retry of the same candidate produces the same digest
+ * and a different attempt.
+ */
 export function parseExecutionEvidence(value: unknown, path: string): ExecutionEvidence {
   const evidence = record(value, path);
   return {

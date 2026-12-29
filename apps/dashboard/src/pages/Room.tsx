@@ -140,8 +140,8 @@ function SavedFiles({ label, files, more = 0 }: { label: string; files: CheckRep
 }
 
 /**
- * Why the last finished check did not pass, and what of the saved work it did not take. Outside the status region: what a check printed is read
- * on demand, never announced.
+ * Why the last finished check did not pass, and what of the saved work it did not take. Outside
+ * the status region: what a check printed is read on demand, never announced.
  */
 export function CheckWhy({ report }: { report: CheckReport }) {
   return (

@@ -1427,6 +1427,7 @@ export function replayClearance(
     failures.push(failure);
     const excludedSessions = a.excluded.map((x) => x.sessionId);
     const includedSessionIds = a.included.map((c) => c.sessionId);
+    // decideFailureClearing reads nothing else of a failure: its criteria follow from these checks.
     const key = JSON.stringify([failedCheckIds, includedSessionIds, excludedSessions]);
     let group = open.get(key);
     if (group === undefined) {

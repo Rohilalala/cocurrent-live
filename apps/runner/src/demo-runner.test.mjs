@@ -1124,10 +1124,9 @@ esac
     ['never started', 'created 0 false'],
     ['still running when the attach ended', 'running 0 true'],
   ]) {
-    test(`a container ${name} is incomplete, not passed`, async () => {
-      const result = await verdict(state, 1);
-      assert.equal(result.status, 'incomplete', result.logs);
-      assert.equal(result.checks[0].exitCode, null);
+    // No result at all, so nothing is stored and the work is checked again.
+    test(`a container ${name} is no result, and never a pass`, async () => {
+      await assert.rejects(verdict(state, 1), /Docker did not run the check to its end/);
     });
   }
 });
