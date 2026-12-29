@@ -137,7 +137,17 @@ export interface OperabilityOptions {
   /** How long one read is reused (default 5 s); tests shorten it. */
   readonly cacheMs?: number;
   /** Room verification (CollabVerification); absent when COCURRENT_COLLAB_VERIFICATION=off. */
-  readonly verification?: { states(): readonly ServiceState[] } | undefined;
+  readonly verification?:
+    | {
+        states(): readonly ServiceState[];
+        backlog(): { waiting: number; oldestSeconds: number };
+      }
+    | undefined;
+  /** What the web server knows of the checks service; absent when verification is off. */
+  readonly checksService?: (() => { up: boolean; waitingForSpace: number }) | undefined;
+  /** Disk space and the fullest company (pilot/storage.ts). No company is named. */
+  readonly storage?:
+    { gauges(): Promise<{ freeBytes: number; fullest: number | null }> } | undefined;
 }
 
 export interface Operability {
@@ -156,6 +166,7 @@ interface Snapshot {
   readonly ready: boolean;
   readonly checks: readonly ReadinessCheck[];
   readonly signals: RoomSignals | null;
+  readonly storage: { freeBytes: number; fullest: number | null } | null;
 }
 
 const NO_ANSWER: readonly ReadinessCheck[] = [
@@ -309,7 +320,7 @@ export function createOperability(
       return last.value;
     };
     const snapshot = async (): Promise<Snapshot> => {
-      const [checks, signals] = await Promise.all([
+      const [checks, signals, storage] = await Promise.all([
         within(
           o.readiness().catch(() => NO_ANSWER),
           READINESS_DEADLINE_MS,
@@ -320,8 +331,13 @@ export function createOperability(
           READINESS_DEADLINE_MS,
           null,
         ),
+        within(
+          (o.storage?.gauges() ?? Promise.resolve(null)).catch(() => null),
+          READINESS_DEADLINE_MS,
+          null,
+        ),
       ]);
-      return { ready: checks.every((c) => c.ok), checks, signals };
+      return { ready: checks.every((c) => c.ok), checks, signals, storage };
     };
 
     // Liveness only. Touches no dependency, so a database outage cannot restart-loop a healthy
@@ -352,7 +368,7 @@ export function createOperability(
     );
   }
 
-  function render({ ready, checks, signals }: Snapshot, o: OperabilityOptions): string {
+  function render({ ready, checks, signals, storage }: Snapshot, o: OperabilityOptions): string {
     const { pool, verification } = o;
     const out = new Exposition();
     out
@@ -416,6 +432,18 @@ export function createOperability(
         .sample("cocurrent_http_request_duration_seconds_count", h.labels, h.count);
     }
 
+    // Absent when verification is off: 0 would read as a service that is down.
+    if (o.checksService !== undefined) {
+      out
+        .family("cocurrent_checks_service_up", "gauge", "1 while the checks service answers.")
+        .sample("cocurrent_checks_service_up", {}, o.checksService().up ? 1 : 0)
+        .family(
+          "cocurrent_checks_waiting_for_space",
+          "gauge",
+          "Projects whose check waits for free space in the work folder.",
+        )
+        .sample("cocurrent_checks_waiting_for_space", {}, o.checksService().waitingForSpace);
+    }
     out
       .family("cocurrent_db_pool_connections", "gauge", "Database pool connections by state.")
       .sample("cocurrent_db_pool_connections", { state: "total" }, pool.totalCount)
@@ -435,7 +463,38 @@ export function createOperability(
         states.filter((s) => s === state).length,
       );
     }
+    // The line for the host's runner places: how many rooms wait, never whose.
+    const backlog = verification?.backlog() ?? { waiting: 0, oldestSeconds: 0 };
+    out
+      .family("cocurrent_verification_waiting", "gauge", "Rooms waiting for a place to check.")
+      .sample("cocurrent_verification_waiting", {}, backlog.waiting)
+      .family(
+        "cocurrent_verification_waiting_oldest_age_seconds",
+        "gauge",
+        "How long the room waiting longest has waited (0 when none).",
+      )
+      .sample("cocurrent_verification_waiting_oldest_age_seconds", {}, backlog.oldestSeconds);
 
+    // Disk and company storage (pilot/storage.ts).
+    if (storage !== null) {
+      out
+        .family(
+          "cocurrent_data_volume_free_bytes",
+          "gauge",
+          "Free bytes on the volume of the data directory; under 2 GiB nothing new is stored.",
+        )
+        .sample("cocurrent_data_volume_free_bytes", {}, storage.freeBytes);
+      // Absent until every company has been counted once: 0 would read as empty.
+      if (storage.fullest !== null) {
+        out
+          .family(
+            "cocurrent_company_storage_fullest_ratio",
+            "gauge",
+            "Stored bytes over the limit for the fullest company (1 is full).",
+          )
+          .sample("cocurrent_company_storage_fullest_ratio", {}, storage.fullest);
+      }
+    }
     // Database-derived signals; absent while the database is unreachable (readiness says so).
     if (signals !== null) {
       out

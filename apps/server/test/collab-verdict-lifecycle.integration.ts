@@ -39,6 +39,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * CC-010: the verdict and contribution lifecycle under deterministic interleavings
@@ -141,22 +142,28 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     const v = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner: fakeRunner,
-      runnerConfig: {
-        baselineRepository,
-        trustedRoot: baselineRepository,
-        trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
-        privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc010-private-"))),
-        imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      },
+      checks: testChecks(
+        {
+          baselineRepository,
+          trustedRoot: baselineRepository,
+          trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+          privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc010-private-"))),
+          imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        fakeRunner,
+      ),
     });
     verifications.push(v);
     return v;
   }
 
   const view = async (room: Room) =>
-    roomVerificationView(pool, await freshRoom(pool, room.id), true);
+    roomVerificationView(pool, await freshRoom(pool, room.id), {
+      configured: () => ({ digest: fx.profileDigest }) as never,
+      reachable: () => true,
+      waiting: () => null,
+    });
 
   const roomFor = () =>
     fixtureRoom(pool, fx.project, { epochId: EPOCH, baseCommit: base, profileId: fx.profileId });
@@ -260,6 +267,48 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     for (const v of verifications) await v.close().catch(() => undefined);
     await server?.app.close();
     await pool?.end();
+  });
+
+  test("a pass is not shown as current while the checks service cannot confirm its check", async () => {
+    const room = await roomFor();
+    const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+    await save(p1, room, [["src/producer.ts", "export const v = 1;\n"]]);
+    await beat(room, p1);
+    const runtime = await runtimeOf(room, verifier());
+    const attempt = await prepare(runtime);
+    await runtime.recordResult(await resultFor(attempt, "passed"));
+    expect((await view(room)).verification.state).toBe("complete_passed");
+
+    const turn = { state: "running", since: new Date() } as const;
+    const silent = async (waiting: string | null = null, reachable = false) =>
+      roomVerificationView(
+        pool,
+        await freshRoom(pool, room.id),
+        {
+          configured: () => (reachable ? ({ digest: fx.profileDigest } as never) : undefined),
+          reachable: () => reachable,
+          waiting: () => waiting,
+        },
+        { turn },
+      );
+    const unconfirmed = await silent();
+    expect(unconfirmed.verification.state).toBe("pending");
+    expect(unconfirmed.verification.reasons.map((r) => r.code)).toContain("CHECKS_UNREACHABLE");
+    expect(unconfirmed.verification.reasons.map((r) => r.detail).join()).not.toMatch(
+      /no check is configured/,
+    );
+    expect(unconfirmed.coverage).toEqual([]);
+    // Nothing is being checked while the service is silent, whatever place the room holds here.
+    expect(unconfirmed.verification.check).toBeNull();
+    expect((await silent(null, true)).verification.check?.state).toBe("running");
+    // Confirmed again, the same stored result is the pass it was; a wait is said beside it.
+    const back = await silent("the check is waiting for free space", true);
+    expect(back.verification.state).toBe("complete_passed");
+    expect(back.verification.check?.state).toBe("waiting");
+    expect(back.verification.reasons).toContainEqual({
+      code: "CHECKS_WAITING",
+      detail: "the check is waiting for free space",
+    });
   });
 
   test("VV-10 (a): a check held across a newer save is stored as history when released and never becomes current", async () => {
@@ -391,6 +440,52 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
         expect.objectContaining({ attemptId: oldPass, status: "passed", currency: "historical" }),
       ]),
     );
+  });
+
+  test("a run that passed over only part of the saved work covers nothing, clears nothing and cannot finish", async () => {
+    const room = await roomFor();
+    const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+    const p2 = await party(room, "frontend", "task.ui", ["src/consumer.ts"]);
+    await save(p1, room, [["src/producer.ts", "producer missing email\n"]]);
+    await save(p2, room, [["src/consumer.ts", "consumer 1\n"]]);
+    await beat(room, p1, p2);
+    const runtime = await runtimeOf(room, verifier());
+    const broken = await prepare(runtime);
+    await runtime.recordResult(await resultFor(broken, "failed"));
+
+    await save(p1, room, [["app/producer.ts", "producer moved\n"]]);
+    await beat(room, p1, p2);
+    const partial = await prepare(runtime);
+    // What apps/runner returns then: the check passed, the candidate is incomplete, no session
+    // was excluded.
+    const result = {
+      ...(await resultFor(partial, "passed")),
+      status: "incomplete",
+      leftOut: { paths: [{ path: "app/producer.ts", sessions: [p1.pt] }], count: 1 },
+    };
+    expect(await runtime.recordResult(result)).toMatchObject({ ok: true, historical: false });
+
+    const v = await view(room);
+    expect(v.verification.state).toBe("incomplete");
+    expect(v.verification.candidate).toMatchObject({
+      attemptId: partial,
+      status: "incomplete",
+      coverageLimited: false,
+      excluded: [],
+      checks: [{ checkId: "check.email", result: "passed", exitCode: 0 }],
+      coveredAcceptanceIds: [],
+      observedPassedAcceptanceIds: [],
+    });
+    expect(v.coverage).toEqual([]);
+    expect(v.verification.failures).toEqual([
+      expect.objectContaining({ attemptId: broken, cleared: false, clearedBy: null }),
+    ]);
+    // ponytail: analysis calls a gap it is not told the name of a contradiction, and says so.
+    expect(v.findings.map((f) => f.summary).join()).toMatch(/INCOMPLETE_WITHOUT_EXCLUDED_SESSIONS/);
+    expect((await op(p1, "status", {})).status).toBe(200);
+    const finish = await op(p1, "finish", { candidateId: partial });
+    expect(finish.status).toBe(409);
+    expect(JSON.stringify(finish.json.error.details)).toMatch(/NOT_PASSED: incomplete/);
   });
 
   test("VV-11: an offline or missing required contributor stays visible; a partial pass is incomplete, clears nothing and cannot finish", async () => {

@@ -102,6 +102,8 @@ services:
       COCURRENT_PILOT_PORT: "4325"
       COCURRENT_PILOT_ENABLED: "1"
       COCURRENT_PILOT_DATA_DIR: /var/lib/cocurrent/pilot
+      # Bytes one company may store; empty is 5 GiB (docs/OPERATIONS.md "Storage").
+      COCURRENT_COMPANY_STORAGE_BYTES: ${COCURRENT_COMPANY_STORAGE_BYTES:-}
       COCURRENT_PILOT_WEB_DIR: /app/apps/dashboard/dist
       # TLS ends at Caddy, so this process sees plain HTTP and would otherwise issue a session
       # cookie without Secure.
@@ -112,8 +114,8 @@ services:
       # Caddy's address and nothing else, so req.ip (the login and pairing throttle key) is
       # the client Caddy saw. Without it every client shares Caddy's bucket (docs/CONFIGURATION.md).
       COCURRENT_PILOT_TRUST_PROXY: *caddy_address
-      # The runner boundary is a separate worker (decision D07) that does not exist yet, and
-      # this image has no container runtime. Rooms report setup_required; /readyz answers 503.
+      # Without room verification unless compose.checks.yaml is added, which runs the checks in
+      # their own service (D07). Rooms then report setup_required; /readyz answers 503.
       COCURRENT_COLLAB_VERIFICATION: "off"
       # Optional (docs/CONFIGURATION.md); unset or empty takes the default shown.
       COCURRENT_REQUEST_TIMEOUT_MS: ${COCURRENT_REQUEST_TIMEOUT_MS:-15000}

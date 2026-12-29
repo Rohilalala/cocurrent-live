@@ -51,6 +51,7 @@ function build(
     pool?: Pool & EventEmitter;
     connectionTimeout?: number;
     states?: ServiceState[];
+    checksService?: () => { up: boolean; waitingForSpace: number };
   } = {},
 ): Built {
   const out: string[] = [];
@@ -68,7 +69,11 @@ function build(
     pool,
     readiness,
     cacheMs: options.cacheMs ?? 0,
-    verification: states === undefined ? undefined : { states: () => states },
+    checksService: options.checksService,
+    verification:
+      states === undefined
+        ? undefined
+        : { states: () => states, backlog: () => ({ waiting: 2, oldestSeconds: 40 }) },
   });
   app.get("/things/:thingId", async () => ({ ok: true }));
   app.post("/things/:thingId", async () => ({ ok: true }));
@@ -90,6 +95,8 @@ function build(
     raw: () => out.join(""),
   };
 }
+
+const SILENT = () => ({ up: false, waitingForSpace: 2 });
 
 const metricsOf = async (b: Built) => (await b.operator.inject({ url: "/metrics" })).body;
 
@@ -390,8 +397,14 @@ describe("CC-016 operability (offline)", () => {
     expect(on).toContain('cocurrent_verification_rooms{state="degraded"} 1');
     expect(on).toContain('cocurrent_verification_rooms{state="idle"} 1');
     expect(on).toContain('cocurrent_verification_rooms{state="retrying"} 0');
+    expect(on).toContain("cocurrent_verification_waiting 2");
+    expect(on).toContain("cocurrent_verification_waiting_oldest_age_seconds 40");
     const off = await metricsOf(build());
     expect(off).toContain('cocurrent_verification_rooms{state="ownership_lost"} 0');
+    expect(off).not.toContain("cocurrent_checks_");
+    const metrics = await metricsOf(build(undefined, { checksService: SILENT }));
+    expect(metrics).toContain("cocurrent_checks_service_up 0");
+    expect(metrics).toContain("cocurrent_checks_waiting_for_space 2");
   });
 
   it("shares one readiness read between callers for the cache window", async () => {

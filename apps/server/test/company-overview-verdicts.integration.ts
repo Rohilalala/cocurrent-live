@@ -21,6 +21,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * CC-031: the overview shows each open room the verdict its own page shows, and says "all
@@ -170,9 +171,16 @@ describe.skipIf(DATABASE_URL === "")("the overview's room verdicts", () => {
       [fx.project, fx.lead],
     );
     const standIn = {
-      runnerReady: () => true,
+      checks: {
+        configured: () => ({ digest: fx.profileDigest }),
+        reachable: () => true,
+        waiting: () => null,
+        commit: async () => null,
+      },
       admitted: () => undefined,
       poke: () => undefined,
+      turnOf: () => undefined,
+      troubleOf: () => undefined,
     } as unknown as CollabVerification;
     ready = await startServer(pool, standIn);
     noRunner = await startServer(pool);
@@ -196,17 +204,19 @@ describe.skipIf(DATABASE_URL === "")("the overview's room verdicts", () => {
     verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner: async () => {
-        throw new Error("results are recorded by the test");
-      },
-      runnerConfig: {
-        baselineRepository: repository,
-        trustedRoot: repository,
-        trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
-        privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc031-private-"))),
-        imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      },
+      checks: testChecks(
+        {
+          baselineRepository: repository,
+          trustedRoot: repository,
+          trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+          privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc031-private-"))),
+          imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        async () => {
+          throw new Error("results are recorded by the test");
+        },
+      ),
     });
   }, 60_000);
 

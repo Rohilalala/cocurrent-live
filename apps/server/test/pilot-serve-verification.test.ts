@@ -1,12 +1,21 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/pilot-serve-cli.js";
 import { createPool } from "../src/pool.js";
-import { DEMO_PROFILE } from "./support/m4-fixture.js";
 
 vi.mock("../src/pool.js", { spy: true });
+
+const made: string[] = [];
+const folder = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 /**
  * CC-005: the shipped entry point refuses to start without an explicit verification decision.
@@ -18,7 +27,8 @@ const KEYS = [
   "COCURRENT_DATABASE_URL",
   "COCURRENT_PILOT_ENABLED",
   "COCURRENT_PILOT_DATA_DIR",
-  "COCURRENT_COLLAB_RUNNER_CONFIG",
+  "COCURRENT_CHECKS_SOCKET",
+  "COCURRENT_CHECKS_FILE",
   "COCURRENT_COLLAB_VERIFICATION",
   "COCURRENT_REQUEST_TIMEOUT_MS",
   "COCURRENT_DB_STATEMENT_NAMES",
@@ -38,11 +48,12 @@ afterEach(() => {
 });
 
 async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
-  const dir = mkdtempSync(join(tmpdir(), "cc005-serve-"));
+  const dir = folder("cc005-serve-");
   process.env.COCURRENT_DATABASE_URL = "postgresql://nobody:nothing@127.0.0.1:1/none";
   process.env.COCURRENT_PILOT_ENABLED = "1";
   process.env.COCURRENT_PILOT_DATA_DIR = dir;
-  delete process.env.COCURRENT_COLLAB_RUNNER_CONFIG;
+  delete process.env.COCURRENT_CHECKS_SOCKET;
+  delete process.env.COCURRENT_CHECKS_FILE;
   delete process.env.COCURRENT_COLLAB_VERIFICATION;
   delete process.env.COCURRENT_REQUEST_TIMEOUT_MS;
   delete process.env.COCURRENT_DB_STATEMENT_NAMES;
@@ -59,28 +70,11 @@ async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
   return { code, stderr, dir };
 }
 
-function configFile(dir: string, overrides: Record<string, unknown>): string {
-  const path = join(dir, `runner-config-${Object.keys(overrides).join("-")}.json`);
-  writeFileSync(
-    path,
-    JSON.stringify({
-      baselineRepository: dir,
-      trustedRoot: dir,
-      trustedInventory: [{ path: "x", sha256: "0".repeat(64) }],
-      privateRoot: join(dir, "private"),
-      imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
-      profile: DEMO_PROFILE,
-      ...overrides,
-    }),
-  );
-  return path;
-}
-
 describe("pilot-serve-cli verification composition (CC-005)", () => {
   it("refuses to start with neither a runner config nor the explicit opt-out", async () => {
     const { code, stderr } = await start({});
     expect(code).toBe(2);
-    expect(stderr).toMatch(/COCURRENT_COLLAB_RUNNER_CONFIG/);
+    expect(stderr).toMatch(/COCURRENT_CHECKS_SOCKET/);
     expect(stderr).toMatch(/COCURRENT_COLLAB_VERIFICATION=off/);
   });
 
@@ -92,40 +86,26 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
   });
 
   it("refuses both at once rather than guessing which was meant", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cc005-cfg-"));
     const { code, stderr } = await start({
-      COCURRENT_COLLAB_RUNNER_CONFIG: configFile(dir, {}),
+      COCURRENT_CHECKS_SOCKET: "/run/cocurrent/checks.sock",
       COCURRENT_COLLAB_VERIFICATION: "off",
     });
     expect(code).toBe(2);
     expect(stderr).toMatch(/not both/);
   });
 
-  it("refuses an unreadable, malformed or unpinned runner config", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cc005-cfg-"));
-    const malformed = join(dir, "malformed.json");
-    writeFileSync(malformed, "{");
-    for (const [path, pattern] of [
-      [join(dir, "absent.json"), /runner config/],
-      [malformed, /runner config/],
-      [configFile(dir, { imageRef: "node:24" }), /imageRef/],
-      [configFile(dir, { baselineRepository: "relative/path" }), /baselineRepository/],
-    ] as const) {
-      const { code, stderr } = await start({ COCURRENT_COLLAB_RUNNER_CONFIG: path });
-      expect(code, path).toBe(2);
-      expect(stderr, path).toMatch(pattern);
+  it("takes an absolute socket path and nothing else as the service", async () => {
+    for (const value of ["", "checks.sock", "./checks.sock"]) {
+      const { code, stderr } = await start({ COCURRENT_CHECKS_SOCKET: value });
+      expect(code, value).toBe(2);
+      expect(stderr, value).toMatch(/COCURRENT_CHECKS_SOCKET/);
     }
-  });
-
-  it("refuses a runner config naming a baseline or trusted root that does not exist", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cc005-cfg-"));
-    for (const key of ["baselineRepository", "trustedRoot"]) {
-      const { code, stderr } = await start({
-        COCURRENT_COLLAB_RUNNER_CONFIG: configFile(dir, { [key]: join(dir, "missing") }),
-      });
-      expect(code, key).toBe(2);
-      expect(stderr, key).toMatch(new RegExp(`${key} is not a directory`));
-    }
+    // The checks file's variable belongs to the service: naming it here turns nothing on.
+    expect((await start({ COCURRENT_CHECKS_FILE: "/etc/checks.json" })).code).toBe(2);
+    // The service need not be up yet: the start goes on to the closed database port.
+    await expect(start({ COCURRENT_CHECKS_SOCKET: "/tmp/nobody.sock" })).rejects.toThrow(
+      /ECONNREFUSED/,
+    );
   });
 
   it("refuses a request timeout that is not a positive integer", async () => {

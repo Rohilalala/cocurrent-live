@@ -56,6 +56,9 @@ brings it back. Operator commands and `infra/backup.sh` also read the tables. A 
 table whose rows must survive a purge gets a `PURGE_KEEPS` entry in `src/data-map.ts`. Accounts are
 not a view: a route that lists or resolves accounts uses `NOT_DELETED` (`pilot/auth.ts`).
 
+## Storage limits
+`src/pilot/storage.ts` (CC-027): anything that stores bytes a customer can repeat without end asks `storage.admit` before (and outside any lock or transaction), and calls the taker only for bytes really new, then settles it. The count in memory is never persisted; a new store (table or directory) goes into `measure` too. Tests inject `freeBytes` and `now` (`startServer`'s third argument); never fill a disk.
+
 ## Data map
 `src/data-map.ts` (CC-021) is the one list of tables: the operator export (`src/export-cli.ts`) reads it, the CC-023 fixture cleanup deletes by its order, and the operator expiry (`src/expire-cli.ts`) does not: it names its own few tables. A migration that adds a table adds its entry (`test/export.integration.ts` fails otherwise). A column whose name looks like a verifier's (`*_hash`, `*_secret`, `*code`, `*key`, …) is left out of exports until it is listed in `NOT_VERIFIERS`.
 
@@ -69,7 +72,7 @@ not a view: a route that lists or resolves accounts uses `NOT_DELETED` (`pilot/a
   (`COCURRENT_OPERATOR_PORT`, CC-016).
   It is the first thing to read when the server is running but refusing work.
 - `pilot-serve-cli.js` exits 2 before touching the database without exactly one of
-  `COCURRENT_COLLAB_RUNNER_CONFIG` or `COCURRENT_COLLAB_VERIFICATION=off`. Its E2E (shipped entry
+  `COCURRENT_CHECKS_SOCKET` (the checks service, `checks-serve-cli.ts`, D07) or `COCURRENT_COLLAB_VERIFICATION=off`. Its E2E (shipped entry
   point, real Docker runner): `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server exec vitest run --project e2e test/pilot-serve-verification.e2e.ts` (build first; about 30 s).
 - Refusals are schema-valid failure envelopes, so `validateOperationResult` in a test will
   tell you whether a response is contract-correct.

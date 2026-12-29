@@ -11,6 +11,7 @@ import {
 import { MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, hashPassword } from "../pilot/crypto.js";
 import { PilotError, forbidden, invalid, notFound } from "../pilot/errors.js";
 import { bodyObject, ok, rejectUnknown, requireUuid, type PilotDeps } from "../pilot/routes.js";
+import type { Storage } from "../pilot/storage.js";
 import { companyCaller, inTransaction } from "./members.js";
 import { people } from "./routes.js";
 
@@ -83,7 +84,11 @@ const revokeSessions = (db: Db, userId: string) =>
 
 type UserRoute = { Params: { userId: string } };
 
-export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): void {
+export function registerOperatorRoutes(
+  app: FastifyInstance,
+  deps: PilotDeps,
+  storage: Storage,
+): void {
   const { pool } = deps;
 
   app.get("/operator/companies", async (req, reply) => {
@@ -115,6 +120,9 @@ export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): v
          FROM pilot_company_members cm JOIN pilot_users u ON u.id = cm.user_id
         WHERE cm.role = 'admin' ORDER BY u.username_key`,
     );
+    // One number about the content, never the content (D4). One company at a time.
+    const used = new Map<string, number>();
+    for (const c of companies.rows) used.set(c.id, await storage.used(c.id, 60_000));
     return ok(reply, {
       companies: companies.rows.map((c) => ({
         id: c.id,
@@ -123,6 +131,8 @@ export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): v
         projects: c.projects,
         devices: c.devices,
         lastActivityAt: c.last_activity_at,
+        storageBytes: used.get(c.id) ?? 0,
+        storageLimitBytes: storage.limitBytes,
         admins: admins.rows
           .filter((a) => a.organization_id === c.id)
           .map((a) => ({ id: a.id, username: a.username, name: a.display_name })),

@@ -244,3 +244,81 @@ tests:
             exp_annotations:
               summary: Availability error budget burning at 14.4x; investigate the latest release.
               runbook: docs/OPERATIONS.md#failure-detection
+
+  # Under 4 GiB free for 5 minutes pages; at exactly 4 GiB, or for a moment, nothing does.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_data_volume_free_bytes{job="cocurrent-pilot",instance="pilot"}'
+        values: "4294967296x5 4294967295x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CocurrentDiskLow
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: CocurrentDiskLow
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: CocurrentDiskLow
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: Under 4 GiB free on the data volume; new saves and uploads are refused under 2 GiB.
+              runbook: docs/OPERATIONS.md#storage
+
+  # A check of 10 minutes is normal; one with no result for over 15 minutes (and 5 more) pages.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_verification_queue_oldest_age_seconds{job="cocurrent-pilot",instance="pilot"}'
+        values: "600x9 901x12"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CocurrentVerificationStuck
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: CocurrentVerificationStuck
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: CocurrentVerificationStuck
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: A verification check has had no result for more than 15 minutes.
+              runbook: docs/OPERATIONS.md#failure-detection
+
+  # A check with no result because the service is down, or waits for disk, says that and not
+  # "stuck".
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_verification_queue_oldest_age_seconds{job="cocurrent-pilot",instance="pilot"}'
+        values: "901x40"
+      - series: 'cocurrent_checks_service_up{job="cocurrent-pilot",instance="pilot"}'
+        values: "0x19 1x20"
+      - series: 'cocurrent_checks_waiting_for_space{job="cocurrent-pilot",instance="pilot"}'
+        values: "0x19 1x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: CocurrentVerificationStuck
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: CocurrentVerificationStuck
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: CocurrentChecksServiceDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CocurrentChecksServiceDown
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: The checks service does not answer, so nothing is checked or confirmed. Start it again and read its log.
+              runbook: docs/OPERATIONS.md#failure-detection
+      - eval_time: 30m
+        alertname: CocurrentChecksWaitingForSpace
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: CocurrentChecksWaitingForSpace
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: A check has waited 15 minutes for disk space. Free space on the volume of the checks work folder; the checks service's log says how much it needs.
+              runbook: docs/OPERATIONS.md#failure-detection

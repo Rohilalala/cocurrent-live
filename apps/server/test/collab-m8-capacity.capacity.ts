@@ -56,6 +56,7 @@ import {
   readSessionOutput,
   sessionStateDir,
 } from "../../../packages/adapters/dist/session-store.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * ACCEPTANCE A46: five participants, five worktrees, one room, saving for fifteen minutes.
@@ -325,8 +326,7 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
     verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner,
-      runnerConfig: operator.config,
+      checks: testChecks(operator.config, runner),
     });
     server = await startServer(pool, verification);
   }, 180_000);

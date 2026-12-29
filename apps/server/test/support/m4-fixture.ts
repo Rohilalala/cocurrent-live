@@ -4,19 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
-import { signManifest } from "@cocurrent/contracts";
+import { signManifest, type CheckProfile } from "@cocurrent/contracts";
 import { migrate } from "../../src/migrate.js";
 import { credentialDigest, hashPassword } from "../../src/pilot/crypto.js";
 import { registerPilot } from "../../src/pilot/routes.js";
 import {
-  approveCheckProfile,
+  approveConfiguredCheck,
   approveSpecProposal,
-  proposeCheckProfile,
   proposeSpec,
   readApprovedSpec,
   specProjectId,
 } from "../../src/collab/spec.js";
 import type { JoinPolicy } from "../../src/collab/participants.js";
+import type { Storage } from "../../src/pilot/storage.js";
 import type { CollabVerification } from "../../src/collab/verification.js";
 
 /**
@@ -361,19 +361,10 @@ export async function seedM4(pool: Pool): Promise<M4Fixture> {
         expectedRevision: 0,
       },
     );
-    const proposed = await proposeCheckProfile(
+    const approved = await approveConfiguredCheck(
       pool,
       { kind: "user", userId: lead },
-      { pilotProjectId: projectId, profile: DEMO_PROFILE },
-    );
-    const approved = await approveCheckProfile(
-      pool,
-      { kind: "user", userId: lead },
-      {
-        pilotProjectId: projectId,
-        profileId: proposed.profileId,
-        expectedDigest: proposed.profileDigest,
-      },
+      { pilotProjectId: projectId, profile: DEMO_PROFILE as unknown as CheckProfile },
     );
     approvedProfiles.push(approved.profileId);
     digest = approved.profileDigest;
@@ -430,12 +421,18 @@ export interface Server {
   readonly dataDir: string;
 }
 
-export async function startServer(pool: Pool, verification?: CollabVerification): Promise<Server> {
+export async function startServer(
+  pool: Pool,
+  verification?: CollabVerification,
+  /** A test hands in the storage limits, with a disk and a clock of its own. */
+  storage?: (dataDir: string) => Storage,
+): Promise<Server> {
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "collab-m4-data-")));
   const app = Fastify({ bodyLimit: 1_048_576 });
   app.addHook("onClose", async () => rmSync(dataDir, { recursive: true, force: true }));
   registerPilot(app, {
     pool,
+    ...(storage === undefined ? {} : { storage: storage(dataDir) }),
     config: {
       enabled: true,
       dataDir,

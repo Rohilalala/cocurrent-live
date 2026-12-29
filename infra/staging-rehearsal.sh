@@ -7,12 +7,15 @@
 # directory, so no untracked or ignored file can enter the build context), runs the staging stack under its own Compose project on
 # loopback-only ports, migrates, bootstraps a throwaway admin, checks health and sign-in over
 # TLS against Caddy's local CA, reads readiness detail and metrics from the operator listener
-# inside the pilot container only, then removes every container, network, volume, image and
-# temporary secret it created. One PASS/FAIL line per check; exits with the number of failed
+# inside the pilot container only. Then it turns checks on (compose.checks.yaml) and takes the whole
+# way through the product: a company, a project, approved context, the check approved, a room, two
+# devices, a combination that fails, its repair, a pass. Removes every container, network, volume,
+# image and temporary secret it created. One PASS/FAIL line per check; exits with the number of failed
 # checks, or 2 if setup itself failed.
 #
 # Needs docker (Compose v2, Engine 26+ for volume-subpath), git, curl, openssl, expect and node
-# on PATH. Creates nothing outside this machine; the only network use is pulling public base images.
+# on PATH. Creates nothing outside this machine; the only network use is pulling public base images
+# and the Debian package of git for the image.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -31,6 +34,7 @@ compose=(docker compose -p "$project" -f infra/compose.staging.yaml)
 
 failures=0
 completed=0
+checks_label=""
 pass() { echo "PASS $1"; }
 fail() {
   echo "FAIL $1"
@@ -105,6 +109,8 @@ finish() {
     "${compose[@]}" logs --no-color --tail 30 pilot caddy 2>/dev/null || true
   fi
   "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  # What a check could leave on the host's Docker if the service failed to remove it.
+  [ -z "$checks_label" ] || docker ps -aq --filter "label=$checks_label" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker volume rm "$probe_volume" >/dev/null 2>&1 || true
   docker image rm "$tag" >/dev/null 2>&1 || true
   rm -rf "$tmp"
@@ -434,6 +440,100 @@ if hardened "$postgres_id" 00000000000000cb && hardened "$pilot_id" 000000000000
   pass "each service holds only its intended capabilities, with no-new-privileges and a read-only root; the pilot runs as uid 1000"
 else
   fail "a service has extra capabilities, can gain privileges, has a writable root, or the pilot runs as root"
+fi
+
+# --- checks on (D07): the checks service added, then the whole way through the product
+export COCURRENT_CHECKS_DIR="$tmp/checks" COCURRENT_CHECKS_WORK_DIR="$tmp/work"
+# Readable by uid 1000 in the containers; the 0700 directory around them keeps the host's users out.
+install -d -m 755 "$COCURRENT_CHECKS_DIR"
+install -d -m 777 "$COCURRENT_CHECKS_WORK_DIR" "$tmp/client"
+echo '[]' >"$COCURRENT_CHECKS_DIR/checks.json"
+chmod 644 "$COCURRENT_CHECKS_DIR/checks.json"
+cp "$tmp/admin_password" "$tmp/client/admin_password"
+chmod 666 "$tmp/client/admin_password"
+cp infra/checks-rehearsal-client.mjs infra/checks-rehearsal-operator.mjs "$tmp/context/"
+chmod 644 "$tmp/context/"checks-rehearsal-*.mjs
+# The group a container sees on the Docker socket; 0 on Docker Desktop.
+COCURRENT_DOCKER_GID=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$COCURRENT_IMAGE" stat -c %g /var/run/docker.sock)
+export COCURRENT_DOCKER_GID
+compose+=(-f infra/compose.checks.yaml)
+if "${compose[@]}" up -d --wait >/dev/null 2>&1; then
+  pass "compose.checks.yaml added: web server and checks service are healthy"
+else
+  fail "the stack with the checks service did not become healthy"
+  "${compose[@]}" logs --no-color --tail 20 checks || true
+fi
+checks_id=$("${compose[@]}" ps -q checks)
+pilot_id=$("${compose[@]}" ps -q pilot)
+checks_label="io.cocurrent.checks=$(printf %s "$COCURRENT_CHECKS_DIR/checks.json" | shasum -a 256 | cut -c1-16)"
+
+client() {
+  "${compose[@]}" run --rm --no-deps -T -v "$tmp/context/checks-rehearsal-client.mjs:/client.mjs:ro" \
+    -v "$tmp/client:/work" pilot node /client.mjs "$1" 2>/dev/null
+}
+journey() { # <phase>: every FAIL line of the client is one failed check
+  local out code=0
+  out=$(client "$1") || code=$?
+  echo "$out"
+  failures=$((failures + code))
+  grep -q '^PASS ' <<<"$out" || fail "the $1 phase reported nothing"
+}
+
+if shop=$(client project) && shop=$(tail -1 <<<"$shop") && [ "${#shop}" = 36 ]; then
+  pass "admin, company, project, members, approver and approved context, through /pilot/v1"
+else
+  fail "setting up the project: $shop"
+fi
+if check_image=$(docker run --rm --network none --user 1000:1000 -e HOME=/tmp \
+  -v "$tmp/context/checks-rehearsal-operator.mjs:/operator.mjs:ro" \
+  -v "$COCURRENT_CHECKS_DIR:$COCURRENT_CHECKS_DIR" --entrypoint node "$COCURRENT_IMAGE" \
+  /operator.mjs "$COCURRENT_CHECKS_DIR" "$COCURRENT_CHECKS_WORK_DIR" "$shop") &&
+  docker pull --quiet "$check_image" >/dev/null; then
+  pass "the operator writes the check for the project (harness from the image) and loads its image"
+else
+  fail "writing the check or loading its image"
+fi
+journey journey
+
+ready=$(operator_get /readyz)
+metrics=$(operator_get /metrics)
+if [ "$(head -1 <<<"$ready")" = 200 ] && grep -qF 'checks service reachable; container daemon reachable' <<<"$ready" &&
+  grep -qxF 'cocurrent_checks_service_up 1' <<<"$metrics"; then
+  pass "operator /readyz 200 with verification through the checks service; cocurrent_checks_service_up 1"
+else
+  fail "readiness with checks on: $(tr '\n' ' ' <<<"$ready")"
+fi
+
+mounts=$(docker inspect --format '{{range .Mounts}}{{.Source}} {{.Destination}};{{end}}' "$pilot_id")
+if ! grep -qE 'docker\.sock|/checks |/work |/checks/|/work/' <<<"$mounts" &&
+  ! "${compose[@]}" exec -T pilot docker info >/dev/null 2>&1 &&
+  ! "${compose[@]}" exec -T pilot test -e "$COCURRENT_CHECKS_DIR"; then
+  pass "the web server has no Docker socket, no harness, starting repository or work folder, and cannot reach Docker"
+else
+  fail "the web server can reach Docker or the operator's folders: $mounts"
+fi
+
+env_names=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$checks_id" | cut -d= -f1)
+if [ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$checks_id")" = none ] &&
+  [ -z "$(docker exec "$checks_id" tail -n +2 /proc/net/route)" ] &&
+  ! grep -q DATABASE <<<"$env_names" && ! docker exec "$checks_id" test -e /run/secrets/postgres_password &&
+  hardened "$checks_id" 0000000000000000 && [ "$(docker exec "$checks_id" id -u)" = 1000 ] &&
+  ! docker exec "$checks_id" sh -c 'touch /var/lib/cocurrent/pilot/x || touch "$COCURRENT_CHECKS_FILE"' 2>/dev/null; then
+  pass "the checks service has no network, database setting or secret, no capability, a read-only root, uid 1000, and cannot write the uploads or the checks"
+else
+  fail "the checks service holds more than it should"
+fi
+
+"${compose[@]}" stop checks >/dev/null 2>&1
+journey silent
+"${compose[@]}" start checks >/dev/null 2>&1
+journey back
+
+if [ -z "$(docker ps -aq --filter "label=$checks_label")" ] &&
+  [ -z "$(ls -A "$COCURRENT_CHECKS_WORK_DIR")" ]; then
+  pass "no check container and no run folder is left"
+else
+  fail "left behind: $(docker ps -a --filter "label=$checks_label" --format '{{.Names}}' | tr '\n' ' ')$(ls -A "$COCURRENT_CHECKS_WORK_DIR" | tr '\n' ' ')"
 fi
 
 # Last, because it stops the pilot: an unreachable upstream makes Caddy write an error log entry,

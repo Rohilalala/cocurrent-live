@@ -30,7 +30,9 @@ A refused request answers NOT_FOUND when the caller may not know the thing exist
 - The delivered text is budget-sensitive: `collab-delivery.integration.ts` A63 (f) sits within a few dozen characters of the connector budget. Any added wording in the project bundle (headers, per-item lines) must be paid for, or that test drops a notice.
 - Audit tables are append-only by trigger (migration 0021): a test that tidies one up uses `purgeAudit` (test/support/audit-purge.ts), and no product code calls `cocurrent_allow_audit_purge()`. Every change to company membership, a company role or a team writes `pilot_company_history` through `recordCompanyChange` in the SAME transaction, and only when something changed.
 
-- The overview lists 20 open rooms (`overview.ts`): each verdict comes from `roomVerificationView` with `runnerReady()`, and `all_passing` needs every open room listed and passing; past 20 it answers `more`.
+- The overview lists 20 open rooms (`overview.ts`): each verdict comes from `roomVerificationView` with `verification.checks`, and `all_passing` needs every open room listed and passing; past 20 it answers `more`.
+
+- `checks.ts` (CC-012): approval of the configured check (`requireDecider`, then one transaction under the lead lock). An approval is never deleted or repeated; `approvalOf` is the one reading of "approved", always filtered by project. `rooms.ts` pins only with its `profileId`.
 
 # Last updated
 2026-12-25

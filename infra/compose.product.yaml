@@ -59,6 +59,8 @@ services:
     build:
       context: ..
       dockerfile: infra/Dockerfile
+    # Named so that compose.checks.yaml runs the same image.
+    image: ${COCURRENT_IMAGE:-cocurrent-pilot:local}
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -79,10 +81,12 @@ services:
       COCURRENT_PILOT_PORT: "4325"
       COCURRENT_PILOT_ENABLED: "1"
       COCURRENT_PILOT_DATA_DIR: /var/lib/cocurrent/pilot
+      # Bytes one company may store; empty is 5 GiB (docs/OPERATIONS.md "Storage").
+      COCURRENT_COMPANY_STORAGE_BYTES: ${COCURRENT_COMPANY_STORAGE_BYTES:-}
       COCURRENT_PILOT_WEB_DIR: /app/apps/dashboard/dist
-      # Explicitly without room verification: this image has no container
-      # runtime, and the separate runner worker is D07. Rooms report
-      # setup_required and /readyz answers 503. docs/CONFIGURATION.md.
+      # Without room verification unless compose.checks.yaml is added, which
+      # runs the checks in their own service. Rooms then report setup_required
+      # and /readyz answers 503. docs/CONFIGURATION.md.
       COCURRENT_COLLAB_VERIFICATION: "off"
       # Optional (docs/CONFIGURATION.md); unset or empty takes the default shown.
       COCURRENT_REQUEST_TIMEOUT_MS: ${COCURRENT_REQUEST_TIMEOUT_MS:-15000}

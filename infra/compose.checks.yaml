@@ -1,0 +1,80 @@
+# The checks service (D07), added to either stack:
+#
+#   docker compose -p cocurrent-pilot   -f infra/compose.product.yaml -f infra/compose.checks.yaml up -d --build
+#   docker compose -p cocurrent-staging -f infra/compose.staging.yaml -f infra/compose.checks.yaml up -d --wait
+#
+# Without this file nothing is checked: the web server runs with COCURRENT_COLLAB_VERIFICATION=off.
+# What to set up first: docs/STAGING.md "Turn checks on".
+#
+# It is the one container with the Docker socket, which is the same as root on this host: give it
+# nothing else. It has no network, no database settings and no secret, listens only on a Unix socket
+# in a volume it shares with the web server, and reads the uploaded files read-only.
+
+services:
+  pilot:
+    environment:
+      COCURRENT_CHECKS_SOCKET: /run/cocurrent/checks.sock
+      # Empty is unset: verification is on, through the socket above.
+      COCURRENT_COLLAB_VERIFICATION: ""
+    volumes:
+      - checks-socket:/run/cocurrent
+
+  checks:
+    # The same image as the web server.
+    image: ${COCURRENT_IMAGE:-cocurrent-pilot:local}
+    command: ["node", "apps/server/dist/checks-serve-cli.js"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    # uid 1000, as the web server: it reads the uploaded files and owns the socket. The Docker socket
+    # is reached through its group.
+    user: "1000:1000"
+    group_add:
+      - "${COCURRENT_DOCKER_GID:?COCURRENT_DOCKER_GID must be the group of /var/run/docker.sock}"
+    environment:
+      COCURRENT_CHECKS_FILE: ${COCURRENT_CHECKS_DIR:?COCURRENT_CHECKS_DIR must be the absolute path of the checks folder}/checks.json
+      COCURRENT_CHECKS_SOCKET: /run/cocurrent/checks.sock
+      COCURRENT_PILOT_DATA_DIR: /var/lib/cocurrent/pilot
+      # How many checks run at once. Each may use the memory and CPUs its check asks for.
+      COCURRENT_CHECKS_CONCURRENT: ${COCURRENT_CHECKS_CONCURRENT:-1}
+      COCURRENT_RELEASE_ID: ${COCURRENT_RELEASE_ID:-}
+      # The Docker client wants a home it can write to.
+      HOME: /tmp
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - uploads:/var/lib/cocurrent/pilot:ro
+      - checks-socket:/run/cocurrent
+      # Under the same path inside as outside: Docker mounts a check's files from the HOST's paths.
+      - ${COCURRENT_CHECKS_DIR}:${COCURRENT_CHECKS_DIR}:ro
+      - ${COCURRENT_CHECKS_WORK_DIR:?COCURRENT_CHECKS_WORK_DIR must be the absolute path of the work folder}:${COCURRENT_CHECKS_WORK_DIR}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('node:http').get({socketPath:'/run/cocurrent/checks.sock',path:'/healthz'},(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          # The service itself, not the checks (those are containers of their own): one or two runs
+          # of the largest project fit (docs/CONFIGURATION.md).
+          memory: 1g
+          cpus: "2.0"
+          pids: 256
+
+volumes:
+  checks-socket:

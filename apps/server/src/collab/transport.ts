@@ -19,6 +19,7 @@ import { decideSequence, verifyBlobs } from "../demo-runtime.js";
 import { requireDevice, type DeviceActor } from "../pilot/auth.js";
 import { credentialInPaths } from "../pilot/credential-gate.js";
 import { PilotError, invalid, notFound } from "../pilot/errors.js";
+import { StorageFull, onDisk, type Storage } from "../pilot/storage.js";
 import { databaseBusy } from "../pool.js";
 import { appendEvent, readEventPage } from "./events.js";
 import {
@@ -138,17 +139,31 @@ async function recordRefusal(
   reason: string,
   sequence: number | null = null,
   keep = false,
+  // Over a storage limit: only a companion that reports no capture head needs a block, since the
+  // head already leaves newer work out, and leaves it in again if the person undoes it.
+  unannounced = false,
 ) {
   const record = (db: PoolClient) =>
     db.query(
       `UPDATE collab_participants
           SET capture_blocked = $2,
-              capture_blocked_sequence = GREATEST(capture_blocked_sequence, $3::bigint)
+              -- Refused for room, not content: a released companion sends the SAME manifest again,
+              -- and admitting it must clear this, so it is recorded as one below (cleared by $3 on).
+              capture_blocked_sequence =
+                GREATEST(capture_blocked_sequence, $3::bigint - $6::boolean::int)
         WHERE id = $1 AND state NOT IN ('finished', 'left')
+          AND NOT ($6::boolean AND capture_head IS NOT NULL)
           AND ($3::bigint IS NULL OR NOT EXISTS (
                 SELECT 1 FROM session_snapshots
                  WHERE project_id = $4 AND session_id = $5 AND sequence >= $3))`,
-      [participantId, reason, sequence, room.project_id, wireId.participant(participantId)],
+      [
+        participantId,
+        reason,
+        sequence,
+        room.project_id,
+        wireId.participant(participantId),
+        unannounced,
+      ],
     );
   await withRoomLock(pool, room.id, by, record, keep);
 }
@@ -167,6 +182,7 @@ async function recordSnapshotRefusal(
   roomId: string,
   manifest: unknown,
   keep = false,
+  unannounced = false,
 ) {
   if (manifest !== null && Object.getPrototypeOf(manifest) !== Object.prototype) return;
   const at = await roomParticipant(pool, actor, roomId).catch((cause: unknown) => {
@@ -180,7 +196,16 @@ async function recordSnapshotRefusal(
     return;
   }
   const sequence = Number.isSafeInteger(m.sequence) ? (m.sequence as number) : null;
-  await recordRefusal(pool, by, at.room, at.participant.id, "snapshot_refused", sequence, keep);
+  await recordRefusal(
+    pool,
+    by,
+    at.room,
+    at.participant.id,
+    "snapshot_refused",
+    sequence,
+    keep,
+    unannounced,
+  );
 }
 
 /** Exclusive-create then rename into the room store; an existing blob must hash to its name. */
@@ -188,6 +213,7 @@ async function storeBlob(
   dir: string,
   sha256: string,
   bytes: Buffer,
+  take: () => (stored: boolean) => void,
 ): Promise<"written" | "reused"> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const target = join(dir, sha256);
@@ -202,18 +228,24 @@ async function storeBlob(
   } catch (cause) {
     if ((cause as { code?: unknown }).code !== "ENOENT") throw cause;
   }
+  // Only now: a blob that is already stored takes nothing, at the limit too.
+  const settle = take();
   const temp = join(dir, `.tmp-${sha256}-${randomUUID()}`);
-  const handle = await open(temp, "wx", 0o600);
+  let stored = false;
   try {
-    await handle.writeFile(bytes);
-  } finally {
-    await handle.close();
-  }
-  try {
+    const handle = await open(temp, "wx", 0o600);
+    try {
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
     await rename(temp, target);
+    stored = true;
   } catch (cause) {
     await rm(temp, { force: true });
     throw cause;
+  } finally {
+    settle(stored);
   }
   return "written";
 }
@@ -236,6 +268,7 @@ export interface SnapshotAdmission {
 export async function admitSnapshot(
   pool: Pool,
   blobRoot: string,
+  storage: Storage,
   actor: DeviceActor,
   selector: string,
   manifest: unknown,
@@ -301,6 +334,11 @@ export async function admitSnapshot(
   }
 
   const located = await roomParticipant(pool, actor, selector, true);
+  // Before the room's lock, as counting can take a while; the bytes are taken under it, after
+  // every other check, so an exact retry and a manifest refused for good never answer "full".
+  const manifestBytes = onDisk(Buffer.byteLength(JSON.stringify(manifest)));
+  const take = await storage.admit(located.room.pilot_project_id, manifestBytes);
+  let settle: ((stored: boolean) => void) | undefined;
   const admit = async (db: PoolClient): Promise<Admitted> => {
     // The participant's row is not locked: whatever changes its state holds the room too, and a
     // lock here would park its heartbeats, receipts and acks on connections for the whole admission.
@@ -390,6 +428,7 @@ export async function admitSnapshot(
         blobs.slice(0, 5).map((b) => b.code),
       );
     }
+    settle = take();
     await db.query(
       `INSERT INTO session_snapshots
          (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit,
@@ -437,17 +476,25 @@ export async function admitSnapshot(
       sessionId,
     };
   };
-  return withRoomLock(pool, located.room.id, actor.userId, admit);
+  let stored = false;
+  try {
+    const admitted = await withRoomLock(pool, located.room.id, actor.userId, admit);
+    stored = true;
+    return admitted;
+  } finally {
+    settle?.(stored);
+  }
 }
 
 export interface CollabTransportDeps {
   readonly pool: Pool;
   readonly blobRoot: string;
+  readonly storage: Storage;
   readonly verification?: CollabVerification | undefined;
 }
 
 export function registerCollabTransport(app: FastifyInstance, deps: CollabTransportDeps): void {
-  const { pool, blobRoot } = deps;
+  const { pool, blobRoot, storage } = deps;
   /**
    * The heartbeat of each participant whose stated block waits for its room with `keep`, holding
    * the newest block stated since. One per participant, so a flood of them does not grow the line;
@@ -497,7 +544,20 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
             [credential.id, ...line],
           );
         }
-        const stored = await storeBlob(roomBlobDir(blobRoot, room.project_id), sha256, body);
+        const take = await storage.admit(room.pilot_project_id, onDisk(body.length));
+        const stored = await storeBlob(
+          roomBlobDir(blobRoot, room.project_id),
+          sha256,
+          body,
+          take,
+        ).catch(async (cause: unknown) => {
+          // The save is sent again; until it arrives this room must not pass on the older one.
+          if (cause instanceof StorageFull) {
+            const id = participant.id;
+            await recordRefusal(pool, actor.userId, room, id, "blob_refused", null, false, true);
+          }
+          throw cause;
+        });
         return reply.code(200).send({ ok: true, data: { sha256, size: body.length, stored } });
       },
     );
@@ -535,6 +595,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         const admitted = await admitSnapshot(
           pool,
           blobRoot,
+          storage,
           actor,
           req.params.roomId,
           req.body,
@@ -545,14 +606,14 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           ) {
             await recordSnapshotRefusal(pool, actor.userId, actor, req.params.roomId, req.body);
           }
+          if (cause instanceof StorageFull) {
+            const [by, at] = [actor.userId, req.params.roomId];
+            await recordSnapshotRefusal(pool, by, actor, at, req.body, false, true);
+          }
           throw cause;
         });
         if (!admitted.admission.replayed) {
-          deps.verification?.admitted(
-            admitted.roomId,
-            admitted.sessionId,
-            admitted.admission.sequence,
-          );
+          deps.verification?.admitted(admitted.roomId);
         }
         return reply.code(200).send({ ok: true, data: admitted.admission });
       },

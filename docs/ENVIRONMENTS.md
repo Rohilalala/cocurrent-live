@@ -50,7 +50,7 @@ GitHub Environments `uat`, `staging` and `production` exist to hold each environ
 | Environment | Intended target | Status |
 |---|---|---|
 | UAT | One isolated deployment used by consenting design partners | Not provisioned |
-| Staging | Production-shaped: TLS, private database and blob storage, separate runner boundary | Defined and rehearsed locally, not provisioned; runner boundary pending D07 ([STAGING.md](STAGING.md)) |
+| Staging | Production-shaped: TLS, private database and blob storage, separate runner boundary | Defined and rehearsed locally, not provisioned; the checks service (D07) is the runner boundary ([STAGING.md](STAGING.md)) |
 | Production | Dedicated deployment per customer company | Not provisioned (CC-045) |
 
 Configuration is environment variables only (see [CONFIGURATION.md](CONFIGURATION.md)); nothing loads a `.env` file. Secrets live in the GitHub Environment or the host's secret store, never in the repository.

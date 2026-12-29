@@ -52,7 +52,7 @@ import { SpecRefusal, readApprovedSpec } from "./spec.js";
 import { deliveryFacts } from "./delivery.js";
 import { isLeadOf, messagesSummary } from "./messages.js";
 import { PLAN_NOTICE, planSteps } from "./plan.js";
-import { roomVerificationView } from "./verification.js";
+import { roomVerificationView, type CollabVerification } from "./verification.js";
 import { HANDOFF_NOTICE, movedAway, offersFor } from "./handoff.js";
 import { contributionsOf } from "./lifecycle.js";
 
@@ -849,12 +849,16 @@ export async function roomStatus(
   pool: Pool,
   actor: DeviceActor,
   input: OperationInput,
-  runnerReady = false,
+  verification?: Pick<CollabVerification, "checks" | "turnOf" | "troubleOf">,
 ): Promise<OperationOutcome<DataStatus>> {
   return inSnapshot(pool, async (db) => {
     const { participant, room } = await resolveParticipant(db, actor, input);
     // M4: verification, presence and contributions, read in this same snapshot.
-    const view = await roomVerificationView(db, room, runnerReady);
+    const view = await roomVerificationView(db, room, verification?.checks, {
+      turn: verification?.turnOf(room.id),
+      trouble: verification?.troubleOf(room.id),
+      sessionId: wireId.participant(participant.id),
+    });
     const members = await db.query<ParticipantRow & { username: string; task_role: string }>(
       `SELECT p.id, p.room_id, p.device_id, p.member_id, p.state, u.username, m.task_role
          FROM collab_participants p

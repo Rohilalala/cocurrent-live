@@ -542,10 +542,16 @@ async function authorizeLead(
   if (principal.userId !== leadUserId) {
     throw new SpecRefusal("FORBIDDEN", "only the project's designated lead may approve");
   }
-  const member = await db.query<{ authority: string }>(
-    "SELECT authority FROM pilot_memberships WHERE project_id = $1 AND user_id = $2 FOR SHARE",
+  // Read after the lead lock was waited for: the account may have been disabled meanwhile.
+  const member = await db.query<{ authority: string; disabled: boolean }>(
+    `SELECT m.authority, u.disabled_at IS NOT NULL AS disabled
+       FROM pilot_memberships m JOIN pilot_users u ON u.id = m.user_id
+      WHERE m.project_id = $1 AND m.user_id = $2 FOR SHARE OF m`,
     [pilotProjectId, leadUserId],
   );
+  if (member.rows[0]?.disabled === true) {
+    throw new SpecRefusal("FORBIDDEN", "the designated lead's account is disabled");
+  }
   const authority = member.rows[0]?.authority;
   if (authority === undefined) {
     throw new SpecRefusal("FORBIDDEN", "the designated lead is no longer a member of this project");
@@ -817,82 +823,45 @@ export async function rejectSpecProposal(
   });
 }
 
-export async function proposeCheckProfile(
+/**
+ * The approver approves the check the server is configured with for this project: one transaction
+ * under the lead lock, so a double click or a repeat makes one row. `profile` comes from the
+ * operator's checks file, never from the caller.
+ */
+export async function approveConfiguredCheck(
   pool: Pool,
   principal: SpecPrincipal,
-  input: unknown,
-): Promise<{ profileId: string; profileDigest: string }> {
-  const record = exactInput(input, ["pilotProjectId", "profile"]);
-  const pilotProjectId = uuidOf(record, "pilotProjectId");
-  await requireMember(pool, principal, pilotProjectId);
-  const shape = validateCheckProfile(record.profile);
-  if (!shape.ok)
+  input: { readonly pilotProjectId: string; readonly profile: CheckProfile },
+): Promise<{ profileId: string; profileDigest: string; replayed: boolean }> {
+  refuseDevice(principal);
+  const { pilotProjectId, profile } = input;
+  const shape = validateCheckProfile(profile);
+  if (!shape.ok) {
     throw new SpecRefusal(
       "INVALID_INPUT",
       "the profile does not match the schema",
       describeIssues(shape.issues),
     );
-  const profileDigest = checkProfileDigest(record.profile as CheckProfile);
-  const profileId = randomUUID();
-  await pool.query(
-    `INSERT INTO collab_check_profiles (id, pilot_project_id, profile, profile_digest, submitted_by_user)
-     VALUES ($1, $2, $3::jsonb, $4, $5)`,
-    [profileId, pilotProjectId, JSON.stringify(record.profile), profileDigest, principal.userId],
-  );
-  return { profileId, profileDigest };
-}
-
-/** Approve a proposed check profile; same lead lock and authority as a specification approval. */
-export async function approveCheckProfile(
-  pool: Pool,
-  principal: SpecPrincipal,
-  input: unknown,
-): Promise<{ profileId: string; profileDigest: string; replayed: boolean }> {
-  const record = exactInput(input, ["pilotProjectId", "profileId", "expectedDigest"]);
-  const pilotProjectId = uuidOf(record, "pilotProjectId");
-  const profileId = uuidOf(record, "profileId");
-  const expectedDigest = digestOf(record, "expectedDigest");
-  refuseDevice(principal);
-
+  }
+  const profileDigest = checkProfileDigest(profile);
   return inApproval(pool, async (db) => {
     const leadUserId = await lockDesignatedLead(db, pilotProjectId);
     await authorizeLead(db, principal, leadUserId, pilotProjectId);
-    const found = await db.query<{
-      profile: unknown;
-      profile_digest: string;
-      state: string;
-      approved_by_user: string | null;
-    }>(
-      `SELECT profile, profile_digest, state, approved_by_user
-         FROM collab_check_profiles WHERE id = $1 AND pilot_project_id = $2 FOR UPDATE`,
-      [profileId, pilotProjectId],
+    const prior = await db.query<{ id: string }>(
+      `SELECT id FROM collab_check_profiles
+        WHERE pilot_project_id = $1 AND profile_digest = $2 AND state = 'approved'`,
+      [pilotProjectId, profileDigest],
     );
-    const row = found.rows[0];
-    if (row === undefined)
-      throw new SpecRefusal("NOT_FOUND", "no such check profile in this project");
-    if (
-      !validateCheckProfile(row.profile).ok ||
-      checkProfileDigest(row.profile as CheckProfile) !== row.profile_digest
-    ) {
-      throw new SpecRefusal(
-        "INTEGRITY_FAILURE",
-        "the stored profile does not match its recorded digest",
-      );
-    }
-    if (row.state === "approved") {
-      if (expectedDigest === row.profile_digest && row.approved_by_user === principal.userId) {
-        return { profileId, profileDigest: row.profile_digest, replayed: true };
-      }
-      throw new SpecRefusal("PROPOSAL_NOT_PENDING", "this profile is already approved");
-    }
-    if (expectedDigest !== row.profile_digest) {
-      throw new SpecRefusal("DIGEST_MISMATCH", "the profile is not the one that was reviewed");
-    }
+    const existing = prior.rows[0]?.id;
+    if (existing !== undefined) return { profileId: existing, profileDigest, replayed: true };
+    const profileId = randomUUID();
     await db.query(
-      `UPDATE collab_check_profiles SET state = 'approved', approved_by_user = $2, approved_at = now()
-        WHERE id = $1`,
-      [profileId, principal.userId],
+      `INSERT INTO collab_check_profiles
+         (id, pilot_project_id, profile, profile_digest, submitted_by_user, state,
+          approved_by_user, approved_at)
+       VALUES ($1, $2, $3::jsonb, $4, $5, 'approved', $5, now())`,
+      [profileId, pilotProjectId, JSON.stringify(profile), profileDigest, principal.userId],
     );
-    return { profileId, profileDigest: row.profile_digest, replayed: false };
+    return { profileId, profileDigest, replayed: false };
   });
 }
