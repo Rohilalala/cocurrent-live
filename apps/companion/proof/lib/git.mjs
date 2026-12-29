@@ -1,6 +1,6 @@
 // Bounded, sanitized Git subprocess helper for the companion capture proof.
 // Argument arrays only, no shell, explicit timeout and output cap.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 
 export const GIT_TIMEOUT_MS = 20_000;
 export const GIT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
@@ -208,4 +208,25 @@ export function gitBatchBlobs(cwd, sizeByOid, onBlob) {
   }
   flush();
   return delivered;
+}
+
+/**
+ * The same git, without holding the process: for the work a companion does between heartbeats.
+ * `input` goes to stdin; an exit code outside `allowed` throws.
+ */
+export function gitAsync(cwd, args, { input, env, allowed = [0] } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      'git',
+      args,
+      { cwd, env: gitEnv(env), timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT_BYTES, encoding: 'buffer', windowsHide: true },
+      (error, stdout, stderr) => {
+        const status = error === null ? 0 : typeof error.code === 'number' ? error.code : null;
+        if (status !== null && allowed.includes(status)) resolve({ status, stdout });
+        else reject(new GitError(args, status, stderr.length > 0 ? stderr : error.message));
+      },
+    );
+    child.stdin.on('error', () => {});
+    child.stdin.end(input ?? '');
+  });
 }

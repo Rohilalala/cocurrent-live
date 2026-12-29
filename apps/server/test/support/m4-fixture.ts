@@ -16,6 +16,7 @@ import {
   specProjectId,
 } from "../../src/collab/spec.js";
 import type { JoinPolicy } from "../../src/collab/participants.js";
+import type { CollabConflicts } from "../../src/collab/conflicts.js";
 import type { Storage } from "../../src/pilot/storage.js";
 import type { CollabVerification } from "../../src/collab/verification.js";
 
@@ -426,6 +427,8 @@ export async function startServer(
   verification?: CollabVerification,
   /** A test hands in the storage limits, with a disk and a clock of its own. */
   storage?: (dataDir: string) => Storage,
+  /** Comparing teammates' saved work, built once the data directory exists. */
+  conflicts?: (dataDir: string) => CollabConflicts,
 ): Promise<Server> {
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "collab-m4-data-")));
   const app = Fastify({ bodyLimit: 1_048_576 });
@@ -444,6 +447,7 @@ export async function startServer(
     collab: {
       joinPolicy: FIXTURE_JOIN_POLICY,
       ...(verification === undefined ? {} : { verification }),
+      ...(conflicts === undefined ? {} : { conflicts: conflicts(dataDir) }),
     },
   });
   await app.listen({ host: "127.0.0.1", port: 0 });

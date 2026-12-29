@@ -25,7 +25,8 @@ COPY . .
 RUN pnpm install --frozen-lockfile
 
 # Only what the image runs: @cocurrent/server (the web server and, in the same build, the checks
-# service) and, through its project reference, @cocurrent/contracts, plus the dashboard it serves.
+# and compare services) and, through its project references, @cocurrent/contracts and
+# @cocurrent/conflicts, plus the dashboard it serves.
 # The runner is source that Node runs as it is; the companion app is not part of this image.
 RUN pnpm --filter "@cocurrent/server..." --filter @cocurrent/dashboard --sequential build
 
@@ -50,6 +51,7 @@ RUN mkdir /out \
     apps/dashboard/dist \
     apps/runner/package.json apps/runner/src apps/runner/proof \
     packages/analysis/package.json packages/analysis/dist packages/analysis/node_modules \
+    packages/conflicts/package.json packages/conflicts/dist packages/conflicts/node_modules \
     packages/context/package.json packages/context/dist packages/context/node_modules \
     packages/contracts/package.json packages/contracts/dist packages/contracts/node_modules \
     /out \
@@ -78,8 +80,8 @@ COPY infra/docker-entrypoint.sh /usr/local/bin/cocurrent-entrypoint
 # named volume mounted over it the same ownership; a volume created against a
 # root-owned mountpoint would be unwritable by the non-root user below.
 RUN chmod 0755 /usr/local/bin/cocurrent-entrypoint \
-  && mkdir -p /var/lib/cocurrent/pilot /run/cocurrent \
-  && chown -R node:node /var/lib/cocurrent /run/cocurrent
+  && mkdir -p /var/lib/cocurrent/pilot /run/cocurrent /run/cocurrent-compare \
+  && chown -R node:node /var/lib/cocurrent /run/cocurrent /run/cocurrent-compare
 
 # The base image's uid/gid 1000 account. Nothing in this image needs root, and
 # the only writable path is the upload volume above.

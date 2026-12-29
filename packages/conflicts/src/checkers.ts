@@ -281,6 +281,7 @@ export async function analyzePairChecked(ws: Workspace, views: DiskViews, a: Ove
   return {
     findings: sortFindings([...result.findings, ...extra]),
     coverage: result.coverage,
+    unparsed: result.unparsed,
     ms: { ...result.ms, l2: result.ms.l2 + (performance.now() - started) },
   };
 }

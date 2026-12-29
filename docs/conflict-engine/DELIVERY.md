@@ -34,10 +34,10 @@ Status: Proposed 2026-10-06. Not part of the 52-ticket, 728-hour plan. Starting 
 | CE-002 | Symbol map and same-symbol detection | Aditya | 10–14 | CE-001 | CE-VV-04, 05 |
 | CE-003 | Export surface, delta, import index, `api_break` | Engineer B | 12–18 | CE-001 | CE-VV-06–09 |
 | CE-004 | Incremental language service over virtual overlay host; subtraction; partial coverage cap | Aditya | 12–18 | CE-003 | CE-VV-10–14, 16; B-CE-2 on fixture |
-| CE-005 | Migration `0018`, finding store, finding identity, lifecycle transitions | Aditya | 10–14 | CE-001, CC-005 | CE-VV-20–24, 34 |
+| CE-005 | Migration (`0023`), finding store, finding identity, lifecycle transitions | Aditya | 10–14 | CE-001, CC-005 | CE-VV-20–24, 34 |
 | CE-006 | Fast-lane scheduler: pairs, latest-only backpressure, cancellation, disable flag | Aditya | 12–16 | CE-005 | CE-VV-01, 21, 31, 32 |
 | CE-007 | Room events with pair+lead audience; HTTP route with existing authorisation | Engineer B | 8–12 | CE-005 | CE-VV-28, 29 |
-| CE-008 | Templates; PreToolUse detail; new PostToolUse hook installer; once-only delivery | Engineer B | 12–18 | CE-007, CC-007 | CE-VV-25, 26, 30 |
+| CE-008 | Templates; PreToolUse detail; once-only delivery (a PostToolUse hook is not installed by the server pairing) | Engineer B | 12–18 | CE-007, CC-007 | CE-VV-25, 26, 30 |
 | CE-009 | MCP tool `conflicts` | Engineer B | 6–8 | CE-005, CC-008 | CE-VV-27 |
 | CE-010 | Engine image keyed by lockfile digest; `setup_required` path; isolation probes reused | Engineer B | 10–14 | CE-004, CC-006 | CE-VV-15, 33 |
 | CE-011 | L3 related tests through trusted runner at lowest priority | Aditya | 14–22 | CE-006, CC-005 | CE-VV-17, 18; B-CE-3 |
