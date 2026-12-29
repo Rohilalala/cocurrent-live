@@ -68,7 +68,8 @@ const outcome = await deliverToSession({
     await reportSessionOutput({ ...http, timeoutMs: 2_000 }, report);
   },
   sessionKey,
-  onlyWhenNew: spec.event === "PreToolUse",
+  onlyWhenNew: true,
+  neverFirst: spec.event === "PreToolUse",
   observeLease: spec.observeLease === true,
   fullState: spec.event === "SessionStart",
   checkpoint: async (name) => {

@@ -12,10 +12,12 @@ shared context and keeps the record; the human still tells Claude what to do.
 
 A project lead publishes the project's knowledge once — requirements, contracts,
 notes, documents. Every teammate then runs an ordinary `claude` in their own
-workspace. Before each prompt, Cocurrent injects the slice of that knowledge
-their role is authorised to receive. When the lead publishes a change, the next
-prompt in every bound session carries it; when someone's role changes or their
-device is revoked, the next prompt reflects that too.
+workspace. When a session starts, Cocurrent gives it the slice of that knowledge
+their role is authorised to receive, and after that adds nothing while nothing is
+new. When the lead publishes a change, the next prompt in every bound session
+carries it; when someone's role changes or their device is revoked, the next
+prompt reflects that too. Cocurrent never stops a prompt or a tool: a session it
+can no longer protect is told so in one line, and told again when it can.
 
 ### Organizations, projects, roles and devices
 
@@ -155,7 +157,8 @@ commands and results.
   are marked *hook executable*: the hook binary was invoked directly with a
   simulated payload. They show what the connector emits and what it exits with.
   They do **not** show how Claude Code reacts inside a running session —
-  injection, and blocking on exit 2, remain unverified there.
+  injection, and how the one-line "not protecting" message is shown, remain
+  unverified there.
 * **Proposals are not yet exercised end to end.** The routes landed after the
   dashboard and connector evidence runs, so neither has driven the
   pending → accepted → published path against a server.

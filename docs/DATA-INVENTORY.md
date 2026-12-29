@@ -42,7 +42,7 @@ Every table and view the migrations create, in migration order. "Indefinite" mea
 | `runner_jobs` | Full resolved RunnerJob JSONB: participants, manifest hashes, profile (VER) | `dispatch.ts` | `dispatch.ts`, `collab/verification.ts` | Indefinite | P-EVID 30 d | No |
 | `pending_dispatches` | Prepared-dispatch marker (OPS) | `dispatch.ts` | `dispatch.ts` | Indefinite: the consuming worker that would delete rows is not built | Delete on consume | No |
 | `session_snapshots` | Admitted manifest JSONB (paths, sizes, sha256 of every saved file) and the **absolute `blobs_dir` path** (SRC) | `collab/transport.ts` (`/rooms/:id/snapshots`), `demo-runtime.ts` | `collab/verification.ts`, `collab/handoff.ts`, `collab/lifecycle.ts`, `demo-runtime.ts`, `service.ts` | Until the operator expiry (§7b, 30 days default); latest and referenced ones indefinitely | P-SRC 7 d unpinned / P-FND 24 h | No |
-| `attempt_results` | Raw runner result JSONB including **unredacted, size-capped stdout/stderr** (`apps/runner/src/demo-runner.ts:112`), analysis projection (VER) | `demo-runtime.ts:1126` | `collab/verification.ts` (checks only), `collab/delivery.ts` (status only), `demo-runtime.ts` | Indefinite; raw output until the operator expiry (§7b) | P-EVID 30 d detailed, 90 d compact | Push: status and check results; raw logs **No** on the pilot path (`verification.ts:821` replaces them with a `runner://` pointer). The demo server's `/demo/status` returns the raw result. |
+| `attempt_results` | Runner result JSONB, analysis projection (VER). A check that ran and did not pass keeps at most 32 KB of **what it printed**, cleaned (`result.output`, [SECURITY.md](SECURITY.md) "A check's output"), and a conflict the clashing paths. Rows written before that hold unredacted stdout/stderr in `result.logs`, which no route shows | `demo-runtime.ts:1126` | `collab/verification.ts` (checks only), `collab/delivery.ts` (status only), `demo-runtime.ts` | Indefinite; output until the operator expiry (§7b) | P-EVID 30 d detailed, 90 d compact | Push: status and check results, never output. Pull: `status` gives the cleaned output to a PM's or engineer's session. The demo server's `/demo/status` returns its raw result. |
 
 ### 2.2 Pilot identity, knowledge and files (0005-0007, 0016, 0017)
 
@@ -135,7 +135,7 @@ Every column of every table the migrations leave; sensitive ones (content, perso
 | `runner_jobs` | `attempt_id`, `project_id`, `candidate_digest`, `ordinal`, **`job`**, `job_digest`, `created_at` | Server only | Nothing | source |
 | `pending_dispatches` | `attempt_id`, `project_id`, `ordinal`, `created_at` | Server only | Nothing | source |
 | `session_snapshots` | `project_id`, `session_id`, `sequence`, `manifest_hash`, `epoch_id`, `base_commit`, `spec_revision`, `intent_revision`, **`manifest`**, **`blobs_dir`**, `admitted_at`, `capture_digest` | Manifest: the owner's device; a handoff's target, for the offered paths; the runner | Operator expiry (§7b), old unreferenced rows | test: `expiry.integration.ts` |
-| `attempt_results` | `attempt_id`, `project_id`, `candidate_digest`, `ordinal`, `status`, **`result`**, **`projection`**, `recorded_at` | Status and check results: project members. Raw logs: no pilot route | Operator expiry (§7b): raw output only, never the row | test: `expiry.integration.ts` |
+| `attempt_results` | `attempt_id`, `project_id`, `candidate_digest`, `ordinal`, `status`, **`result`**, **`projection`**, `recorded_at` | Status and check results: project members. Output, reason and clashing files: PMs and engineers. Old `logs`: no pilot route | Operator expiry (§7b): raw output only, never the row | test: `expiry.integration.ts` |
 | `pilot_users` | `id`, **`username`**, **`username_key`**, **`display_name`**, **`password_hash`**, `is_product_admin`, `created_at`, `disabled_at` | Names: people in the same company or project; the operator lists all. Hash: no route | Nothing; disable is a mark | source |
 | `pilot_organization_records` | `id`, **`name`**, **`name_key`**, `created_by`, `created_at` | Its company members; the operator | Nothing | source |
 | `pilot_project_records` | `id`, `organization_id`, **`name`**, **`name_key`**, `context_revision`, `created_by`, `created_at` | Project members; company admins | Nothing | source |
@@ -244,7 +244,8 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 | PostgreSQL (both stacks) | stderr, so the same driver and limits | With default logging, a failed statement and its `DETAIL`, which can quote a **key value** such as a username | same |
 | Companion (`apps/companion/src/companion.mjs`) | stderr, one JSON line per event | Ids, sequences, reasons; no bodies or credentials (`apps/companion/src/AGENTS.md`) | Terminal or the launcher's capture |
 | Hooks (`pilot-cli.ts`) | stderr | `cocurrent: update deferred (<code>)` style lines | Native client's own transcript |
-| Runner output | `attempt_results.result` (section 2.1) | Candidate stdout/stderr, capped by the profile's `maxOutputBytes`, **not redacted** | Indefinite |
+| Runner output | `attempt_results.result.output` (section 2.1) | At most 32 KB of a failed check's stdout/stderr, cleaned; credentials of the known signatures removed | Until the operator expiry |
+| Checks service (`checks-serve-cli.ts`) | stdout (JSON lines) | A run that could not be set up: the runner's words, which can name server folders, cleaned and at most 2,000 characters; a container it could not remove: its id. Never what the project's code printed | Whatever the process supervisor keeps |
 
 ## 6. Model-visible context and secrets
 
@@ -288,7 +289,7 @@ Staging also keeps Caddy's certificates and ACME account in the `caddydata` volu
 | The room events of such a message (that it was posted or resolved, and its kind) | room, sequence, time |
 | An engineer's note shared with their team (title, text) | id, project, author, team, time |
 | Session reset reasons | everything else |
-| Runner output (`attempt_results.result.logs`) | status, checks, setup reason |
+| Runner output (`attempt_results.result.output`, and `logs` of older rows) | status, checks, setup reason, why it did not pass |
 | The check profile: commands, limits, runner image and fixture digests | the check ids |
 | Filenames of the uploads above in older activity rows | the rest of the row |
 
@@ -309,7 +310,7 @@ Staging also keeps Caddy's certificates and ACME account in the `caddydata` volu
 |---|---|---|
 | `session_snapshots` rows of rooms | Older than the period | Each session's latest; what a contribution retains; what a contribution view or an accepted handoff's stale-owner check reads; the checkpoint of an open (offered) handoff; what the current attempt, or an attempt with no result yet and younger than the period, uses |
 | Room blobs (§3.2), and temporary files left there | No kept manifest of the room names it and the file is older than the period. A re-upload of an existing blob counts as fresh | Everything a kept snapshot names |
-| `attempt_results` of rooms | The runner output (`result.logs`, replaced by `[runner output expired]`, with `result.outputExpired`), and the stderr in a "container could not be created" reason, in `result` and `projection` | The current attempt's; status, checks, digests, dates |
+| `attempt_results` of rooms | The runner output (`result.output`, removed; `result.logs` of older rows, replaced by `[runner output expired]`; `result.outputExpired` marks both), and the stderr in a "container could not be created" reason, in `result` and `projection` | The current attempt's; status, checks, digests, dates |
 | `collab_request_ledger`, `pilot_device_pairings`, `pilot_sessions`, `pilot_rate_limits` | A day after they stop having any effect: entry expired; pairing expired or used; session past `expires_at` (a revoked one too, only once it has expired, so restoring an older backup cannot bring it back); window and lock over | Everything still in effect |
 
 Room events, uploads, notes, messages, attempts, jobs and selections are never removed. Snapshots and results of verification scopes that are not rooms (the demo runtime) are not touched. Each batch that removes snapshots or output adds a `data.expired` row to the project's activity log, and a later export says so (`manifest.json` `expired`). Data restored from an older backup is back until the command is run again.

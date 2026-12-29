@@ -311,6 +311,45 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     });
   });
 
+  test("SEAM-1: a check that is prepared, running or passed gives a session nothing new; a failed one is one notice", async () => {
+    const room = await roomFor();
+    const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+    await save(p1, room, [["src/producer.ts", "producer 1\n"]]);
+    await beat(room, p1);
+    const read = async (query: string) =>
+      (await call(server.origin, p1.device, "GET", `/collab/context?${query}`)).json.data as Record<
+        string,
+        any
+      >;
+    const start = await read("afterSeq=0&state=full");
+    const after = async () => read(`afterSeq=${String(start.page.nextCursor)}`);
+    /* What a hook writes on: a notice, or a changed stable context (session-store.ts). */
+    const news = (d: Record<string, any>) => [
+      d.bundleHash === start.bundleHash,
+      (d.page.items as { type: string; summary: string }[]).map((e) => `${e.type}: ${e.summary}`),
+    ];
+    const runtime = await runtimeOf(room, verifier());
+
+    const first = await prepare(runtime);
+    expect(news(await after())).toEqual([true, []]);
+    await runtime.recordResult(await resultFor(first, "passed"));
+    const passed = await after();
+    expect(passed.vector.roomRevision).toBeGreaterThan(start.vector.roomRevision);
+    expect(news(passed)).toEqual([true, []]);
+
+    await save(p1, room, [["src/producer.ts", "producer 2\n"]]);
+    const second = await prepare(runtime);
+    await runtime.recordResult(await resultFor(second, "failed"));
+    expect(news(await after())).toEqual([
+      true,
+      ["candidate.updated: A verification result was recorded for this room: failed"],
+    ]);
+    // A new session is told by the state itself.
+    expect((await read("afterSeq=0&state=full")).stable.renderedContext).toContain(
+      `candidate ${second}, ordinal`,
+    );
+  });
+
   test("VV-10 (a): a check held across a newer save is stored as history when released and never becomes current", async () => {
     const room = await roomFor();
     const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
@@ -470,22 +509,34 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     expect(v.verification.candidate).toMatchObject({
       attemptId: partial,
       status: "incomplete",
-      coverageLimited: false,
+      coverageLimited: true,
       excluded: [],
       checks: [{ checkId: "check.email", result: "passed", exitCode: 0 }],
       coveredAcceptanceIds: [],
-      observedPassedAcceptanceIds: [],
+      // What the check did see passed; it covers nothing.
+      observedPassedAcceptanceIds: ["ac.email"],
     });
     expect(v.coverage).toEqual([]);
     expect(v.verification.failures).toEqual([
       expect.objectContaining({ attemptId: broken, cleared: false, clearedBy: null }),
     ]);
-    // ponytail: analysis calls a gap it is not told the name of a contradiction, and says so.
-    expect(v.findings.map((f) => f.summary).join()).toMatch(/INCOMPLETE_WITHOUT_EXCLUDED_SESSIONS/);
+    const said = v.findings.map((f) => f.summary).join();
+    expect(said).toMatch(/did not look at 1 saved file\(s\)/);
+    expect(said).not.toMatch(/contradicts itself|expected session/);
     expect((await op(p1, "status", {})).status).toBe(200);
     const finish = await op(p1, "finish", { candidateId: partial });
     expect(finish.status).toBe(409);
     expect(JSON.stringify(finish.json.error.details)).toMatch(/NOT_PASSED: incomplete/);
+
+    // Failing over part of the files stays a failure.
+    await save(p1, room, [["app/producer.ts", "producer moved again\n"]]);
+    await beat(room, p1, p2);
+    const again = await prepare(runtime);
+    await runtime.recordResult({
+      ...(await resultFor(again, "failed")),
+      leftOut: result.leftOut,
+    });
+    expect((await view(room)).verification.state).toBe("complete_failed");
   });
 
   test("VV-11: an offline or missing required contributor stays visible; a partial pass is incomplete, clears nothing and cannot finish", async () => {

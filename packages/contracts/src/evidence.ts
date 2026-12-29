@@ -232,6 +232,8 @@ export interface ExecutionEvidence {
   readonly checks: readonly CheckOutcome[];
   /** Sessions deliberately not included, with the reason visible upstream. */
   readonly excludedSessions: readonly string[];
+  /** Saved files the run did not look at: how many, and the first of them by name. */
+  readonly leftOut?: { readonly paths: readonly string[]; readonly count: number };
 }
 
 /** True for a row that reports a completed execution. */

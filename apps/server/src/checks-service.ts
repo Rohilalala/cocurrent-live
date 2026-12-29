@@ -19,6 +19,7 @@ import Fastify, {
   type FastifyServerOptions,
 } from "fastify";
 import type { RunnerJob } from "@cocurrent/contracts";
+import { cleanOutput } from "./collab/check-output.js";
 import { Turns } from "./collab/turns.js";
 import {
   COMMIT_PATTERN,
@@ -168,14 +169,27 @@ const docker = (args: string[]): Promise<string | null> =>
     );
   });
 
-/** Remove what a crashed predecessor left: its containers, by label, and its run folders. */
+/**
+ * Remove what a crashed predecessor left: its containers, by label, and its run folders. Only what
+ * was removed is counted; `failed` says for the log what could not be, or null.
+ */
 export async function removeLeftovers(
   checksFile: string,
   entries: readonly CheckEntry[],
-): Promise<{ containers: number; folders: number }> {
+): Promise<{ containers: number; folders: number; failed: string | null }> {
   const listed = await docker(["ps", "-aq", "--filter", `label=${checksLabel(checksFile)}`]);
-  const containers = (listed ?? "").split("\n").filter((id) => id !== "");
-  if (containers.length > 0) await docker(["rm", "-f", "-v", ...containers]);
+  const stuck: string[] = [];
+  let containers = 0;
+  for (const id of (listed ?? "").split("\n").filter((line) => line !== "")) {
+    if ((await docker(["rm", "-f", "-v", id])) === null) stuck.push(id);
+    else containers += 1;
+  }
+  const failed =
+    listed === null
+      ? "Docker could not be asked for the containers of a stopped run"
+      : stuck.length > 0
+        ? `these containers could not be removed: ${stuck.join(" ")}`
+        : null;
   let folders = 0;
   for (const root of new Set(entries.map((e) => e.privateRoot))) {
     const names = await readdir(root).catch(() => [] as string[]);
@@ -184,7 +198,7 @@ export async function removeLeftovers(
       folders += 1;
     }
   }
-  return { containers: containers.length, folders };
+  return { containers, folders, failed };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -277,6 +291,9 @@ export async function createChecksService(o: ChecksServiceOptions) {
       inspect: (entry) => inspect(entry, o.runner),
       onWait: (pilotProjectId, detail) =>
         app.log.warn({ pilotProjectId }, `a check is waiting for free space: ${detail}`),
+      // A field, not the message: the logger withholds a message that is not a plain phrase.
+      onDetail: (pilotProjectId, detail, containerId) =>
+        app.log.warn({ pilotProjectId, containerId, detail }, "a check needs the operator"),
       ...(o.freeBytes === undefined ? {} : { freeBytes: o.freeBytes }),
       ...(o.retryMs === undefined ? {} : { retryMs: o.retryMs }),
     });
@@ -417,8 +434,9 @@ export async function createChecksService(o: ChecksServiceOptions) {
       if (closing) return drop();
       // The only word of it: the web server records nothing and asks again. The error's words can
       // name folders of this host, so they go to this log and not into the answer.
+      const detail = cleanOutput(Buffer.from(String(error)), null).slice(0, 2000);
       app.log.error(
-        { pilotProjectId: project.slice(0, 64), detail: String(error).slice(0, 2000) },
+        { pilotProjectId: project.slice(0, 64), detail },
         "a run failed",
       );
       return reply.code(500).send({ error: "the run failed" });

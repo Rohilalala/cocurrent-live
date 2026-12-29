@@ -1,0 +1,6 @@
+{ "candidate": ["cart"],
+  "runnable": ["out"],
+  "commands": [
+    { "name": "build", "produces": ["out"], "run": ["go", "test", "-c", "-o", "out/", "./test"] },
+    { "name": "test", "minPassed": 3,
+      "run": ["gotestsum", "--junitfile", "{report}", "--", "-count=1", "./test/..."] } ] }

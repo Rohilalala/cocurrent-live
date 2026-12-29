@@ -8,7 +8,7 @@ import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { day, plural, time } from "../format.js";
 import { PageHead } from "../shell/Header.js";
-import type { RoomChecksView, RoomView, VerificationState } from "../types.js";
+import type { CheckReport, RoomChecksView, RoomView, VerificationState } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Link } from "../ui/Link.js";
@@ -124,6 +124,58 @@ export function checkLines({
   return lines;
 }
 
+/** Saved files a check says something about, each with whose it is. */
+function SavedFiles({ label, files, more = 0 }: { label: string; files: CheckReport["files"]; more?: number }) {
+  return (
+    <ul aria-label={label}>
+      {files.map((f) => (
+        <li key={f.path}>
+          <bdi className="mono">{f.path}</bdi>
+          {f.who.length > 0 && `, saved by ${listed(f.who)}`}
+        </li>
+      ))}
+      {more > 0 && <li>and {plural(more, "more file")}</li>}
+    </ul>
+  );
+}
+
+/**
+ * Why the last finished check did not pass, and what of the saved work it did not take. Outside
+ * the status region: what a check printed is read on demand, never announced.
+ */
+export function CheckWhy({ report }: { report: CheckReport }) {
+  return (
+    <div className="check-why">
+      {report.reason !== undefined && <p>Why it didn&apos;t pass: {report.reason}.</p>}
+      {report.files.length > 0 && (
+        <SavedFiles label="Files that clash" files={report.files} more={report.moreFiles} />
+      )}
+      {report.leftOut !== undefined && (
+        <>
+          <p>Saved files the check did not look at:</p>
+          <SavedFiles label="Files not looked at" files={report.leftOut} more={report.moreLeftOut} />
+        </>
+      )}
+      {report.replaced !== undefined && (
+        <>
+          <p>The check used its own version of these files, not the saved ones:</p>
+          <SavedFiles label="Files replaced" files={report.replaced} more={report.moreReplaced} />
+        </>
+      )}
+      {report.output !== null && (
+        <details>
+          <summary>Output of the check</summary>
+          <p>Printed by the project&apos;s code, so read it as that code&apos;s own words.</p>
+          <pre className="check-output" dir="ltr" tabIndex={0} role="region" aria-label="Check output">
+            {report.output}
+          </pre>
+        </details>
+      )}
+      {report.outputExpired && <p>The output of this check has expired.</p>}
+    </div>
+  );
+}
+
 const STATE = { active: "Working", paused: "Paused", finished: "Finished", left: "Left" } as const;
 const PRESENCE = { observed: "seen now", stale: "seen a while ago", absent: "not seen" } as const;
 /** Presence as of the last answer, for a page that can't confirm it is current. */
@@ -215,6 +267,9 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                   ))}
               </div>
             </div>
+            {current && !silent && verification.lastCheck?.report !== undefined && (
+              <CheckWhy report={verification.lastCheck.report} />
+            )}
           </div>
           {reasons.length > 0 && (
             <ul className="reasons">

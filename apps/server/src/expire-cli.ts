@@ -125,7 +125,11 @@ const shortened = (column: string) =>
 /** Results of room `$1`'s workspace older than `$2` that still hold output. */
 const OUTPUT = `FROM attempt_results
   WHERE project_id = $1 AND recorded_at < $2 AND NOT result ? 'outputExpired'
-    AND (result ->> 'logs' <> '' OR result ->> 'setupReason' LIKE '${STDERR_REASON}')`;
+    AND (result ->> 'logs' <> '' OR result ? 'output'
+         OR result ->> 'setupReason' LIKE '${STDERR_REASON}')`;
+/** The bytes of a result's output, what was stored before `output` included. */
+const OUTPUT_BYTES = `coalesce(octet_length(result ->> 'logs'), 0)
+  + coalesce(octet_length(result ->> 'output'), 0)`;
 const CURRENT = "(SELECT current_attempt_id FROM project_attempt_cursor WHERE project_id = $1)";
 
 interface Room {
@@ -258,7 +262,7 @@ async function plan(
   );
   await keptRows(db, room, cut, into);
   const outputs = await db.query<{ n: string; bytes: string }>(
-    `SELECT count(*) AS n, coalesce(sum(octet_length(result ->> 'logs')), 0) AS bytes
+    `SELECT count(*) AS n, coalesce(sum(${OUTPUT_BYTES}), 0) AS bytes
        ${OUTPUT} AND attempt_id IS DISTINCT FROM ${CURRENT}`,
     [room.ws, cut.old],
   );
@@ -301,11 +305,11 @@ async function expireRows(
     // Both columns: a NULL projection stays NULL.
     const outputs = await db.query<{ bytes: number }>(
       `WITH d AS (
-         SELECT attempt_id, coalesce(octet_length(result ->> 'logs'), 0) AS bytes
+         SELECT attempt_id, ${OUTPUT_BYTES} AS bytes
            ${OUTPUT} AND attempt_id IS DISTINCT FROM ${CURRENT}
           LIMIT ${String(ROWS)} FOR UPDATE)
        UPDATE attempt_results r
-          SET result = (${shortened("r.result")})
+          SET result = (${shortened("r.result")} - 'output')
                 || jsonb_build_object('logs', $3::text, 'outputExpired', true),
               projection = ${shortened("r.projection")}
          FROM d WHERE r.attempt_id = d.attempt_id

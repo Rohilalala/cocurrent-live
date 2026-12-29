@@ -229,16 +229,23 @@ export interface DeliverOptions {
   readonly report?: (report: SessionOutputReport) => Promise<void>;
   readonly sessionKey: string;
   /**
-   * `checkpoint` mode (PreToolUse): never the first delivery of a session, and nothing is written
-   * when nothing is new (an unchanged vector and no pending events).
+   * The hooks: nothing is written when nothing is new (no changed context, no pending event).
+   * Nothing written is nothing delivered: no intent, fence, vector or report moves, and the last
+   * written output stays what the session holds. Only the read position moves: a page with no
+   * notice reaches the head, so every notice up to it has still been written.
    */
   readonly onlyWhenNew?: boolean;
+  /** PreToolUse: never the first delivery of a session. */
+  readonly neverFirst?: boolean;
   /**
    * SessionStart: the conversation cannot be assumed to hold earlier outputs (new, resumed,
    * cleared or compacted), so the output is full state even at an unchanged vector.
    */
   readonly fullState?: boolean;
-  /** Runs after completion, still inside the lease, so local bookkeeping is serialized too. */
+  /**
+   * Runs after completion, still inside the lease, so local bookkeeping is serialized too. Also
+   * runs when nothing was new, with the output the session already holds.
+   */
   readonly onCompleted?: (record: OutputRecord, delivery: SessionDelivery) => Promise<void>;
   readonly checkpoint?: Checkpoint;
   /**
@@ -275,7 +282,8 @@ export type DeliverOutcome = LeaseWait &
   (
     | { readonly status: "written"; readonly record: OutputRecord; readonly refetched: number }
     | { readonly status: "busy" }
-    | { readonly status: "nothing-new" }
+    /** `held`: this session already has a written output, so nothing new means up to date. */
+    | { readonly status: "nothing-new"; readonly held: boolean; readonly refetched: number }
   );
 
 /** Lease acquisition: false when the lock was not obtained within the wait bound. */
@@ -456,17 +464,30 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
       high.confirmedCursor === null ||
       delivery.page.resync ||
       options.fullState === true;
+    // A vector that moved over the SAME stable context changes nothing this session was shown.
+    const changedContext = order === "newer" && delivery.bundleHash !== high?.bundleHash;
     let kind: OutputKind;
     if (reset !== null) kind = "reset";
-    else if (fullState) kind = "full";
-    else if (order === "newer") kind = "full";
+    else if (fullState || changedContext) kind = "full";
     else kind = high.uncertain ? "full" : "receipt";
-    if (options.onlyWhenNew === true) {
-      if (high === null) return { status: "nothing-new", ...leaseWait };
-      if (kind === "receipt" && delivery.page.items.length === 0)
-        return { status: "nothing-new", ...leaseWait };
+    if (options.neverFirst === true && high === null)
+      return { status: "nothing-new", held: false, refetched, ...leaseWait };
+    if (
+      options.onlyWhenNew === true &&
+      high !== null &&
+      kind === "receipt" &&
+      delivery.page.items.length === 0
+    ) {
+      if (delivery.page.nextCursor > (high.confirmedCursor ?? 0)) {
+        state
+          .prepare("UPDATE output SET record = ? WHERE slot = 'committed'")
+          .run(JSON.stringify({ ...high, confirmedCursor: delivery.page.nextCursor }));
+      }
+      await options.onCompleted?.(high, delivery).catch(() => undefined);
+      return { status: "nothing-new", held: true, refetched, ...leaseWait };
     }
-    let repeat = kind === "full" && order === "equal" && high !== null && high.uncertain;
+    let repeat =
+      kind === "full" && high?.uncertain === true && high.bundleHash === delivery.bundleHash;
     let cursor = cursorOf(delivery);
 
     // Output bounds: mandatory context is never cut; an event page that does not fit is re-read
@@ -577,7 +598,7 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
 
   // 11. Best effort, after the lease, fenced by (gen, V, fence) on the server.
   const done = written as OutputRecord | null;
-  if (done === null) return { status: "nothing-new", ...leaseWait };
+  if (done === null) return { status: "nothing-new", held: false, refetched, ...leaseWait };
   await at("lease-released");
   if (options.report !== undefined) {
     await options
@@ -595,4 +616,43 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
   }
   await at("after-report");
   return { status: "written", record: done, refetched, ...leaseWait };
+}
+
+/**
+ * Silence must never look like safety: whether this session is protected, remembered across the
+ * separate processes its hooks run in, so that a change is said once. `off` is why it is not ("" when
+ * it is). `write` is called exactly once, with whether this differs from what the session was last
+ * told; the record moves only after it returns, under one write lock.
+ */
+export function sayProtection(
+  home: string,
+  sessionKey: string,
+  off: string,
+  write: (changed: boolean) => void,
+): void {
+  const file = path.join(home, "notices", `${digest([sessionKey])}.sqlite`);
+  // A session that was never cut off has no record, and needs none.
+  if (off === "" && !fs.existsSync(file)) return write(false);
+  let db: DatabaseSync;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    db = new DatabaseSync(file);
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("CREATE TABLE IF NOT EXISTS notice (id INTEGER PRIMARY KEY, off TEXT NOT NULL)");
+    db.exec("BEGIN IMMEDIATE");
+  } catch {
+    // Nothing can be remembered: saying it again is better than not saying it.
+    return write(off !== "");
+  }
+  try {
+    const row = db.prepare("SELECT off FROM notice WHERE id = 1").get() as
+      { off: string } | undefined;
+    write((row?.off ?? "") !== off);
+    db.prepare(
+      "INSERT INTO notice (id, off) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET off = excluded.off",
+    ).run(off);
+    db.exec("COMMIT");
+  } finally {
+    db.close(); // rolls back an uncommitted record
+  }
 }

@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  cpSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -892,13 +893,40 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     expect(await reason(await serve(undefined))).toBe("not_configured");
     expect(await reason(server)).toBe("not_approved");
     await approve();
-    expect(await reason(await serve(checksOf([b.entry])))).toBe("not_configured");
     const changed = await serve(
       checksOf([{ ...a.entry, profile: { ...a.entry.profile, profileId: "profile.a2" } }]),
     );
     expect(await reason(changed)).toBe("changed");
-    const gone = await serve(checksOf([{ ...a.entry, baselineRef: "refs/heads/gone" }]));
-    expect(await reason(gone)).toBe("no_commit");
+  });
+
+  test("an approved check with no starting commit opens no room, whatever the reason", async () => {
+    await approve();
+    /** A copy of the project's repository with one thing wrong with it. */
+    const broken = (damage: (repository: string) => void) => {
+      const copy = realpathSync(mkdtempSync(join(tmpdir(), "cc012-broken-")));
+      cpSync(a.repository, copy, { recursive: true });
+      damage(copy);
+      return checksOf([{ ...a.entry, baselineRepository: copy }]);
+    };
+    const rooms = async () => (await pool.query("SELECT 1 FROM collab_rooms")).rowCount;
+    const before = await rooms();
+    const cases: [string, RoomChecks | undefined][] = [
+      [
+        "the refs folder is missing",
+        broken((at) => rmSync(join(at, ".git/refs/heads"), { recursive: true })),
+      ],
+      ["the branch was deleted", broken((at) => rmSync(join(at, ".git/refs/heads/main")))],
+      ["the repository cannot be read", broken((at) => chmodSync(join(at, ".git"), 0o000))],
+      ["the entry was removed from the checks file", checksOf([b.entry])],
+      ["the server has no checks at all", undefined],
+    ];
+    for (const [name, offered] of cases) {
+      const at = await serve(offered);
+      const made = await openRoom({}, at);
+      expect([made.status, made.error?.details], name).toEqual([409, ["NO_STARTING_COMMIT"]]);
+      expect(made.error.message, name).toMatch(/try again.*person who runs the server/);
+    }
+    expect(await rooms()).toBe(before);
   });
 
   test("opening while the approval is being committed waits for it and is pinned", async () => {
@@ -943,7 +971,7 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     expect(foreign.status).toBe(403);
     expect(refused(await pin(id, {}, await serve(undefined)))).toEqual([
       409,
-      "CHECKS_NOT_CONFIGURED",
+      "NO_STARTING_COMMIT",
     ]);
     const changed = await serve(
       checksOf([{ ...a.entry, profile: { ...a.entry.profile, profileId: "profile.a2" } }]),
@@ -954,7 +982,7 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       "COMMIT_NOT_ON_BRANCH",
     ]);
     const gone = await serve(checksOf([{ ...a.entry, baselineRef: "refs/heads/gone" }]));
-    expect(refused(await pin(id, {}, gone))).toEqual([409, "COMMIT_NOT_ON_BRANCH"]);
+    expect(refused(await pin(id, {}, gone))).toEqual([409, "NO_STARTING_COMMIT"]);
     expect((await pin(id, { extra: 1 })).status).toBe(400);
     expect(await roomRow(id)).toEqual({ epoch_id: null, base_commit: null, profile_id: null });
 
@@ -968,8 +996,9 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
   });
 
   test("a closed room is not set up", async () => {
-    await approve();
+    // Opened while the project had no approved check.
     const room = (await openRoom({}, await serve(undefined))).data;
+    await approve();
     expect((await as("pm", "POST", `${P()}/rooms/${room["id"]}/close`, {})).status).toBe(200);
     expect(refused(await pin(room["id"]))).toEqual([409, "ROOM_CLOSED"]);
   });
@@ -1062,8 +1091,9 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
   });
 
   test("a silent checks service is its own state, never no check configured", async () => {
-    await approve();
+    // Opened while the project had no approved check.
     const room = (await openRoom({}, await serve(undefined))).data;
+    await approve();
     let up = false;
     const silent = await serve({
       ...checks,
@@ -1117,8 +1147,9 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
   });
 
   test("a service silent at the first look and back at the next opens and pins nothing", async () => {
-    await approve();
+    // Opened while the project had no approved check.
     const room = (await openRoom({}, await serve(undefined))).data;
+    await approve();
     // As the real client: what it says changes only between ticks, never between two reads of one.
     let armed = false;
     let back = true;

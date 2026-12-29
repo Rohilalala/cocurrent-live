@@ -13,6 +13,7 @@ import {
   type RunnerJob,
 } from "@cocurrent/contracts";
 import { DISK_RESERVE_BYTES } from "../pilot/storage.js";
+import { cleanOutput } from "./check-output.js";
 
 /**
  * The operator's checks: the checks file and everything it points at (the trusted harness files,
@@ -73,6 +74,8 @@ export type RoomRunner = (input: {
   readonly trustedInventory: readonly { readonly path: string; readonly sha256: string }[];
   readonly imageRef: string;
   readonly containerLabel?: string;
+  /** Return what a check that did not pass printed, to be cleaned here. */
+  readonly keepPrinted?: boolean;
   readonly signal?: AbortSignal;
 }) => Promise<unknown>;
 
@@ -436,6 +439,20 @@ async function sizeOf(repository: string, commit: string): Promise<number> {
   return total;
 }
 
+/** What of the runner's answer is looked at here; the rest is passed on as it is. */
+interface RunnerAnswer {
+  readonly status?: string;
+  readonly logs?: unknown;
+  readonly printed?: { readonly start: Buffer; readonly end: Buffer | null };
+  readonly cleanupFailed?: boolean;
+  readonly containerId?: string;
+}
+
+/** The most of the runner's words for the operator that one log line holds. */
+const DETAIL_CHARS = 2_000;
+export const CLEANUP_FAILED =
+  "a check container could not be removed; the person who runs the server removes it";
+
 /** What people read while a run waits for space. */
 const WAITING_FOR_SPACE =
   "the check is waiting for free space on the server; the person who runs the server frees space";
@@ -458,6 +475,11 @@ export interface RoomChecksOptions {
   readonly retryMs?: number;
   /** A run starts to wait; `detail` holds the server's own numbers, for its log only. */
   readonly onWait?: (pilotProjectId: string, detail: string) => void;
+  /**
+   * What a run left for the operator alone, for the service's log: cleaned and short, but it can
+   * name folders of this server.
+   */
+  readonly onDetail?: (pilotProjectId: string, detail: string, containerId?: string) => void;
   /** Where the waits are kept, so that they outlive a re-read of the checks file. */
   readonly waits?: Map<string, string>;
 }
@@ -524,6 +546,24 @@ export function createRoomChecks(
     readCommits.set(key, found);
     return found;
   };
+  /**
+   * What leaves this process of a runner's result. Its `logs` go no further: those of a run that
+   * could not be set up are the runner's words for the operator, any other's are what the project's
+   * code printed, which is never logged. What the check printed is cleaned before it is returned.
+   */
+  const forOthers = (pilotProjectId: string, raw: unknown): unknown => {
+    const { logs, printed, cleanupFailed, containerId, ...result } = raw as RunnerAnswer;
+    if (result.status === "setup_required" && typeof logs === "string" && logs !== "") {
+      // Docker's or Git's words: they can carry the project's names, so they are cleaned too.
+      const detail = cleanOutput(Buffer.from(logs), null).slice(0, DETAIL_CHARS);
+      options.onDetail?.(pilotProjectId, detail);
+    }
+    if (cleanupFailed === true) options.onDetail?.(pilotProjectId, CLEANUP_FAILED, containerId);
+    if (printed === undefined || result.status === "passed") return result;
+    const output = cleanOutput(printed.start, printed.end);
+    return output === "" ? result : { ...result, output };
+  };
+
   return {
     reachable: () => true,
     concurrency: () => options.concurrency ?? 1,
@@ -669,7 +709,7 @@ export function createRoomChecks(
       );
       try {
         await spaceFor(pilotProjectId, entry, input);
-        return await runner({
+        const answer = await runner({
           job: input.job,
           attemptId: input.attemptId,
           snapshots: input.snapshots as never,
@@ -682,9 +722,15 @@ export function createRoomChecks(
           ...(options.containerLabel === undefined
             ? {}
             : { containerLabel: options.containerLabel }),
+          keepPrinted: true,
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
+        return forOthers(pilotProjectId, answer);
       } catch (error) {
+        const left = error as { cleanupFailed?: boolean; containerId?: string };
+        if (left.cleanupFailed === true) {
+          options.onDetail?.(pilotProjectId, CLEANUP_FAILED, left.containerId);
+        }
         // Cancelled while it waited for space: a cancelled attempt, as one cancelled while running.
         if (input.signal?.aborted !== true) throw error;
         return { ...setup(""), status: "cancelled", setupReason: undefined };

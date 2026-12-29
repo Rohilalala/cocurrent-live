@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { approveConfiguredCheck } from "../src/collab/spec.js";
 import { createPool } from "../src/pool.js";
 import { companyFixture, type CompanyFixture, type Res } from "./support/company-fixture.js";
-import { DEMO_PROFILE, intentFor, saveSnapshot } from "./support/m4-fixture.js";
+import { DEMO_PROFILE, intentFor, saveSnapshot, fixtureRoom } from "./support/m4-fixture.js";
 
 /**
  * CC-018: concurrency and presence races around a PM's release of an absent participant (HD-C),
@@ -41,16 +41,17 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
       args,
     });
 
-  /** A room the PM opens through the route, pinned as a labelled HD-B fixture. */
-  async function pinnedRoom(title: string): Promise<{ id: string; roomId: string }> {
-    const opened = await fx.send("pm", "POST", rooms(), { title });
-    expect(opened.status, JSON.stringify(opened.json)).toBe(201);
-    const room = opened.json.data as { id: string; roomId: string };
-    await pool.query(
-      "UPDATE collab_rooms SET epoch_id = $2, base_commit = $3, profile_id = $4 WHERE id = $1",
-      [room.id, EPOCH, BASE, profileId],
-    );
-    return room;
+  /**
+   * A room pinned as a labelled HD-B fixture, written in SQL: the route opens no room without its
+   * check in a project that has an approved one, and this server has no checks file.
+   */
+  async function pinnedRoom(): Promise<{ id: string; roomId: string }> {
+    const room = await fixtureRoom(pool, fx.billing, {
+      epochId: EPOCH,
+      baseCommit: BASE,
+      profileId,
+    });
+    return { id: room.id, roomId: room.ws };
   }
   async function join(device: string, roomId: string): Promise<string> {
     const joined = await op(device, "project.join", { projectId: roomId });
@@ -188,7 +189,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
   });
 
   test("one member joining one room from two devices at once: one participant, the other CONFLICT", async () => {
-    const room = await pinnedRoom("Two devices");
+    const room = await pinnedRoom();
     const [d1, d2] = [
       await fx.device("engineer", fx.billing),
       await fx.device("engineer", fx.billing),
@@ -218,7 +219,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
   });
 
   test("presence boundaries the release decides on: stale and fresh are present, past 90 s absent", async () => {
-    const room = await pinnedRoom("Boundaries");
+    const room = await pinnedRoom();
     const device = await fx.device("engineer", fx.billing);
     const pt = await join(device, room.roomId);
     for (const seconds of [0, 46, 85]) {
@@ -236,7 +237,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
   });
 
   test("joined, no heartbeat yet: present until 90 s after the join, and the view says none arrived (D10)", async () => {
-    const room = await pinnedRoom("Join grace");
+    const room = await pinnedRoom();
     const device = await fx.device("engineer", fx.billing);
     const pt = await join(device, room.roomId);
     await define(device, "task.api", ["src/api.ts"]);
@@ -275,7 +276,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
   });
 
   test("a heartbeat, once one has arrived, counts and the join no longer does", async () => {
-    const room = await pinnedRoom("Heartbeat over join");
+    const room = await pinnedRoom();
     const device = await fx.device("engineer", fx.billing);
     const pt = await join(device, room.roomId);
     await joinedAgo(pt, 600);
@@ -288,7 +289,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
 
   test("a release racing the FIRST heartbeat, past the join grace: whichever is first wins whole", async () => {
     for (const order of ["heartbeat first", "release first"] as const) {
-      const room = await pinnedRoom(`First beat ${order}`);
+      const room = await pinnedRoom();
       const device = await fx.device("engineer", fx.billing);
       const pt = await join(device, room.roomId);
       await joinedAgo(pt, 91);
@@ -321,7 +322,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
   });
 
   test("heartbeat committed before the release reads presence: the release is refused (heartbeat first)", async () => {
-    const room = await pinnedRoom("Heartbeat first");
+    const room = await pinnedRoom();
     const device = await fx.device("engineer", fx.billing);
     const pt = await join(device, room.roomId);
     await lastSeen(pt, 120);
@@ -345,7 +346,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
   test("a heartbeat landing while the release waits for the room is seen: the release is refused", async () => {
     // The release's transaction (and its now()) begins BEFORE the heartbeat; it reads the newer
     // heartbeat once it holds the room. A negative age is "observed", never "absent".
-    const room = await pinnedRoom("Release waits");
+    const room = await pinnedRoom();
     const device = await fx.device("engineer", fx.billing);
     const pt = await join(device, room.roomId);
     await lastSeen(pt, 120);
@@ -368,7 +369,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
   });
 
   test("a heartbeat in flight behind a committing release is refused, not answered 'observed' (release first)", async () => {
-    const room = await pinnedRoom("Release first");
+    const room = await pinnedRoom();
     const device = await fx.device("engineer", fx.billing);
     const pt = await join(device, room.roomId);
     await define(device, "task.api", ["src/api.ts"]);
@@ -402,7 +403,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
 
   test("release vs a claim: in either order no live claim survives a left participant and nothing is half-done", async () => {
     for (const order of ["claim first", "release first"] as const) {
-      const room = await pinnedRoom(`Claim race ${order}`);
+      const room = await pinnedRoom();
       const device = await fx.device("engineer", fx.billing);
       const pt = await join(device, room.roomId);
       await joinedAgo(pt, 91);
@@ -444,7 +445,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
 
   test("release vs a save: the latest admitted snapshot is retained, or the save is refused; nothing is lost silently", async () => {
     for (const order of ["save first", "release first"] as const) {
-      const room = await pinnedRoom(`Save race ${order}`);
+      const room = await pinnedRoom();
       const device = await fx.device("engineer", fx.billing);
       const pt = await join(device, room.roomId);
       await joinedAgo(pt, 91);
@@ -507,7 +508,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
 
   test("release vs the participant's own leave: exactly one ends the participation", async () => {
     for (const order of ["leave first", "release first"] as const) {
-      const room = await pinnedRoom(`Leave race ${order}`);
+      const room = await pinnedRoom();
       const device = await fx.device("engineer", fx.billing);
       const pt = await join(device, room.roomId);
       await joinedAgo(pt, 91);

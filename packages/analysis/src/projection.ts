@@ -65,6 +65,8 @@ export type DemoRunnerResult = {
   logs?: string;
   /** Why the attempt could not be set up, when `status` is `setup_required`. */
   setupReason?: string;
+  /** Saved files the run did not look at (apps/runner check-file.ts). */
+  leftOut?: { readonly paths: readonly { readonly path: string }[]; readonly count: number };
 };
 
 /**
@@ -351,6 +353,9 @@ export function buildEvidence(input: ProjectDemoStatusInput): ExecutionEvidence 
     status: input.result.status,
     checks,
     excludedSessions: [...(input.excludedSessions ?? [])],
+    ...(input.result.leftOut === undefined ? {} : {
+      leftOut: { paths: input.result.leftOut.paths.map((entry) => entry.path), count: input.result.leftOut.count },
+    }),
   };
 }
 

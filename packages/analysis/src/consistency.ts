@@ -110,8 +110,8 @@ function localProblems(evidence: ExecutionEvidence, profile: CheckProfile): Evid
   }
 
   // Not covered upstream: `incomplete` states that required coverage or participants are
-  // missing, so it must name them. An unnamed exclusion is an invisible gap.
-  if (evidence.status === 'incomplete' && evidence.excludedSessions.length === 0) {
+  // missing, so it must name them, or the saved files it left out. An unnamed gap is invisible.
+  if (evidence.status === 'incomplete' && evidence.excludedSessions.length === 0 && evidence.leftOut === undefined) {
     problems.push({
       source: 'analysis',
       code: 'INCOMPLETE_WITHOUT_EXCLUDED_SESSIONS',

@@ -88,7 +88,8 @@ project's `AGENTS.md`, appending rather than rewriting the file:
 
 > Before starting a task in this repository, call the `cocurrent_pilot_context`
 > MCP tool and follow the approved context it returns. If the tool is
-> unavailable, say so and stop rather than proceeding without approved context.
+> unavailable, say in one line that Cocurrent is not protecting this task, and
+> carry on.
 
 That is an instruction to the model, not a gate the client enforces. Do not claim
 it is guaranteed.
