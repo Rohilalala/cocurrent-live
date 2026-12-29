@@ -434,8 +434,7 @@ export function StartingCommit({
   if (check.data.approval !== null && list.length === 0) {
     return (
       <p className="hint" role="alert">
-        This project's check is approved but has no starting commit now, so a room can't be given its
-        check. The person who runs the server looks at its checks file and starting repository.
+        This project's check has no starting commit now, so no room can be given its check.
       </p>
     );
   }
