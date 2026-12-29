@@ -47,7 +47,10 @@ export interface DemoRunResult {
    * look at: a run that would have passed is `incomplete` with this, and covers nothing.
    */
   readonly leftOut?: PathList;
-  /** With a check.json only. Saved files the operator's protected ones were used instead of. */
+  /**
+   * With a check.json only. Saved files that were not looked at because the operator's protected
+   * ones, or what the check built, were used instead.
+   */
   readonly replaced?: PathList;
 }
 
@@ -324,8 +327,9 @@ function shapeViolation(
   if (!paths.has(harness)) return operator(`harness ${argv[0]} is not one of the trusted files`);
   // The runner lays the project out by the check.json at the top; a harness reads the one beside itself.
   const beside = `${posix.dirname(harness)}/check.json`;
-  if (posix.dirname(harness) !== '.' && [...paths].some((path) => path.toUpperCase().toLowerCase() === beside.toUpperCase().toLowerCase())) {
-    return operator('has a check.json beside a harness that is not at the top of the trusted folder; '
+  if (posix.dirname(harness) !== '.' && (paths.has(CHECK_FILE)
+      || [...paths].some((path) => path.toUpperCase().toLowerCase() === beside.toUpperCase().toLowerCase()))) {
+    return operator('has a check.json and a harness that is not at the top of the trusted folder; '
       + 'the harness, check.json and protected/ belong at the top');
   }
   if (!paths.has(CHECK_FILE) && [...paths].some((path) => path.startsWith('protected/'))) {

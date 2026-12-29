@@ -112,13 +112,14 @@ A check for a customer's project:
 hold something, or the run is `setup_required`. **A pass accounts for everything
 that was saved.** Every path a participant saved, changed or deleted has to be
 taken (under `candidate`), replaced by your file at the same path in
-`protected/`, inside a `produces` folder, or named in `ignored`, a list at the
+`protected/` or by what a command built into its `produces` folder, or named in `ignored`, a list at the
 top of `check.json` of files and folders (no patterns) that need no check, such
 as `["README.md", "docs"]`. It may not be or hold a candidate path; inside one it
 may only name a `package.json` or `node_modules`, which are never taken. If
 anything else is left, the check still runs: a failure stays a failure, and a
 pass becomes `incomplete`, which covers no acceptance. The result names them in
-`leftOut`, and the saved files yours replaced in `replaced`, each
+`leftOut`, and the saved files not looked at because yours or the build's were
+used instead in `replaced`, each
 `{ "paths": [{ "path", "sessions" }], "count" }` with at most 20 paths.
 
 **Never let a tool look for tests in a candidate path.** A test it finds there
@@ -160,7 +161,7 @@ so that folder has to be writable:
   "writable": ["node_modules/.vite-temp"],
   "commands": [ { "name": "test", "minPassed": 2,
     "run": ["node", "/node_modules/vitest/vitest.mjs", "run", "--dir", "test",
-      "--reporter=json", "--outputFile={report}"] } ] }
+      "--reporter=default", "--reporter=json", "--outputFile.json={report}"] } ] }
 ```
 
 Jest 30 (its cache is in `/tmp`):
@@ -180,8 +181,9 @@ when it ran no test, so count them.
 ```json
 { "candidate": ["src"],
   "commands": [ { "name": "test", "minPassed": 2,
-    "run": ["node", "--test", "--test-reporter=./check-reporter.mjs",
-      "--test-reporter-destination={report}", "test/server.test.mjs"] } ] }
+    "run": ["node", "--test", "--test-reporter=spec", "--test-reporter-destination=stdout",
+      "--test-reporter=./check-reporter.mjs", "--test-reporter-destination={report}",
+      "test/server.test.mjs"] } ] }
 ```
 
 Other tools, tried:

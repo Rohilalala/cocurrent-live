@@ -27,9 +27,9 @@ const IMAGE = `sha256:${'a'.repeat(64)}`;
 const REF = `registry.example/check@${IMAGE}`;
 const HARNESS = 'export default 0;\n';
 const TRUSTED = path.join(SCRATCH, 'trusted');
-mkdirSync(path.join(TRUSTED, 'my'), { recursive: true });
-writeFileSync(path.join(TRUSTED, 'my/harness.mjs'), HARNESS);
-const INVENTORY = [{ path: 'my/harness.mjs', sha256: sha256Hex(Buffer.from(HARNESS)) }];
+mkdirSync(TRUSTED, { recursive: true });
+writeFileSync(path.join(TRUSTED, 'harness.mjs'), HARNESS);
+const INVENTORY = [{ path: 'harness.mjs', sha256: sha256Hex(Buffer.from(HARNESS)) }];
 
 /** A customer's own check: its own ids, harness path and image. */
 const PROFILE = {
@@ -37,7 +37,7 @@ const PROFILE = {
   fixtureDigest: demoFixtureDigest(INVENTORY),
   commands: [{
     checkId: 'check.shop', executable: '/usr/local/bin/node',
-    argv: ['/checks/my/harness.mjs', '--candidate', '/candidate'], cwd: '.',
+    argv: ['/checks/harness.mjs', '--candidate', '/candidate'], cwd: '.',
     acceptanceIds: ['ac.cart', 'ac.total'],
   }],
   limits: {
@@ -65,8 +65,8 @@ describe('the gate: a shape that can be run safely', () => {
     'no checkId': [(p, c) => { c.checkId = ''; }, /checkId/],
     'another executable': [(p, c) => { c.executable = '/bin/sh'; }, /usr\/local\/bin\/node/],
     'a flag before the harness': [(p, c) => { c.argv = ['-e', '--candidate', '/candidate']; }, /harness under \/checks/],
-    'a harness in the candidate': [(p, c) => { c.argv[0] = '/candidate/my/harness.mjs'; }, /harness under \/checks/],
-    'a harness path with ..': [(p, c) => { c.argv[0] = '/checks/../my/harness.mjs'; }, /harness under \/checks/],
+    'a harness in the candidate': [(p, c) => { c.argv[0] = '/candidate/harness.mjs'; }, /harness under \/checks/],
+    'a harness path with ..': [(p, c) => { c.argv[0] = '/checks/../harness.mjs'; }, /harness under \/checks/],
     'another second argument': [(p, c) => { c.argv[1] = '--require'; }, /harness under \/checks/],
     'another candidate path': [(p, c) => { c.argv[2] = '/tmp'; }, /harness under \/checks/],
     'a fourth argument': [(p, c) => { c.argv.push('--x'); }, /harness under \/checks/],
@@ -107,7 +107,7 @@ describe('the gate: a shape that can be run safely', () => {
   test('refused: a missing or malformed list of trusted files, and no profile at all', () => {
     assert.match(String(checkProfileViolation(PROFILE, REF, [])), /no list of trusted files/);
     for (const bad of [[...INVENTORY, ...INVENTORY], [{ path: '../x', sha256: INVENTORY[0].sha256 }],
-      [{ path: 'my/harness.mjs', sha256: 'abc' }]]) {
+      [{ path: 'harness.mjs', sha256: 'abc' }]]) {
       assert.match(String(checkProfileViolation(PROFILE, REF, bad)), /bad or repeated entry/);
     }
     assert.match(String(checkProfileViolation(null, REF, INVENTORY)), /exactly one command/);
@@ -181,7 +181,7 @@ describe('what an accepted check gets', () => {
   async function withExtra(add) {
     const root = mkdtempSync(path.join(SCRATCH, 'trusted-'));
     mkdirSync(path.join(root, 'my'));
-    writeFileSync(path.join(root, 'my/harness.mjs'), HARNESS);
+    writeFileSync(path.join(root, 'harness.mjs'), HARNESS);
     add((name) => path.join(root, name));
     return prepare(BASE, undefined, { options: { trustedRoot: root } });
   }
@@ -347,6 +347,15 @@ function verdict(config, more = GUARDED) {
 const single = (command) => ({ candidate: ['src'], commands: [command] });
 const writing = (...writable) => ({ candidate: ['src'], writable, commands: [ok] });
 
+// A report written only to a file leaves a failure with nothing to read.
+test('a documented command whose reporter writes the report file also has one that prints', () => {
+  const doc = readFileSync(path.join(REPO, 'docs/CONFIGURATION.md'), 'utf8');
+  const commands = [...doc.matchAll(/```json\n([\s\S]*?)```/g)].flatMap(([, block]) => JSON.parse(block).commands ?? []);
+  const said = commands.map((command) => command.run.join(' '));
+  assert.match(said.find((line) => line.includes('vitest')), /--reporter=default /);
+  assert.match(said.find((line) => line.includes('server.test.mjs')), /--test-reporter=spec --test-reporter-destination=stdout /);
+});
+
 describe('the gate: a check.json that can be run', () => {
   test('one with everything is accepted', () => {
     assert.equal(verdict({ candidate: ['src', 'packages/app/src'],
@@ -448,8 +457,10 @@ describe('the gate: a check.json that can be run', () => {
       return String(checkProfileViolation(profile, REF, inventory, '{}'));
     };
     for (const names of [['h/check.json', 'h/protected/test/a.mjs'], ['h/Check.json'], ['check.json', 'h/check.json']]) {
-      assert.match(at('h/run-check.mjs', names), /beside a harness that is not at the top/, names.join());
+      assert.match(at('h/run-check.mjs', names), /a harness that is not at the top/, names.join());
     }
+    // A check.json at the top lays the project out for a harness that would read none beside itself.
+    assert.match(at('h/run-check.mjs', ['check.json', 'protected/test/a.mjs']), /a harness that is not at the top/);
     assert.match(at('run-check.mjs', ['protected/test/a.mjs']), /protected\/ folder and no check\.json/);
     // A harness of one's own, lower down and with no check.json, is as it was.
     assert.equal(at('h/run-check.mjs', ['h/protected/a.mjs']), 'null');
@@ -467,7 +478,7 @@ async function laid(config, {
   base = BASE, changes = { 'src/a.ts': 'export const a = 2;\n' }, protect = {}, links = {}, exitCode,
 } = {}) {
   const root = mkdtempSync(path.join(SCRATCH, 'trusted-'));
-  const files = { 'my/harness.mjs': HARNESS, 'check.json': JSON.stringify(config),
+  const files = { 'harness.mjs': HARNESS, 'check.json': JSON.stringify(config),
     ...Object.fromEntries(Object.entries(protect).map(([name, content]) => [`protected/${name}`, content])) };
   const inventory = Object.entries(files).map(([name, content]) => {
     mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
@@ -611,7 +622,7 @@ describe('the project as a check with a check.json sees it', () => {
     const { result } = await laid(whole, { base: before, protect: operators, changes: accounted });
     assert.equal(result.status, 'passed', result.setupReason);
     assert.equal(result.leftOut, undefined);
-    assert.deepEqual(result.replaced, saidBy('package.json', 'test/cart.test.mjs'));
+    assert.deepEqual(result.replaced, saidBy('dist/x.js', 'package.json', 'test/cart.test.mjs'));
   });
 
   test('a pass over only part of what was saved is incomplete, and a failure stays one', async () => {
@@ -623,7 +634,7 @@ describe('the project as a check with a check.json sees it', () => {
       assert.equal(result.status, status, result.setupReason);
       assert.deepEqual(result.checks, [{ checkId: 'check.shop', result: check, exitCode }]);
       assert.deepEqual(result.leftOut, left);
-      assert.deepEqual(result.replaced, saidBy('package.json', 'test/cart.test.mjs'));
+      assert.deepEqual(result.replaced, saidBy('dist/x.js', 'package.json', 'test/cart.test.mjs'));
     }
   });
 
@@ -652,6 +663,16 @@ describe('the project as a check with a check.json sees it', () => {
     });
   }
 
+  // The build empties the folder it produces into, so nobody looks at what was saved there.
+  test("a saved file in a produced folder passes only as one the check's own output replaced", async () => {
+    const { result } = await laid({ candidate: ['src'], ignored: ['dist/notes.md'],
+      commands: [making('dist', 'src/generated')] }, { changes: { 'src/a.ts': 'export const a = 2;\n',
+      'src/generated/hand.ts': 'syntax(\n', 'dist/release.sh': 'exit 1\n', 'dist/notes.md': 'x\n' } });
+    assert.equal(result.status, 'passed', result.setupReason);
+    assert.deepEqual(result.replaced, saidBy('dist/release.sh', 'src/generated/hand.ts'));
+    assert.equal(result.leftOut, undefined);
+  });
+
   test('every saved path has exactly one fate, and the project and the lists say the same', async () => {
     const sweep = { candidate: ['src'], ignored: ['docs', 'src/package.json'], commands: [making('src/gen/out', 'dist')] };
     const guard = { 'package.json': '{}', 'src/judge.test.mjs': '1', 'src/tests/one.mjs': '1' };
@@ -675,7 +696,8 @@ describe('the project as a check with a check.json sees it', () => {
     const { result, candidate } = await laid(sweep, { base: { ...BASE, 'src/b.ts': 'b' }, protect: guard, changes });
     assert.equal(result.status, 'incomplete', result.setupReason);
     assert.deepEqual(result.leftOut.paths.map((entry) => entry.path), expected['left out']);
-    assert.deepEqual(result.replaced.paths.map((entry) => entry.path), expected.replaced);
+    assert.deepEqual(result.replaced.paths.map((entry) => entry.path),
+      [...expected.replaced, ...expected.built].toSorted());
     // As saved, or gone when deleted; and no saved bytes anywhere else.
     for (const [name, content] of Object.entries(changes)) {
       const file = path.join(candidate, name);

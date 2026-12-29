@@ -145,7 +145,10 @@ export interface PathList {
 export interface Unchecked {
   /** Saved, changed or deleted by a participant and neither checked nor said to need no check. */
   readonly leftOut?: PathList;
-  /** Saved by a participant where the operator has a protected file, which was used instead. */
+  /**
+   * Saved by a participant where the operator has a protected file, or in a folder the check builds
+   * into: that file or the build's output was used instead.
+   */
   readonly replaced?: PathList;
 }
 
@@ -163,7 +166,7 @@ export type Fate =
   | 'taken'
   /** The operator's protected file stands at this path. */
   | 'replaced'
-  /** Inside a folder the check builds itself. */
+  /** Inside a folder the check builds itself; said to be replaced. */
   | 'built'
   | 'ignored'
   | 'left out';
@@ -186,7 +189,7 @@ export function fateOf(check: CheckFile, guarded: readonly string[]): (name: str
     const way = [...lineage(name)];
     const around = way.slice(1);
     if (files.has(name)) return 'replaced';
-    if (around.some((at) => produces.has(at))) return 'built';
+    if (around.some((at) => produces.has(at))) return way.some((at) => ignored.has(at)) ? 'ignored' : 'built';
     if (way.some((at) => candidate.has(at)) && !neverTaken(name) && !unfillable.has(name)
         && !around.some((at) => files.has(at))) return 'taken';
     return way.some((at) => ignored.has(at)) ? 'ignored' : 'left out';
@@ -206,7 +209,9 @@ const NAMED = 20;
 export function unchecked(fate: (name: string) => Fate, saved: Iterable<Saved>): Unchecked {
   const found = { 'left out': new Map<string, Set<string>>(), replaced: new Map<string, Set<string>>() };
   for (const { path, sessionId } of saved) {
-    const where = fate(bytes(path));
+    const fated = fate(bytes(path));
+    // The build empties its folder, so a file saved there was replaced by the check's own output.
+    const where = fated === 'built' ? 'replaced' : fated;
     if (where !== 'left out' && where !== 'replaced') continue;
     found[where].set(path, (found[where].get(path) ?? new Set()).add(sessionId));
   }
