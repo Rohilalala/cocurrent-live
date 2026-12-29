@@ -883,11 +883,12 @@ describe('what a check that did not pass leaves behind', () => {
 // The real container runner, with a `docker` of our own first on PATH: no daemon is asked.
 describe('a Docker that drops is not the work\'s result', () => {
   /** `start` and `inspect` are shell lines; `down` in them makes every later question fail. */
-  async function withDocker({ start, inspect, profile = PROFILE }) {
+  async function withDocker({ start, inspect, rm = 'exit 0', profile = PROFILE }) {
     const bin = mkdtempSync(path.join(SCRATCH, 'docker-'));
     const asked = path.join(bin, 'asked');
     writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
-echo "$1" >> '${asked}'
+echo "$*" >> '${asked}'
+once() { [ -e '${bin}/once' ] && return 1; : > '${bin}/once'; }
 down() { : > '${bin}/down'; }
 [ -e '${bin}/down' ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
 case "$1" in
@@ -896,7 +897,8 @@ case "$1" in
   create) echo c0ffee ;;
   start) ${start} ;;
   inspect) ${inspect} ;;
-  stop|rm) exit 0 ;;
+  stop) exit 0 ;;
+  rm) ${rm} ;;
 esac
 `, { mode: 0o755 });
     const before = process.env.PATH;
@@ -904,6 +906,9 @@ esac
     try {
       const { result } = await prepare(BASE, undefined, { profile, options: { profile, containerRunner: undefined } });
       return { result, asked: readFileSync(asked, 'utf8').split('\n') };
+    } catch (error) {
+      error.asked = readFileSync(asked, 'utf8').split('\n');
+      throw error;
     } finally {
       process.env.PATH = before;
     }
@@ -938,12 +943,42 @@ esac
     const late = await withDocker({ start: 'exec sleep 30', inspect: 'exit 1', profile: slow });
     assert.equal(late.result.status, 'incomplete');
     assert.match(late.result.reason, /ran out of time/);
-    assert.ok(late.asked.includes('rm'));
+    assert.ok(late.asked.includes('rm -f c0ffee'));
   });
 
   test('a time limit reached while Docker answers nothing is Docker\'s fault', async () => {
     const slow = { ...PROFILE, limits: { ...PROFILE.limits, timeoutMs: 3_000 } };
     await assert.rejects(withDocker({ start: 'down; exec sleep 30', inspect: 'exit 1', profile: slow }),
       /Docker did not run the check to its end/);
+  });
+
+  const running = { start: 'exit 1', inspect: "echo 'running 0 true false'" };
+  const thrown = async (docker) => withDocker(docker).then(() => assert.fail('a result was returned'), (error) => error);
+
+  test('what the project printed is in no error, only what Docker itself said', async () => {
+    const MARKER = 'printed-by-the-project';
+    for (const docker of [
+      { start: `down; echo ${MARKER} >&2; exit 1`, inspect: 'exit 1' },
+      { ...running, start: `echo ${MARKER} >&2; exit 1` },
+    ]) {
+      const error = await thrown(docker);
+      assert.match(error.message, /Docker did not run the check to its end/);
+      assert.doesNotMatch(error.message, new RegExp(MARKER));
+    }
+  });
+
+  test('a container that is not removed at once is tried again before the error leaves', async () => {
+    const error = await thrown({ ...running, rm: 'once && { echo busy >&2; exit 1; }; exit 0' });
+    assert.equal(error.asked.filter((line) => line === 'rm -f c0ffee').length, 2);
+    assert.equal(error.cleanupFailed, undefined);
+  });
+
+  test('a container that cannot be removed is named, and removed before the next run starts', async () => {
+    const error = await thrown({ ...running, rm: 'echo busy >&2; exit 1' });
+    assert.deepEqual([error.cleanupFailed, error.containerId], [true, 'c0ffee']);
+    const next = await withDocker({ start: 'exit 0', inspect: "echo 'exited 0 false false'" });
+    assert.equal(next.result.status, 'passed');
+    const [first] = next.asked.filter((line) => /^(rm|create)/.test(line));
+    assert.equal(first, 'rm -f c0ffee');
   });
 });

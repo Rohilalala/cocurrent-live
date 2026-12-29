@@ -261,7 +261,13 @@ describe("what leaves the service of a run", () => {
       cleanups.push(() => write.mockRestore());
     }
     const s = await started([op.entry], {
-      runner: standIn({ runDemoCandidate: async () => ({ checks: [], ...answers.shift() }) }).module,
+      runner: standIn({
+        runDemoCandidate: async () => {
+          const answer = answers.shift();
+          if (answer instanceof Error) throw answer;
+          return { checks: [], ...answer } as never;
+        },
+      }).module,
       logging: createOperability("test", { write: keep }).serverOptions,
     });
     const about = () =>
@@ -291,6 +297,23 @@ describe("what leaves the service of a run", () => {
     );
     expect(lines.join("")).not.toContain(token);
     expect(lines.join("")).not.toContain("\u001b");
+  });
+
+  test("a run thrown with its container left behind says so, and its words are cleaned", async () => {
+    const op = operator(folder());
+    const { s, lines, about } = await logged(op, [
+      Object.assign(new Error("Docker did not run it: \u001b[31mgone\u001b[0m\u202e"), {
+        cleanupFailed: true,
+        containerId: "c0ffee",
+      }) as never,
+    ]);
+
+    expect((await send(s.socket, RUN, runBody(op))).status).toBe(500);
+    expect(about().map((line) => JSON.parse(line) as Record<string, string>)).toMatchObject([
+      { containerId: "c0ffee", detail: CLEANUP_FAILED },
+      { msg: "a run failed", detail: "Error: Docker did not run it: gone\\u{202E}" },
+    ]);
+    expect(lines.join("")).not.toContain("\u202e");
   });
 
   test("what the project's code printed is stored cleaned and never logged, clean-up failed or not", async () => {

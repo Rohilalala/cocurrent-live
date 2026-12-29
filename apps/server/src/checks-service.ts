@@ -19,6 +19,7 @@ import Fastify, {
   type FastifyServerOptions,
 } from "fastify";
 import type { RunnerJob } from "@cocurrent/contracts";
+import { cleanOutput } from "./collab/check-output.js";
 import { Turns } from "./collab/turns.js";
 import {
   COMMIT_PATTERN,
@@ -420,8 +421,9 @@ export async function createChecksService(o: ChecksServiceOptions) {
       if (closing) return drop();
       // The only word of it: the web server records nothing and asks again. The error's words can
       // name folders of this host, so they go to this log and not into the answer.
+      const detail = cleanOutput(Buffer.from(String(error)), null).slice(0, 2000);
       app.log.error(
-        { pilotProjectId: project.slice(0, 64), detail: String(error).slice(0, 2000) },
+        { pilotProjectId: project.slice(0, 64), detail },
         "a run failed",
       );
       return reply.code(500).send({ error: "the run failed" });

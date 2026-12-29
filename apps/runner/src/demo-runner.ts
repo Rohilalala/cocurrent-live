@@ -680,6 +680,17 @@ const NO_NODE = 'program_missing';
 const NO_NODE_REASON = 'the check could not start: the check image has no Node at /usr/local/bin/node; '
   + 'the operator needs to build the image on a Node image';
 
+/** Containers that would not be removed, tried again before the next run starts. */
+const leftBehind = new Set<string>();
+
+/** Whether the container is gone after this; one that is not is remembered. */
+async function removeContainer(containerId: string): Promise<boolean> {
+  const removed = await docker(['rm', '-f', containerId], 15_000);
+  const gone = removed.status === 0 || removed.stderr.toString('utf8').includes('No such container');
+  if (gone) leftBehind.delete(containerId); else leftBehind.add(containerId);
+  return gone;
+}
+
 /**
  * Run one container to completion under a deadline, an output cap and an
  * optional mid-run cancellation.
@@ -708,6 +719,8 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
     signal?.removeEventListener('abort', markAborted);
     return cancelledBeforeStart();
   }
+
+  for (const left of [...leftBehind]) await removeContainer(left);
 
   const created = await docker([...plan.createArgv].slice(1));
   const containerId = created.stdout.toString('utf8').trim();
@@ -738,7 +751,7 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
       termination = reason;
       ending = (async () => {
         await docker(['stop', '--time', String(Math.ceil(plan.graceMs / 1000)), containerId], 8000);
-        await docker(['rm', '-f', containerId], 15_000);
+        await removeContainer(containerId);
         attach.abort(); // nothing is left to attach to
       })();
     }
@@ -750,10 +763,10 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   if (aborted) {
     signal?.removeEventListener('abort', markAborted);
     await end('cancelled');
-    const removedEarly = await docker(['rm', '-f', containerId], 15_000);
+    const removedEarly = await removeContainer(containerId);
     return {
       started: false, exitCode: null, stdout: '', stderr: '', termination: 'cancelled',
-      truncated: false, containerId, cleanupFailed: removedEarly.status !== 0,
+      truncated: false, containerId, cleanupFailed: !removedEarly,
     };
   }
 
@@ -779,18 +792,23 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   }
   // Anything else that did not end by itself, by its limits or by being cancelled is Docker's doing,
   // as is a time limit reached while Docker answers nothing: no result of this work.
-  if ((termination === null && state !== 'exited')
-      || (termination === 'timeout' && (await docker(['info'])).status !== 0)) {
-    await docker(['rm', '-f', containerId], 15_000);
-    throw new Error(`Docker did not run the check to its end (${inspected.status === 0 ? `the container is ${state}`
-      : 'Docker is not answering'}): ${attached.stderr.toString('utf8').slice(0, 2000)}`);
+  const answering = termination === 'timeout' ? await docker(['info']) : null;
+  if ((termination === null && state !== 'exited') || (answering !== null && answering.status !== 0)) {
+    // The attach also carries what the project printed, which is never logged: only for a container
+    // that never started are its words Docker's.
+    const said = answering !== null && answering.status !== 0 ? answering.stderr
+      : inspected.status !== 0 ? inspected.stderr : state === 'created' ? attached.stderr : null;
+    const gone = await removeContainer(containerId) || await removeContainer(containerId);
+    throw Object.assign(new Error(`Docker did not run the check to its end (${inspected.status === 0
+      ? `the container is ${state}` : 'Docker is not answering'}): ${said?.toString('utf8').slice(0, 2000) ?? ''}`),
+    gone ? {} : { cleanupFailed: true, containerId });
   }
   const exitCode = termination === null && inspected.status === 0
     ? Number.parseInt(rawExit ?? '', 10) : null;
 
-  const removed = await docker(['rm', '-f', containerId], 15_000);
+  const removed = await removeContainer(containerId);
   // A container we removed ourselves cannot be inspected any more.
-  const cleanupFailed = removed.status !== 0 || (ending === null && rawRunning === undefined);
+  const cleanupFailed = !removed || (ending === null && rawRunning === undefined);
 
   const truncated = attached.truncated;
   return {

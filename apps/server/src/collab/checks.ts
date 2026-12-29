@@ -727,6 +727,10 @@ export function createRoomChecks(
         });
         return forOthers(pilotProjectId, answer);
       } catch (error) {
+        const left = error as { cleanupFailed?: boolean; containerId?: string };
+        if (left.cleanupFailed === true) {
+          options.onDetail?.(pilotProjectId, CLEANUP_FAILED, left.containerId);
+        }
         // Cancelled while it waited for space: a cancelled attempt, as one cancelled while running.
         if (input.signal?.aborted !== true) throw error;
         return { ...setup(""), status: "cancelled", setupReason: undefined };
