@@ -82,6 +82,9 @@ import {
   type PilotHookInput,
 } from "./pilot-hooks.js";
 import { callOperation } from "./collab-client.js";
+import { userLevelInstalled } from "./client-setup.js";
+import { commandJoin, commandSetup, commandUninstall, settingsNote } from "./join.js";
+import { runPilotMcpServer } from "./pilot-mcp-server.js";
 import { callCompanyTool } from "./company-tools.js";
 import {
   LEASE_WAIT_MS,
@@ -155,7 +158,10 @@ function loadBound(cwd: string): { binding: PilotBinding; http: PilotHttpOptions
  * cannot approve itself, and the poll secret it holds is never displayed, so watching this
  * terminal (or a recording of it) does not let someone else claim the device.
  */
-async function commandPair(argv: readonly string[]): Promise<number> {
+async function commandPair(
+  argv: readonly string[],
+  joined?: { commonDir: string | undefined },
+): Promise<number> {
   const originRaw =
     flag(argv, "origin") ?? process.env.COCURRENT_PILOT_ORIGIN ?? "http://127.0.0.1:14317";
   const projectId = flag(argv, "project");
@@ -175,7 +181,7 @@ async function commandPair(argv: readonly string[]): Promise<number> {
   const origin = canonicalServerOrigin(originRaw);
 
   const existing = bindingForWorkspace(workspace);
-  if (existing !== null && existing.workspaceRoot === workspace) {
+  if (joined === undefined && existing !== null && existing.workspaceRoot === workspace) {
     err(`This workspace is already bound to project ${existing.projectId}.`);
     err("Run `cocurrent-pilot logout --workspace <dir>` first if you mean to re-pair it.");
     return EXIT_ERROR;
@@ -248,17 +254,25 @@ async function commandPair(argv: readonly string[]): Promise<number> {
       deviceName: status.deviceName,
       credentialFile,
       pairedAt: new Date().toISOString(),
+      ...(joined?.commonDir === undefined ? {} : { commonDir: joined.commonDir }),
     };
     writeBindings([
-      ...readBindings().filter((entry) => entry.workspaceRoot !== workspace),
+      // A clone that is moved to another server leaves no worktree of it on the old one.
+      ...readBindings().filter(
+        (entry) =>
+          entry.workspaceRoot !== workspace &&
+          (entry.commonDir === undefined || entry.commonDir !== joined?.commonDir),
+      ),
       binding,
     ]);
 
     out(`  Approved. This device is now paired to project ${status.projectName}.`);
     out(`  Workspace bound: ${workspace}`);
     out("  The credential was stored owner-only outside the repository and is never displayed.");
-    out("");
-    out("  Next: cocurrent-pilot install --workspace " + workspace);
+    if (joined === undefined) {
+      out("");
+      out("  Next: cocurrent-pilot install --workspace " + workspace);
+    }
     return EXIT_OK;
   }
 }
@@ -367,6 +381,10 @@ function commandLogout(argv: readonly string[]): number {
   const binding = bindingForWorkspace(cwd);
   if (binding === null) {
     out("Nothing to disconnect: this workspace is not bound.");
+    return EXIT_OK;
+  }
+  if (binding.inheritedFrom !== undefined) {
+    out(`This worktree uses another folder's connection. Disconnect it in ${binding.inheritedFrom}`);
     return EXIT_OK;
   }
   try {
@@ -551,16 +569,25 @@ function checkpointNotDue(binding: PilotBinding, sessionId: string): boolean {
  * None of them ever stops a prompt or a tool: every path exits 0. When Cocurrent stops protecting
  * the session, it is told so in one line, once; and once more when protection is back.
  */
-async function commandHook(event: HookEvent, client: PilotClientLabel): Promise<number> {
+async function commandHook(
+  event: HookEvent,
+  client: PilotClientLabel,
+  userLevel = false,
+): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   // With no session id there is no session to remember the line by, so it is said once per folder.
   const noticeKey = sessionKeyFor(sessionId === "" ? `cwd:${cwd}` : sessionId);
   let origin = "";
   let wrote = false;
+  // What the folder's settings file has to say, once a session; it goes with whatever else is said.
+  let note = "";
   const print = (context: string, systemMessage?: string): void => {
     wrote = true;
-    writeAll(1, hookOutput(event, context, systemMessage));
+    const also = note === "" ? "" : `\n\n${note}`;
+    const shown = [systemMessage, note].filter(Boolean).join(" ");
+    note = "";
+    writeAll(1, hookOutput(event, `${context}${also}`, shown === "" ? undefined : shown));
   };
   /** The back line, when this session was told protection was off. */
   const back = (changed: boolean): void => {
@@ -568,6 +595,12 @@ async function commandHook(event: HookEvent, client: PilotClientLabel): Promise<
   };
   try {
     const binding = bindingForWorkspace(cwd);
+    // A workspace installed the old way has hooks of its own; the user-level ones leave it to them.
+    if (userLevel && installedInWorkspace(binding?.workspaceRoot ?? cwd, client)) return EXIT_OK;
+    const told = settingsNote(cwd, binding);
+    sayProtection(pilotHome(), `${noticeKey}-file`, told, (changed) => {
+      if (changed) note = told;
+    });
     if (binding === null) {
       if (bindingsDamaged()) throw new PilotRefusal("INTERNAL", "the pairing file cannot be read");
       return EXIT_OK;
@@ -608,6 +641,12 @@ async function commandHook(event: HookEvent, client: PilotClientLabel): Promise<
       sayProtection(pilotHome(), noticeKey, reason, (changed) => {
         if (changed) print(line, line);
       });
+    }
+  } finally {
+    if (note !== "" && !wrote) {
+      const only = note;
+      note = "";
+      print(only, only);
     }
   }
   return EXIT_OK;
@@ -684,6 +723,16 @@ const INSTALLED_HOOKS: readonly (readonly [string, string, number])[] = [
 
 /** What a Codex hook command adds so its session events say Codex; a Claude hook adds nothing. */
 const CODEX_HOOK_ARGS = ["--client", "codex"] as const;
+
+/** Whether this workspace has hooks of its own, written by `install`. */
+function installedInWorkspace(workspace: string, client: PilotClientLabel): boolean {
+  const file =
+    client === "codex"
+      ? path.join(workspace, ".codex", "hooks.json")
+      : path.join(workspace, ".claude", "settings.local.json");
+  const health = hooksInstalledIn(file, HOOKS, client === "codex" ? CODEX_HOOK_ARGS : []);
+  return health !== "missing";
+}
 
 /** Replace this installer's entry for one event, keeping every unrelated hook. */
 function replaceHook(
@@ -1351,6 +1400,13 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
   /* installation, per client --------------------------------------------- */
   const wants = client === undefined ? (["claude", "codex"] as const) : ([client] as const);
   for (const which of wants) {
+    if (userLevelInstalled(which)) {
+      checks.push(
+        check(`${which} install`, "ok", "in your own client settings (cocurrent setup)"),
+        clientCheck(which, clientVersion(which)),
+      );
+      continue;
+    }
     if (which === "claude") {
       const settings = path.join(workspace, ".claude", "settings.local.json");
       const mcp = path.join(workspace, ".mcp.json");
@@ -1822,6 +1878,11 @@ async function commandCompanion(argv: readonly string[]): Promise<number> {
     err("this workspace is not bound; run `cocurrent-pilot pair` first");
     return EXIT_ERROR;
   }
+  if (binding.inheritedFrom !== undefined) {
+    err(`This worktree uses the connection of ${binding.inheritedFrom}.`);
+    err("Run the companion there: a worktree is not watched yet in this version.");
+    return EXIT_ERROR;
+  }
   const { value: credential, origin } = readCredential(binding);
   let room = flag(argv, "room");
   if (room === undefined) {
@@ -1999,6 +2060,21 @@ async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   const command = argv[0] ?? "";
   switch (command) {
+    case "join":
+      return commandJoin(argv, (to) =>
+        commandPair(
+          ["pair", "--project", to.project, "--origin", to.origin, "--workspace", to.workspace],
+          { commonDir: to.commonDir },
+        ),
+      );
+    case "setup":
+      return commandSetup();
+    case "uninstall":
+      return commandUninstall();
+    case "mcp":
+      // The bridge serves until its client closes stdin.
+      runPilotMcpServer();
+      return new Promise<number>(() => undefined);
     case "pair":
       return commandPair(argv);
     case "install":
@@ -2055,11 +2131,11 @@ async function main(): Promise<number> {
       const client: PilotClientLabel = flag(argv, "client") === "codex" ? "codex" : "claude-code";
       switch (argv[1] ?? "") {
         case "session-start":
-          return commandHook("SessionStart", client);
+          return commandHook("SessionStart", client, argv.includes("--user"));
         case "user-prompt-submit":
-          return commandHook("UserPromptSubmit", client);
+          return commandHook("UserPromptSubmit", client, argv.includes("--user"));
         case "pre-tool-use":
-          return commandHook("PreToolUse", client);
+          return commandHook("PreToolUse", client, argv.includes("--user"));
         case "session-end":
           return commandHookSessionEnd(client);
         default:
@@ -2758,6 +2834,9 @@ function commandHelp(): number {
 const HELP_TEXT = `cocurrent-pilot — Cocurrent commands for this bound workspace
 
 Setup (once)
+  join [--server <url> --project <id>]   Connect this folder; asks at the terminal first
+  setup                                  Add Cocurrent to your own Claude Code and Codex settings
+  uninstall                              Take it out again
   pair --project <id> [--origin <url>]   Pair this device; a member approves in the browser
   install [--client claude|codex]        Register hooks, the /co-current skill and the MCP server
                                          in this project only (codex: .codex/hooks.json and

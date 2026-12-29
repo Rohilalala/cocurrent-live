@@ -101,6 +101,10 @@ function textResult(text: string, isError = false): unknown {
   return { content: [{ type: "text", text: bounded }], isError };
 }
 
+/** The folder this bridge speaks for: named at install, else the client's project, else here. */
+const folder = (): string =>
+  process.env.COCURRENT_PILOT_WORKSPACE ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+
 /**
  * Resolve the bound workspace and load its credential.
  *
@@ -113,7 +117,7 @@ function bound(): {
   origin: string;
   binding: PilotBinding;
 } {
-  const workspace = process.env.COCURRENT_PILOT_WORKSPACE ?? process.cwd();
+  const workspace = folder();
   const binding = bindingForWorkspace(workspace);
   if (binding === null) {
     throw new PilotRefusal("UNBOUND", "this workspace is not bound to a Cocurrent project");
@@ -487,7 +491,18 @@ async function handle(msg: { id?: unknown; method?: unknown; params?: unknown })
       send({ jsonrpc: "2.0", id, result: {} });
       return;
     case "tools/list":
-      send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+      // Set up once for all folders, the bridge is silent in one that nobody connected.
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          tools:
+            process.env.COCURRENT_PILOT_WORKSPACE !== undefined ||
+            bindingForWorkspace(folder()) !== null
+              ? TOOLS
+              : [],
+        },
+      });
       return;
     case "tools/call": {
       const params = msg.params as { name?: unknown; arguments?: unknown } | undefined;

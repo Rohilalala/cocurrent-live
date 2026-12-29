@@ -242,9 +242,13 @@ export function apply(changes: readonly Change[]): void {
   }
 }
 
-/** Whether this computer's user settings hold our entries for the client. */
+/** Whether this computer's user settings still hold everything setup writes for the client. */
 export function userLevelInstalled(client: "claude" | "codex"): boolean {
-  return records().some((r) => r.client === client);
+  try {
+    return records().some((r) => r.client === client) && !plan().some((c) => c.client === client);
+  } catch {
+    return false;
+  }
 }
 
 /** Undo every write; the files that could not be undone are named. */

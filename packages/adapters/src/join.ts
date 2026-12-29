@@ -1,0 +1,220 @@
+/**
+ * `join`: a person, at a terminal, lets this folder send its work to a server. Also `setup` and
+ * `uninstall` for the user-level client settings, and the one line a session is told about a
+ * repository's settings file. Nothing here reaches the network before the yes: the pairing that
+ * follows it is the first request.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { apply, plan, revert, type Change } from "./client-setup.js";
+import { gitFolder } from "./git-folder.js";
+import {
+  PilotRefusal,
+  bindingForWorkspace,
+  canonicalRoot,
+  canonicalServerOrigin,
+  readBindings,
+  writeBindings,
+  type PilotBinding,
+} from "./pilot-client.js";
+import { SETTINGS_FILE, readSettingsFile, type ProjectSettings } from "./settings-file.js";
+
+const out = (line: string) => void process.stdout.write(`${line}\n`);
+
+/**
+ * Ask on the terminal itself, never on stdin: a hook, a pipe or an agent's shell has no terminal,
+ * and a script piped into `sh` still leaves one here. Null when there is none.
+ */
+export function askTerminal(question: string): string | null {
+  let fd: number;
+  try {
+    fd = fs.openSync("/dev/tty", "r+");
+  } catch {
+    return null;
+  }
+  try {
+    fs.writeSync(fd, question);
+    const byte = Buffer.alloc(1);
+    let line = "";
+    while (line.length < 300 && fs.readSync(fd, byte, 0, 1, null) === 1 && byte[0] !== 10) {
+      line += byte.toString("latin1");
+    }
+    return line.trim();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+const NO_TERMINAL = "needs a person at a terminal, so nothing was changed. Run it there yourself.";
+
+function showChanges(changes: readonly Change[]): void {
+  out("Cocurrent is added to your own client settings. Nothing else in them changes, a copy is");
+  out("kept, and `cocurrent uninstall` takes it out again:");
+  for (const change of changes) out(`  ${change.file}   ${change.what}`);
+  out("");
+}
+
+export function commandSetup(): number {
+  const changes = plan();
+  if (changes.length === 0) {
+    out("Your Claude Code and Codex settings already hold what Cocurrent needs (or neither is here).");
+    return 0;
+  }
+  showChanges(changes);
+  const answer = askTerminal("Add it? [y/N] ");
+  if (answer === null) {
+    out(`setup ${NO_TERMINAL}`);
+    return 1;
+  }
+  if (!/^y(es)?$/i.test(answer)) {
+    out("Nothing was changed.");
+    return 1;
+  }
+  apply(changes);
+  out("Added. Restart Claude Code or Codex to pick it up.");
+  return 0;
+}
+
+export function commandUninstall(): number {
+  const failed = revert();
+  // Connections made with `join` go; folders paired the old way are left as they were.
+  const joined = readBindings().filter((b) => b.commonDir !== undefined);
+  for (const binding of joined) {
+    fs.rmSync(binding.credentialFile, { force: true });
+    fs.rmSync(`${binding.credentialFile}.origin`, { force: true });
+  }
+  writeBindings(readBindings().filter((b) => b.commonDir === undefined));
+  for (const file of failed) out(`Could not undo ${file}: remove the cocurrent-pilot entries by hand.`);
+  if (failed.length > 0) return 1;
+
+  const installed = path.join(os.homedir(), ".cocurrent");
+  if ((process.env.COCURRENT_LAUNCHER ?? "").startsWith(`${installed}${path.sep}`)) {
+    const link = path.join(os.homedir(), ".local", "bin", "cocurrent");
+    try {
+      if (fs.readlinkSync(link).startsWith(installed)) fs.rmSync(link);
+    } catch {
+      /* no link of ours */
+    }
+    fs.rmSync(installed, { recursive: true, force: true });
+  }
+  out("Cocurrent is removed from your client settings.");
+  if (joined.length > 0) {
+    out("These devices still exist on their servers; revoke them in each dashboard under Devices:");
+    for (const b of joined) out(`  ${b.deviceName} on ${b.origin}`);
+  }
+  return 0;
+}
+
+function flag(argv: readonly string[], name: string): string | undefined {
+  const at = argv.indexOf(`--${name}`);
+  return at === -1 ? undefined : argv[at + 1];
+}
+
+/** What `join` asks the pairing code to do once a person has said yes. */
+export type Pair = (connection: {
+  origin: string;
+  project: string;
+  workspace: string;
+  commonDir: string | undefined;
+}) => Promise<number>;
+
+export async function commandJoin(argv: readonly string[], pair: Pair): Promise<number> {
+  const cwd = canonicalRoot(flag(argv, "workspace") ?? process.cwd());
+  const git = gitFolder(cwd);
+  const workspace = git?.top ?? cwd;
+  const bound = bindingForWorkspace(workspace);
+  const typedServer = flag(argv, "server");
+
+  let file: ProjectSettings | null;
+  try {
+    file = readSettingsFile(workspace);
+  } catch (cause) {
+    if (bound === null) throw cause;
+    file = null;
+  }
+  const server = typedServer === undefined ? file?.server : canonicalServerOrigin(typedServer);
+  const project = flag(argv, "project") ?? file?.project ?? bound?.projectId;
+  const moving =
+    bound !== null &&
+    server !== undefined &&
+    (server !== bound.origin || project !== bound.projectId);
+
+  if (bound !== null && !moving) {
+    out(`This folder is already connected to ${bound.origin}. Nothing to do.`);
+    return 0;
+  }
+  if (server === undefined || project === undefined) {
+    throw new PilotRefusal(
+      "NO_SETTINGS_FILE",
+      `this repository has no ${SETTINGS_FILE}. Ask your project's lead for the server address and ` +
+        "project id, then run: cocurrent join --server <address> --project <id>",
+    );
+  }
+
+  out("Connect this folder to Cocurrent");
+  out("");
+  out(`  Server:  ${server}`);
+  out(`  Project: ${project}`);
+  out(`  Folder:  ${workspace}`);
+  if (moving) out(`  Now connected to: ${bound.origin} (project ${bound.projectId})`);
+  out("");
+  out("Sent to that server from this folder, once Cocurrent watches it:");
+  out("  files you changed, and new files Git does not ignore.");
+  out("  Never sent: ignored files, .env files, key and password files. While a changed file holds");
+  out("  a key Cocurrent recognises, nothing is sent. It cannot recognise every secret.");
+  out("Who sees your work: the members of the project. Whoever runs the server can read all of it.");
+  out("");
+  const changes = plan();
+  if (changes.length > 0) showChanges(changes);
+
+  const host = new URL(server).hostname;
+  const known = readBindings().some((b) => b.origin === server);
+  const answer = askTerminal(
+    known ? "Connect? [y/N] " : `New server on this computer. Type its name to connect (${host}): `,
+  );
+  if (answer === null) {
+    out(`join ${NO_TERMINAL}`);
+    return 1;
+  }
+  if (known ? !/^y(es)?$/i.test(answer) : answer.toLowerCase() !== host) {
+    out("Not connected. Nothing was sent or changed.");
+    return 1;
+  }
+
+  const paired = await pair({ origin: server, project, workspace, commonDir: git?.common });
+  if (paired !== 0) return paired;
+  apply(changes);
+  out("");
+  out("Connected. Restart Claude Code or Codex in this folder.");
+  out("Two things are still by hand in this version:");
+  out("  1. ask your agent to join the Cocurrent room");
+  out("  2. then, in a second terminal here: cocurrent companion");
+  return 0;
+}
+
+/** The line a session is told when the folder and its settings file do not agree. "" when they do. */
+export function settingsNote(dir: string, binding: PilotBinding | null): string {
+  let file: ProjectSettings | null;
+  try {
+    file = readSettingsFile(dir);
+  } catch (cause) {
+    const why = (cause as Error).message;
+    return binding === null
+      ? `Cocurrent is NOT protecting this session: ${why}.`
+      : `Cocurrent: ${why}. This folder stays connected to ${binding.origin}.`;
+  }
+  if (file === null) return "";
+  if (binding === null) {
+    return (
+      `Cocurrent is NOT protecting this session: this repository names a Cocurrent server ` +
+      `(${file.server}) and this folder is not connected to it. To connect, run yourself: cocurrent join`
+    );
+  }
+  if (file.server === binding.origin && file.project === binding.projectId) return "";
+  return (
+    `Cocurrent: ${SETTINGS_FILE} here now names ${file.server} (project ${file.project}). It is not ` +
+    `used: this folder stays connected to ${binding.origin}. To change that, run yourself: cocurrent join`
+  );
+}
