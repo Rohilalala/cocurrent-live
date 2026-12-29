@@ -6733,7 +6733,7 @@
         },
         "coverageLimited": {
           "type": "boolean",
-          "description": "True when a required contribution was excluded: nothing it observed is authoritative coverage, and it clears no failure."
+          "description": "True when a required contribution was excluded or a saved file was left out: nothing it observed is authoritative coverage, and it clears no failure."
         },
         "checks": {
           "type": "array",
@@ -7026,7 +7026,7 @@
                 "report": {
                   "type": "object",
                   "additionalProperties": false,
-                  "description": "Why that check did not pass. Sent to a client that announces check-output, for a PM or engineer of the project.",
+                  "description": "Why that check did not pass, or, for a pass, which saved files it replaced. Sent to a client that announces check-output, for a PM or engineer of the project.",
                   "properties": {
                     "reason": {
                       "type": "string",
@@ -7062,6 +7062,66 @@
                       "type": "integer",
                       "minimum": 1,
                       "description": "How many more files clash than are listed."
+                    },
+                    "leftOut": {
+                      "type": "array",
+                      "description": "At most 20 saved files the check did not look at, so it covers nothing of them, with the sessions that saved each.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "sessionIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                            }
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "sessionIds"
+                        ]
+                      }
+                    },
+                    "moreLeftOut": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "How many more such files there are than are listed."
+                    },
+                    "replaced": {
+                      "type": "array",
+                      "description": "At most 20 saved files the operator's protected copy was used instead of, with the sessions that saved each. Also given for a check that passed, on its own.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "sessionIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                            }
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "sessionIds"
+                        ]
+                      }
+                    },
+                    "moreReplaced": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "How many more such files there are than are listed."
                     },
                     "output": {
                       "type": "string",

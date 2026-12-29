@@ -482,6 +482,8 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       ];
       if (last === null) return null;
       const { report } = last;
+      const whose = (files: readonly { path: string; sessionIds: readonly string[] }[]) =>
+        files.map((f) => ({ path: f.path, who: names(f.sessionIds) }));
       return {
         status: last.status,
         at: last.recordedAt,
@@ -492,11 +494,16 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
           can(access, "check.output") && {
             report: {
               reason: report.reason,
-              files: (report.files ?? []).map((f) => ({
-                path: f.path,
-                who: names(f.sessionIds),
-              })),
+              files: whose(report.files ?? []),
               moreFiles: report.moreFiles ?? 0,
+              ...(report.leftOut && {
+                leftOut: whose(report.leftOut),
+                moreLeftOut: report.moreLeftOut ?? 0,
+              }),
+              ...(report.replaced && {
+                replaced: whose(report.replaced),
+                moreReplaced: report.moreReplaced ?? 0,
+              }),
               output: report.output ?? null,
               outputExpired: report.outputExpired === true,
             },

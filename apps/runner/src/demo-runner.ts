@@ -407,6 +407,16 @@ export function demoFixtureDigest(files: readonly { path: string; sha256: string
 const visible = (text: string): string => text.replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu,
   (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
 
+/** The lists of what a run did not take, with their names written out. */
+function shownUnchecked(found: Unchecked): Unchecked {
+  const shown = (list: PathList): PathList => ({ ...list,
+    paths: list.paths.map((entry) => ({ ...entry, path: visible(entry.path) })) });
+  return {
+    ...(found.leftOut && { leftOut: shown(found.leftOut) }),
+    ...(found.replaced && { replaced: shown(found.replaced) }),
+  };
+}
+
 /** An error as its author worded it, Git's included. FOR THE LOGS ONLY: it can name server folders. */
 const ownWords = (error: unknown): string =>
   `${String(error)} ${(error as { detail?: { stderr?: string } })?.detail?.stderr ?? ''}`.trim();
@@ -815,6 +825,9 @@ function clashesOf(conflicts: readonly string[], snapshots: readonly DemoSnapsho
   return { clashes, moreClashes: paths.length - clashes.length };
 }
 
+const LEFT_OUT_REASON = 'its commands passed, but they did not look at every saved file: whoever saved a file '
+  + 'named here can withdraw it, or whoever maintains the check can have the check take it';
+
 /** Why a check that ran did not pass, in words. */
 function whyNotPassed(outcome: ContainerOutcome, limits: Record<string, unknown>): string {
   if (outcome.termination === NO_NODE) return NO_NODE_REASON;
@@ -1073,6 +1086,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
           return files.map(({ path }) => ({ path, sessionId }));
         }),
       }));
+      notChecked = shownUnchecked(notChecked);
     }
     materialized = await materializeTreeInterruptible({
       store, tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
@@ -1165,6 +1179,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     checks: [{ checkId: String(command.checkId), result: passed ? 'passed' : 'failed', exitCode: outcome.exitCode }],
     logs,
     ...(passed ? cleanup : notPassed()),
+    ...(passed && notChecked.leftOut !== undefined && { reason: LEFT_OUT_REASON }),
     assembledTree: assembled.tree,
   };
 }

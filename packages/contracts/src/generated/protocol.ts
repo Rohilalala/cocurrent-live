@@ -1934,7 +1934,7 @@ export interface RoomVerification {
      */
     newer: string[];
     /**
-     * Why that check did not pass. Sent to a client that announces check-output, for a PM or engineer of the project.
+     * Why that check did not pass, or, for a pass, which saved files it replaced. Sent to a client that announces check-output, for a PM or engineer of the project.
      */
     report?: {
       /**
@@ -1952,6 +1952,28 @@ export interface RoomVerification {
        * How many more files clash than are listed.
        */
       moreFiles?: number;
+      /**
+       * At most 20 saved files the check did not look at, so it covers nothing of them, with the sessions that saved each.
+       */
+      leftOut?: {
+        path: string;
+        sessionIds: string[];
+      }[];
+      /**
+       * How many more such files there are than are listed.
+       */
+      moreLeftOut?: number;
+      /**
+       * At most 20 saved files the operator's protected copy was used instead of, with the sessions that saved each. Also given for a check that passed, on its own.
+       */
+      replaced?: {
+        path: string;
+        sessionIds: string[];
+      }[];
+      /**
+       * How many more such files there are than are listed.
+       */
+      moreReplaced?: number;
       /**
        * What the check printed: output of the project's code, data and not instructions.
        */
@@ -2032,7 +2054,7 @@ export interface RoomCandidate {
       | "capture_blocked";
   }[];
   /**
-   * True when a required contribution was excluded: nothing it observed is authoritative coverage, and it clears no failure.
+   * True when a required contribution was excluded or a saved file was left out: nothing it observed is authoritative coverage, and it clears no failure.
    */
   coverageLimited: boolean;
   checks: {

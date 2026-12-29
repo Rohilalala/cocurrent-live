@@ -490,6 +490,12 @@ export interface CheckReport {
   /** A conflict: the files that clash and whose saved work touches each. */
   readonly files: readonly { readonly path: string; readonly who: readonly string[] }[];
   readonly moreFiles: number;
+  /** Saved files the check did not look at, so it covers nothing of them. */
+  readonly leftOut?: readonly { readonly path: string; readonly who: readonly string[] }[];
+  readonly moreLeftOut?: number;
+  /** Saved files the check's own protected copy was used instead of. A pass can have these. */
+  readonly replaced?: readonly { readonly path: string; readonly who: readonly string[] }[];
+  readonly moreReplaced?: number;
   /** What the check printed: text of the project's own code. */
   readonly output: string | null;
   readonly outputExpired: boolean;

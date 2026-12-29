@@ -335,6 +335,89 @@ describe.skipIf(DATABASE_URL === "")("why the last finished check did not pass",
     expect(shown.text + JSON.stringify(data)).not.toContain("OLDLOGS");
   });
 
+  /** `finish` on the room's latest check, as p1's connector with those features asks. */
+  async function finish(features?: string) {
+    const { attemptId } = (await status(p1.device, NEW)).verification.lastCompleted;
+    const res = await fetch(`${server.origin}/pilot/v1/operations/finish`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${p1.device.secret}`,
+        "content-type": "application/json",
+        ...(features === undefined ? {} : { "cocurrent-features": features }),
+      },
+      body: JSON.stringify({
+        protocolVersion: "0.2.0",
+        requestId: `rq.report.${String(Math.random()).slice(2, 10)}`,
+        projectId: null,
+        sessionId: null,
+        args: { candidateId: attemptId },
+      }),
+    });
+    expect(res.status).toBe(409);
+    return ((await res.json()) as Record<string, any>).error.details as string[];
+  }
+  const passedChecks = [{ checkId: "check.email", result: "passed", exitCode: 0 }];
+  const LEFT = "its commands passed, but they did not look at every saved file";
+
+  test("a run that left saved files out names them and whose, to whoever may read why", async () => {
+    await checked({
+      status: "incomplete",
+      checks: passedChecks,
+      reason: LEFT,
+      leftOut: { paths: [{ path: "app/cart.ts", sessions: [p1.pt, p2.pt] }], count: 3 },
+      replaced: { paths: [{ path: "package.json", sessions: [p2.pt] }], count: 1 },
+    });
+    expect((await status(p1.device, NEW)).verification.lastCompleted.report).toEqual({
+      reason: LEFT,
+      leftOut: [{ path: "app/cart.ts", sessionIds: [p1.pt, p2.pt] }],
+      moreLeftOut: 2,
+      replaced: [{ path: "package.json", sessionIds: [p2.pt] }],
+    });
+    const old = await status(p1.device, "capture-blocked, check-turns");
+    expect(JSON.stringify(old)).not.toContain("app/cart.ts");
+    const names = (
+      await pool.query<{ display_name: string }>(
+        `SELECT u.display_name FROM collab_participants p JOIN pilot_memberships m
+             ON m.id = p.member_id JOIN pilot_users u ON u.id = m.user_id
+          WHERE 'pt.' || p.id::text = ANY($1) ORDER BY array_position($1, 'pt.' || p.id::text)`,
+        [[p1.pt, p2.pt]],
+      )
+    ).rows.map((r) => r.display_name);
+    expect((await page("pm")).check.report).toMatchObject({
+      leftOut: [{ path: "app/cart.ts", who: names }],
+      moreLeftOut: 2,
+      replaced: [{ path: "package.json", who: [names[1]] }],
+    });
+    const viewer = await page("viewer");
+    expect(viewer.check.report).toBeUndefined();
+    expect(viewer.text).not.toContain("app/cart.ts");
+
+    expect(await finish(NEW)).toEqual([
+      "NOT_PASSED: incomplete",
+      "LEFT_OUT: the check did not look at app/cart.ts and 2 more. Whoever saved a file can withdraw it, or whoever maintains the check can have the check take it; status names whose they are",
+    ]);
+    for (const features of [undefined, "capture-blocked, check-turns"]) {
+      expect(await finish(features)).toEqual(["NOT_PASSED: incomplete"]);
+    }
+  });
+
+  test("a pass says which protected files replaced saved ones, and nothing else", async () => {
+    await checked({
+      status: "passed",
+      checks: passedChecks,
+      replaced: { paths: [{ path: "package.json", sessions: [p1.pt] }], count: 1 },
+    });
+    expect((await status(p1.device, NEW)).verification.lastCompleted.report).toEqual({
+      replaced: [{ path: "package.json", sessionIds: [p1.pt] }],
+    });
+    expect((await status(p1.device)).verification?.lastCompleted?.report).toBeUndefined();
+    expect((await page("pm")).check.report).toMatchObject({
+      files: [],
+      replaced: [{ path: "package.json" }],
+    });
+    expect((await page("viewer")).check.report).toBeUndefined();
+  });
+
   test("a pass has none of it, and a result stored without words still says something", async () => {
     await checked({ status: "passed" });
     expect((await page("pm")).check.report).toBeUndefined();

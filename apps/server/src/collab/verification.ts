@@ -1225,8 +1225,8 @@ interface StoredAttempt {
 
 /**
  * The room's checks, oldest first, without their output: no view shows it, and it is most of what
- * is stored. `newestFinished`: only the latest one that has a result, without the result, which is
- * all `finish` asks about while it holds the room.
+ * is stored. `newestFinished`: only the latest one that has a result, and of that only what it left
+ * out, which is all `finish` asks about while it holds the room.
  */
 async function storedAttempts(
   db: Queryable,
@@ -1252,7 +1252,7 @@ async function storedAttempts(
             ${
               // Old rows' logs are never read; a check's output only for the newest finished one.
               newestFinished
-                ? "NULL AS result, NULL AS projection"
+                ? "jsonb_strip_nulls(jsonb_build_object('leftOut', r.result->'leftOut')) AS result, NULL AS projection"
                 : `r.result - 'logs' - CASE WHEN a.ordinal = (SELECT max(f.ordinal) FROM attempt_results f
                                                                WHERE f.project_id = $1)
                                             THEN '' ELSE 'output' END AS result, r.projection`
@@ -1422,7 +1422,12 @@ const sameWork = (a: Contribution | undefined, b: Contribution | undefined) =>
 interface Refused {
   readonly message: string;
   readonly detail: string;
+  /** A second detail that names saved files: only for who may read the report. */
+  readonly leftOut?: string;
 }
+
+/** How that detail starts; operations.ts keeps it from a connector that is not to have it. */
+export const LEFT_OUT = "LEFT_OUT: ";
 
 const notCurrent = (why: string): Refused => ({
   message: "you cannot finish on this check",
@@ -1450,9 +1455,18 @@ function cannotFinish(
     };
   }
   if (last.status !== "passed") {
+    const left = last.result?.["leftOut"] as Unchecked | undefined;
+    const named = left?.paths.slice(0, 3).map((entry) => entry.path) ?? [];
+    const more = (left?.count ?? 0) - named.length;
     return {
       message: "the latest check has not passed",
       detail: `NOT_PASSED: ${last.status ?? "pending"}`,
+      ...(left !== undefined && {
+        leftOut:
+          `${LEFT_OUT}the check did not look at ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}. ` +
+          "Whoever saved a file can withdraw it, or whoever maintains the check can have the check take it; " +
+          "status names whose they are",
+      }),
     };
   }
   const { pins } = fresh;
@@ -1493,11 +1507,35 @@ const NOT_PASSED: Record<string, string> = {
   setup_required: "the check could not be run",
 };
 
-/** Why the finished check `last` did not pass, from its stored result; null when it did. */
+/** The runner's lists of what it did not take from the saved work (apps/runner check-file.ts). */
+interface Unchecked {
+  readonly paths: readonly { readonly path: string; readonly sessions: readonly string[] }[];
+  readonly count: number;
+}
+
+/** One such list as a report gives it, under `key` and, when not all are named, `more`. */
+function uncheckedIn<K extends "leftOut" | "replaced">(
+  result: Record<string, unknown>,
+  key: K,
+): Partial<Pick<CheckReport, K | `more${Capitalize<K>}`>> {
+  const list = result[key] as Unchecked | undefined;
+  if (list === undefined) return {};
+  const more = list.count - list.paths.length;
+  return {
+    [key]: list.paths.map((entry) => ({ path: entry.path, sessionIds: entry.sessions })),
+    ...(more > 0 && { [key === "leftOut" ? "moreLeftOut" : "moreReplaced"]: more }),
+  } as Partial<Pick<CheckReport, K | `more${Capitalize<K>}`>>;
+}
+
+/**
+ * What there is to say about the finished check `last`, from its stored result: why it did not
+ * pass, and what of the saved work it did not take. Of a pass only the latter; else null.
+ */
 function reportOf(last: StoredAttempt): CheckReport | null {
   const status = candidateStatus(last.status as string, last.excluded);
-  if (status === "passed") return null;
   const result = last.result ?? {};
+  const replaced = uncheckedIn(result, "replaced");
+  if (status === "passed") return replaced.replaced === undefined ? null : replaced;
   const words = (key: string) =>
     typeof result[key] === "string" && result[key] !== "" ? (result[key] as string) : null;
   const clashes = (result["clashes"] ?? []) as { path: string; sessions: string[] }[];
@@ -1514,6 +1552,8 @@ function reportOf(last: StoredAttempt): CheckReport | null {
       files: clashes.map((c) => ({ path: c.path, sessionIds: c.sessions })),
     }),
     ...(more > 0 && { moreFiles: more }),
+    ...uncheckedIn(result, "leftOut"),
+    ...replaced,
     ...(output !== null && { output }),
     // Only a check that ran printed anything.
     ...(result["outputExpired"] === true &&
@@ -1671,7 +1711,7 @@ export async function roomVerificationView(
             }),
       })),
       excluded: current.excluded,
-      coverageLimited: current.excluded.length > 0,
+      coverageLimited: current.excluded.length > 0 || current.result?.["leftOut"] !== undefined,
       checks: checksOf(current.result),
       coveredAcceptanceIds: covered,
       observedPassedAcceptanceIds: strings(projection?.["observedPassedAcceptanceIds"]),
@@ -1942,7 +1982,10 @@ async function performFinish(
         }
       : cannotFinish(fresh, last, sessionId);
   if (refused !== null) {
-    throw new CollabRefusal("CONFLICT", refused.message, [refused.detail]);
+    throw new CollabRefusal("CONFLICT", refused.message, [
+      refused.detail,
+      ...(actor.authority === "viewer" || !("leftOut" in refused) ? [] : [refused.leftOut as string]),
+    ]);
   }
   const self = fresh.included.find((c) => c.sessionId === sessionId) as Contribution;
 

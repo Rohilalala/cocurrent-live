@@ -597,7 +597,17 @@ describe('the project as a check with a check.json sees it', () => {
       assert.deepEqual(result.checks, [{ checkId: 'check.shop', result: check, exitCode }]);
       assert.deepEqual(result.leftOut, left);
       assert.deepEqual(result.replaced, saidBy('package.json', 'test/cart.test.mjs'));
+      // A pass that became incomplete says why in words; a failure keeps its own.
+      assert.match(result.reason, exitCode === 0
+        ? /did not look at every saved file.*withdraw it.*maintains the check/
+        : /^the check ended with exit code 1$/);
     }
+  });
+
+  test('a name with a direction character is written out in the lists', async () => {
+    const { result } = await laid({ candidate: ['src'], commands: [ok] }, { changes: { 'app/a\u202eb': 'x' } });
+    assert.equal(result.status, 'incomplete', result.setupReason);
+    assert.deepEqual(result.leftOut.paths.map((entry) => entry.path), ['app/a\\u{202E}b']);
   });
 
   test('a saved file where a protected folder stands, or under a protected file, was not looked at', async () => {

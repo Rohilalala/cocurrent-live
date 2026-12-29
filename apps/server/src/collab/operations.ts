@@ -36,7 +36,7 @@ import {
   type OperationInput,
   type OperationOutcome,
 } from "./participants.js";
-import { finishParticipant, type CollabVerification } from "./verification.js";
+import { finishParticipant, LEFT_OUT, type CollabVerification } from "./verification.js";
 import { ackOperation, messageOperation, readMessages } from "./messages.js";
 import { planOperation } from "./plan.js";
 
@@ -231,9 +231,13 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
           outcome = await handler(deps, actor, body as OperationInput);
         } catch (cause) {
           if (cause instanceof CollabRefusal) {
-            const details = announced
+            // File names of the last check go only to who gets its report.
+            const known = features.includes("check-output")
               ? cause.details
-              : cause.details.map((d) => d.replaceAll("capture_blocked", "no_snapshot"));
+              : cause.details.filter((d) => !d.startsWith(LEFT_OUT));
+            const details = announced
+              ? known
+              : known.map((d) => d.replaceAll("capture_blocked", "no_snapshot"));
             return send(reply, operation, requestId, cause.code, cause.message, details);
           }
           if (cause instanceof RequestIdReused) {

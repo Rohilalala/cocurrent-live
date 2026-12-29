@@ -44,4 +44,25 @@ describe("why the last finished check did not pass, on the room page", () => {
     expect(shown({ outputExpired: true })).toContain("The output of this check has expired.");
     expect(shown({ outputExpired: true })).not.toContain("<details");
   });
+
+  test("the files left out and the ones replaced, with whose, under their own words", () => {
+    const html = shown({
+      reason: "its commands passed, but they did not look at every saved file",
+      leftOut: [{ path: "app/cart.ts", who: ["Maya"] }],
+      moreLeftOut: 2,
+      replaced: [{ path: "package.json", who: ["Ben"] }],
+    });
+    expect(html).toContain("Saved files the check did not look at:");
+    expect(html).toContain("app/cart.ts</bdi>, saved by Maya</li>");
+    expect(html).toContain("and 2 more files");
+    expect(html).toContain("The check used its own protected copy instead of these saved files:");
+    expect(html).toContain("package.json</bdi>, saved by Ben</li>");
+  });
+
+  test("a pass with a replaced file says only that", () => {
+    const html = shown({ reason: undefined, replaced: [{ path: "package.json", who: [] }] });
+    expect(html).not.toContain("didn&#x27;t pass");
+    expect(html).not.toContain("did not look at");
+    expect(html).toContain("protected copy");
+  });
 });

@@ -124,8 +124,23 @@ export function checkLines({
   return lines;
 }
 
+/** Saved files a check says something about, each with whose it is. */
+function SavedFiles({ label, files, more = 0 }: { label: string; files: CheckReport["files"]; more?: number }) {
+  return (
+    <ul aria-label={label}>
+      {files.map((f) => (
+        <li key={f.path}>
+          <bdi className="mono">{f.path}</bdi>
+          {f.who.length > 0 && `, saved by ${listed(f.who)}`}
+        </li>
+      ))}
+      {more > 0 && <li>and {plural(more, "more file")}</li>}
+    </ul>
+  );
+}
+
 /**
- * Why the last finished check did not pass. Outside the status region: what a check printed is read
+ * Why the last finished check did not pass, and what of the saved work it did not take. Outside the status region: what a check printed is read
  * on demand, never announced.
  */
 export function CheckWhy({ report }: { report: CheckReport }) {
@@ -133,15 +148,19 @@ export function CheckWhy({ report }: { report: CheckReport }) {
     <div className="check-why">
       {report.reason !== undefined && <p>Why it didn&apos;t pass: {report.reason}.</p>}
       {report.files.length > 0 && (
-        <ul aria-label="Files that clash">
-          {report.files.map((f) => (
-            <li key={f.path}>
-              <bdi className="mono">{f.path}</bdi>
-              {f.who.length > 0 && `, saved by ${listed(f.who)}`}
-            </li>
-          ))}
-          {report.moreFiles > 0 && <li>and {plural(report.moreFiles, "more file")}</li>}
-        </ul>
+        <SavedFiles label="Files that clash" files={report.files} more={report.moreFiles} />
+      )}
+      {report.leftOut !== undefined && (
+        <>
+          <p>Saved files the check did not look at:</p>
+          <SavedFiles label="Files not looked at" files={report.leftOut} more={report.moreLeftOut} />
+        </>
+      )}
+      {report.replaced !== undefined && (
+        <>
+          <p>The check used its own protected copy instead of these saved files:</p>
+          <SavedFiles label="Files replaced" files={report.replaced} more={report.moreReplaced} />
+        </>
       )}
       {report.output !== null && (
         <details>
