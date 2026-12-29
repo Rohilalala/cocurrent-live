@@ -17,7 +17,7 @@ export class PilotError extends Error {
     code: PilotErrorCode,
     message: string,
     details: readonly string[] = [],
-    private readonly over?: 503,
+    private readonly over?: 503 | 507,
   ) {
     super(message);
     this.name = "PilotError";

@@ -60,6 +60,7 @@ a.row:hover { background: var(--surface-2); }
 .kind { color: var(--text-3); font-size: 12px; flex-shrink: 0; }
 .rel { color: var(--muted); font-size: 11px; width: 120px; flex-shrink: 0; }
 .empty-row { padding: 16px 18px; color: var(--muted); font-size: 13.5px; }
+.empty-row.error-text { color: var(--danger); padding-top: 0; }
 
 /* ------------------------------------------------------------------ record */
 .tray.approved { margin-top: 26px; }

@@ -50,7 +50,7 @@ Known limits of the content scan, deliberately not handled yet:
 - notes, files, messages, company knowledge and draft specification documents stored before the written-text check above are served as stored;
 - a new snapshot manifest can reference a blob stored before this rule without uploading it again;
 - the handoff checkpoint listing still lists a blob that the checkpoint blob route then refuses to serve;
-- the blob upload route has no per-minute rate limit; large requests are capped in flight (below), and there is no aggregate blob quota (CR-06, CC-027).
+- the blob upload route has no per-minute rate limit; large requests are capped in flight (below), and stored bytes are limited per company ("Storage limits").
 
 ## Test isolation
 The runner control process is trusted and may need access to Docker to launch jobs; compromise of that control boundary can endanger the host. The job container must never mount Docker's socket, host home, credentials, other project volumes or broad host paths. Run non-root, read-only root filesystem where possible, writable tmpfs/work area only, disabled network, dropped capabilities, no-new-privileges, PID/CPU/memory/time/log limits. Dependency installation occurs separately in an operator-controlled image build. Do not run user source directly in the API process or runner control process.
@@ -65,6 +65,37 @@ Audit tables refuse UPDATE, DELETE and TRUNCATE by database trigger (migration 0
 
 ## Observability
 Log correlation IDs, versions, counts, bounded error categories and timing. Source snippets belong only in authorized, bounded findings; never log entire source payloads or native transcripts. Redact auth headers at ingress and before error serialization. Logs rotate by size. Report host versions and measured limits without machine usernames or absolute customer paths in shared evidence.
+
+## Storage limits (CR-06; first slice of CC-025 and CC-027)
+
+The uploads and the database are on one host disk, so one company filling it stops PostgreSQL for all. Two limits (`apps/server/src/pilot/storage.ts`):
+
+| Limit | Value | Over it |
+|---|---|---|
+| Stored bytes of one company: room blobs, uploaded files, reference documents and snapshot manifests, each at least one 4 KiB block | 5 GiB, `COCURRENT_COMPANY_STORAGE_BYTES` | 507, `COMPANY_STORAGE_FULL`, `Retry-After: 30`, nothing stored |
+| Free space on the volume of the data directory | 2 GiB, a constant | 507, `SERVER_STORAGE_FULL`, for every company |
+
+**Below the floor, every write is refused unless it is listed** (`KEPT_BELOW_FLOOR` in `pilot/routes.ts`), before its body is read, from a free-space reading at most a second old. Listed: sign-in and sign-out; heartbeat, receipts and `/operations` (small bodies, capped messages); blob and snapshot posts, which check for themselves so that what is already stored still passes; revoking a device; removing a member or changing a role; the operator's account actions; closing a room or releasing someone from it; and deletes. Everything else waits: uploads, drafts, submit, approve, threads, shares, notes, settings, pairing a device, session events and context acknowledgements. A new write route is refused until someone lists it; `storage-limits.integration.ts` fails until it is in one of the two lists.
+
+Over the company limit, what is already stored (a blob, a document, an exact retry of a snapshot) is still accepted, and reads, joins, heartbeats and sign-ins are unaffected. Nothing is persisted: a company's bytes are counted from its rows and blob directories when first needed, moved by each write, and counted again before a refusal (at most every 5 s, or ten times what a count takes). Reservations are taken synchronously, so two uploads cannot both take the last bytes; the count is per server process (there is one).
+
+A room never passes on the older save of a refused one. A companion that reports its capture head is left out by that head. One that does not is recorded as `blob_refused` or `snapshot_refused` until a later save is admitted. Every released companion treats 507 as "send again": the save arrives by itself once there is room.
+
+**Not counted against the company limit.** Each of these stops below the disk floor, except where a row says otherwise. Measured 2026-12-27 on a laptop, one member, one request at a time, incompressible text; database growth.
+
+| What a member writes | Each | Rate | Per second | Below the floor |
+|---|---|---|---|---|
+| Draft records. One text is at most 32 KiB; a record still has any number of sources, paths, tags and relations inside the 1 MiB request, and a draft is at most 4 million characters. The number of drafts is unlimited | up to about the request's size | 15/s | tens of MB with many fields | refused |
+| Submitted drafts (stored proposals) | up to the draft's size, at most about 4 MB | | | refused |
+| New drafts | 4 KB, or the size of the approved graph | 340/s | 1.4 MB and up | refused |
+| Engineer shares, thread posts and new threads | 9 to 10 KB | 680 to 780/s | 6 to 8 MB | refused |
+| PM notes | 9 KB | 120/s | 1.1 MB | refused |
+| Context reads (a delivery row each) | 0.9 KB | 750/s | 0.7 MB | **continues** (a read) |
+| Session messages (`/operations`) | about 3 KB (estimate) | 30 a minute | at most 100 MB a day | continues |
+| Other `/operations` writes, heartbeats, receipts, sign-ins | small | no general request limit | not measured | continue |
+| Verification runs (job, selection, result; output expires) | 18 KB with one participant and no output | one at a time on the host | | continue |
+
+So above the floor one member can still fill the disk down to it with text, drafts fastest; below it, what continues is under 1 MB a second. Request rate limits (none exists beyond sign-in, pairing, session events and messages) are a later ticket.
 
 ## Load limits (CC-024)
 

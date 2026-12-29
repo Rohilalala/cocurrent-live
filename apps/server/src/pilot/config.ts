@@ -111,6 +111,12 @@ export function loadPilotConfig(env: NodeJS.ProcessEnv = process.env): LoadedPil
     problems.push("COCURRENT_PILOT_WEB_DIR must be an absolute path");
   }
 
+  // Refused rather than defaulted: a mistyped limit must not silently become 5 GiB.
+  const rawStorage = (env.COCURRENT_COMPANY_STORAGE_BYTES ?? "").trim();
+  if (rawStorage !== "" && !/^[1-9]\d{0,15}$/.test(rawStorage)) {
+    problems.push("COCURRENT_COMPANY_STORAGE_BYTES must be a whole number of bytes above 0");
+  }
+
   const origins = (env.COCURRENT_PILOT_ALLOWED_ORIGINS ?? "")
     .split(",")
     .map((o) => o.trim())
@@ -124,6 +130,7 @@ export function loadPilotConfig(env: NodeJS.ProcessEnv = process.env): LoadedPil
       secureCookies: env.COCURRENT_PILOT_SECURE_COOKIES === "1",
       allowedOrigins: origins,
       sessionTtlHours: intFromEnv(env, "COCURRENT_PILOT_SESSION_TTL_HOURS", 12),
+      ...(rawStorage === "" ? {} : { companyStorageBytes: Number(rawStorage) }),
     },
     trustProxy: loadTrustProxy(env, problems),
     problems,
