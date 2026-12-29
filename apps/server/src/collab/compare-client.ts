@@ -13,6 +13,11 @@ export interface CompareInput {
   readonly originals: Readonly<Record<string, string>>;
   readonly a: Readonly<Record<string, string | null>>;
   readonly b: Readonly<Record<string, string | null>>;
+  /**
+   * Files the two started from different versions of: `originals` holds the newer one, and this
+   * side's change, made on `from`, is moved onto it first.
+   */
+  readonly rebase?: readonly { readonly path: string; readonly side: Side; readonly from: string }[];
 }
 
 export type Side = "a" | "b";
@@ -32,6 +37,10 @@ export interface CompareResult {
   readonly findings: CompareFinding[];
   /** Changed files that did not parse. */
   readonly unparsed: { readonly side: Side; readonly file: string }[];
+  /** Files whose older change does not fit the newer version: that is between its owner and git. */
+  readonly leftOut: string[];
+  /** There was more than one answer holds: nothing may be taken as gone. */
+  readonly truncated: boolean;
 }
 
 export interface Comparer {
@@ -61,7 +70,10 @@ function checked(input: CompareInput, body: unknown): CompareResult {
         KINDS.has(f?.kind) && side(f.causeSide) && paths.has(f.causeFile) && paths.has(f.effectFile) &&
         typeof f.gone === "boolean" && name(f.symbol) && name(f.renamedTo),
     ) &&
-    answer.unparsed.every((u) => side(u?.side) && paths.has(u.file));
+    answer.unparsed.every((u) => side(u?.side) && paths.has(u.file)) &&
+    list(answer.leftOut) &&
+    answer.leftOut.every((f) => paths.has(f)) &&
+    typeof answer.truncated === "boolean";
   if (!fine) throw new Error("the compare service answered something else");
   return answer;
 }

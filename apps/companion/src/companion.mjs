@@ -249,7 +249,7 @@ export async function runCompanion({
     if (!comparing || dead) return;
     const superseded = () => dead || store.pending().some((p) => p.sequence > manifest.sequence)
       || (store.lastAccepted()?.sequence ?? 0) > manifest.sequence;
-    const failed = (answer) => {
+    const keep = (answer) => {
       // No such route: this server compares nothing, and is not asked again.
       if (notCompared(answer)) comparing = false;
       else {
@@ -271,11 +271,11 @@ export async function runCompanion({
         const put = await transport.putOriginal(roomId, sha256, bytes);
         if (verdict(put) === 'ok') sentStarts.add(sha256);
         // A refused original only leaves its path uncompared: the list still goes.
-        else if (notCompared(put) || verdict(put) === 'fault') return failed(put);
+        else if (notCompared(put) || verdict(put) === 'fault') return keep(put);
       }
       if (superseded()) return;
       const answer = await transport.postChanges(roomId, { sequence: manifest.sequence, startedAt: own.startedAt, files: own.files });
-      if (verdict(answer) !== 'ok') failed(answer);
+      if (verdict(answer) !== 'ok') keep(answer);
     } catch (error) {
       if (!dead) untold = manifest;
       log('changes_error', { sequence: manifest.sequence, code: error?.code ?? error?.status ?? error?.name });

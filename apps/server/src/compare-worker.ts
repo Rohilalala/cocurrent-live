@@ -7,7 +7,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { parentPort } from "node:worker_threads";
-import { analyzePair, loadLanguages, Workspace, type Overlay } from "@cocurrent/conflicts";
+import { analyzePair, loadLanguages, mergeText, Workspace, type Overlay } from "@cocurrent/conflicts";
 import { MAX_FINDINGS, MAX_NAME, type CompareInput, type CompareResult, type Side } from "./collab/compare-client.js";
 
 const TSCONFIG = JSON.stringify({
@@ -22,9 +22,25 @@ const inside = (path: string): boolean =>
 
 const overlay = (session: Side, files: CompareInput["a"]): Overlay => ({ session, snapshot: session, files: new Map(Object.entries(files)) });
 
-function compare({ originals, a, b }: CompareInput, folder: string): CompareResult {
-  const paths = [originals, a, b].flatMap(Object.keys);
+function compare({ originals, a: sentA, b: sentB, rebase = [] }: CompareInput, folder: string): CompareResult {
+  const [a, b] = [{ ...sentA }, { ...sentB }];
+  const paths = [...[originals, a, b].flatMap(Object.keys), ...rebase.map((r) => r.path)];
   if (!paths.every(inside)) throw new Error("a path leaves the folder");
+  // An older change is moved onto the newer version. Where it does not fit, it clashes with work
+  // that has already landed, not with the teammate.
+  const leftOut: string[] = [];
+  for (const { path, side, from } of rebase) {
+    const files = side === "a" ? a : b;
+    const saved = files[path];
+    const onto = originals[path];
+    const moved = saved == null || onto === undefined ? undefined : mergeText(from, saved, onto).merged;
+    if (moved !== undefined) files[path] = moved;
+    else {
+      delete a[path];
+      delete b[path];
+      leftOut.push(path);
+    }
+  }
   const dir = join(folder, "repo");
   mkdirSync(dir);
   for (const [path, text] of Object.entries(originals)) {
@@ -56,6 +72,8 @@ function compare({ originals, a, b }: CompareInput, folder: string): CompareResu
       };
     }),
     unparsed: result.unparsed.slice(0, MAX_FINDINGS).map((u) => ({ side: u.session as Side, file: u.file })),
+    leftOut: leftOut.slice(0, MAX_FINDINGS),
+    truncated: wanted.length > MAX_FINDINGS || result.unparsed.length > MAX_FINDINGS || leftOut.length > MAX_FINDINGS,
   };
 }
 

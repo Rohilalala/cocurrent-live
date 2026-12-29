@@ -296,6 +296,16 @@ async function expireRows(
     );
     // Conflicts long cleared, and the change lists of those who are gone.
     await db.query("DELETE FROM collab_findings WHERE room_id = $1 AND resolved_at < $2", [room.id, cut.old]);
+    // And what was still open with someone who is gone.
+    await db.query(
+      `DELETE FROM collab_findings f WHERE f.room_id = $1 AND f.first_seen < $2 AND EXISTS (
+         SELECT 1 FROM collab_participants p
+           JOIN pilot_membership_records m ON m.id = p.member_id
+           JOIN pilot_users u ON u.id = m.user_id
+          WHERE p.id IN (f.participant_a, f.participant_b)
+            AND (p.state IN ('finished', 'left') OR m.removed_at IS NOT NULL OR u.disabled_at IS NOT NULL))`,
+      [room.id, cut.old],
+    );
     await db.query(
       `DELETE FROM collab_changes c USING collab_participants p
         WHERE c.room_id = $1 AND p.id = c.participant_id AND p.state IN ('finished', 'left')

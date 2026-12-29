@@ -23,8 +23,7 @@ import {
   renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
-} from "node:fs";
+  writeFileSync, existsSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -530,6 +529,25 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
           if (copied.has(path)) continue;
           copied.add(path);
           copy(path, join(b.dir, b.sha256), b.sha256);
+        }
+      },
+    );
+    // …the versions a comparison was told their changes started from…
+    await each<{ ws: string; sha256: string }>(
+      client,
+      `${sets} SELECT DISTINCT r.project_id AS ws, f->>'start' AS sha256
+         FROM (SELECT * FROM collab_changes WHERE ${filter("collab_changes") ?? "false"}) c
+         JOIN collab_rooms r ON r.id = c.room_id, jsonb_array_elements(c.files) f
+        WHERE f->>'start' IS NOT NULL`,
+      (page) => {
+        for (const b of page) {
+          if (!SHA256.test(b.sha256)) throw new Error("a stored change list holds an invalid sha256");
+          const path = `blobs/${b.ws}/${b.sha256}`;
+          const from = join(store(b.ws), b.sha256);
+          // One that was refused, or never sent, is not there.
+          if (copied.has(path) || !existsSync(from)) continue;
+          copied.add(path);
+          copy(path, from, b.sha256);
         }
       },
     );

@@ -67,7 +67,7 @@ const LOCK_WAIT = "2s";
 const LOCK = [0x43433231, 1] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The only shapes a purge removes: one uploaded file, or one room's whole store. */
-const ENTRY = /^(files\/(?!\.\.?$)[^/\\]+|collab\/ws\.[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12})$/;
+const ENTRY = /^(files\/(?!\.\.?$)[^/\\]+|collab\/ws\.[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}(\/blobs\/[0-9a-f]{64})?)$/;
 
 const SUBJECT = {
   project: "pilot_projects",
@@ -481,7 +481,9 @@ async function purgePerson(
   user: string,
   apply: boolean,
   counts: Record<string, number>,
-): Promise<void> {
+): Promise<string[]> {
+  const originals = await purgeComparisons(db, user, apply);
+  if (originals.length > 0) counts.originalsRemoved = originals.length;
   const ids = async (sql: string): Promise<string[]> =>
     (await db.query<{ id: string }>(sql, [user])).rows.map((r) => r.id);
   const devices = await ids("SELECT id::text FROM pilot_device_records WHERE user_id = $1");
@@ -510,7 +512,7 @@ async function purgePerson(
     `SELECT count(*) AS n FROM pilot_activity WHERE ${activity}`,
     [theirs, refs],
   );
-  if (!apply) return;
+  if (!apply) return originals;
 
   await db.query("SELECT cocurrent_allow_audit_purge()");
   await db.query(
@@ -560,6 +562,38 @@ async function purgePerson(
       WHERE id = $1`,
     [user],
   );
+  return originals;
+}
+
+/**
+ * What comparing their work kept (collab/conflicts.ts): the rows about them, and the starting
+ * versions only they needed. A version a snapshot or someone else's list names stays.
+ */
+async function purgeComparisons(db: PoolClient, user: string, apply: boolean): Promise<string[]> {
+  const theirs = (
+    await db.query<{ id: string }>(
+      "SELECT p.id FROM collab_participants p JOIN pilot_membership_records m ON m.id = p.member_id WHERE m.user_id = $1",
+      [user],
+    )
+  ).rows.map((r) => r.id);
+  const only = await db.query<{ ws: string; sha: string }>(
+    `SELECT DISTINCT r.project_id AS ws, f ->> 'start' AS sha
+       FROM collab_changes c JOIN collab_rooms r ON r.id = c.room_id, jsonb_array_elements(c.files) f
+      WHERE c.participant_id = ANY ($1::uuid[]) AND f ->> 'start' ~ '^[0-9a-f]{64}$'
+        AND NOT EXISTS (SELECT 1 FROM collab_changes o, jsonb_array_elements(o.files) g
+                         WHERE o.room_id = c.room_id AND o.participant_id <> ALL ($1::uuid[])
+                           AND g ->> 'start' = f ->> 'start')
+        AND NOT EXISTS (SELECT 1 FROM session_snapshots s, jsonb_array_elements(s.manifest -> 'files') g
+                         WHERE s.project_id = r.project_id AND g ->> 'sha256' = f ->> 'start')`,
+    [theirs],
+  );
+  if (apply) {
+    for (const table of ["collab_findings", "collab_pairs"]) {
+      await db.query(`DELETE FROM ${table} WHERE participant_a = ANY ($1::uuid[]) OR participant_b = ANY ($1::uuid[])`, [theirs]);
+    }
+    await db.query("DELETE FROM collab_changes WHERE participant_id = ANY ($1::uuid[])", [theirs]);
+  }
+  return only.rows.map((r) => `collab/${r.ws}/blobs/${r.sha}`);
 }
 
 /**
@@ -647,7 +681,7 @@ async function purge(
     let files: string[] = [];
     if (kind === "person") {
       if (!replaying) await assertNotSoleHolder(db, id, apply);
-      await purgePerson(db, id, apply, counts);
+      files = await purgePerson(db, id, apply, counts);
     } else {
       files = await purgeScope(db, kind, id, apply, dataRoot, counts);
     }

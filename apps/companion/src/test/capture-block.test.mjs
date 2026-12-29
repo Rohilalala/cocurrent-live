@@ -1826,9 +1826,9 @@ test('a starting version the list dropped is sent again when it is named again',
     const tracked = String(git(c.root, ['ls-files', 'src'])).split('\n')[0];
     assert.ok(tracked);
     const original = readFileSync(path.join(c.root, tracked));
-    const save = async (bytes, label) => {
+    const save = async (content, label) => {
       const admitted = c.server.admissions.length;
-      writeFileSync(path.join(c.root, tracked), bytes);
+      writeFileSync(path.join(c.root, tracked), content);
       await waitFor(() => c.server.admissions.length > admitted, label);
     };
     await save('edited\n', 'edited');
@@ -1852,15 +1852,15 @@ test('a newer capture stops the telling of an older one', async () => {
     told.push(JSON.parse(init.body).sequence);
     return answer(200);
   } });
-  const prepared = () => c.logs.filter((l) => l.event === 'snapshot_prepared').length;
+  const preparedCount = () => c.logs.filter((l) => l.event === 'snapshot_prepared').length;
   try {
     await waitFor(() => c.server.admissions.length === 1, 'the first capture');
     const tracked = String(git(c.root, ['ls-files', 'src'])).split('\n')[0];
     writeFileSync(path.join(c.root, tracked), 'edited\n');
     await waitFor(() => !first, 'the older one is being told');
-    const before = prepared();
+    const before = preparedCount();
     writeFileSync(path.join(c.root, tracked), 'edited more\n');
-    await waitFor(() => prepared() > before, 'a newer capture');
+    await waitFor(() => preparedCount() > before, 'a newer capture');
     release();
     await waitFor(() => c.server.admissions.length === 2, 'the newer one is saved');
     assert.equal(told.length, 2, String(told));

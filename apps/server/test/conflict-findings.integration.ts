@@ -15,7 +15,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vite
 import { createPool } from "../src/pool.js";
 import { compareClient, type Comparer } from "../src/collab/compare-client.js";
 import { CollabConflicts, notice, type ConflictsOptions } from "../src/collab/conflicts.js";
+import { runDeletion } from "../src/delete-cli.js";
 import { expireData } from "../src/expire-cli.js";
+import { exportData } from "../src/export-cli.js";
 import { createStorage } from "../src/pilot/storage.js";
 import {
   call,
@@ -151,7 +153,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     return { ...r, priya, arjun };
   }
 
-  async function save(who: Device, ws: string, work: Work, o: { changes?: string[]; extra?: { path: string; start: string }[] } = {}) {
+  async function save(who: Device, ws: string, work: Work, o: { changes?: string[]; extra?: { path: string; start: string }[]; startedAt?: number } = {}) {
     const latest = (await call(server.origin, who, "GET", `/rooms/${ws}/snapshots/latest`)).json.data as { sequence: number | null };
     const files = [];
     for (const [path, [start]] of Object.entries(work)) {
@@ -162,7 +164,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
       }
       files.push({ path, start: start === null ? null : sha(start) });
     }
-    const sent = await call(server.origin, who, "POST", `/rooms/${ws}/changes`, { sequence: (latest.sequence ?? 0) + 1, files: [...files, ...(o.extra ?? [])] });
+    const sent = await call(server.origin, who, "POST", `/rooms/${ws}/changes`, { sequence: (latest.sequence ?? 0) + 1, files: [...files, ...(o.extra ?? [])], ...(o.startedAt === undefined ? {} : { startedAt: o.startedAt }) });
     expect(sent.status, JSON.stringify(sent.json)).toBe(200);
     const saved = await saveSnapshot(server.origin, who, ws, PINS, Object.entries(work).map(([p, [, now]]) => [p, now] as const));
     expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
@@ -419,6 +421,194 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     for (const name of readdirSync(store)) utimesSync(join(store, name), past, past);
     await expireData(pool, { dataDir: server.dataDir, days: 1, apply: true });
     expect(readdirSync(store)).toContain(sha(USER));
+  });
+
+  test("the same person who finished and joined again does not clash with themself", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(LINES_A));
+    await pool.query("UPDATE collab_participants SET state = 'finished', ended_at = now() WHERE room_id = $1 AND device_id = $2", [r.id, r.priya.id]);
+    await pool.query("DELETE FROM collab_claims WHERE room_id = $1", [r.id]);
+    expect((await operation(server.origin, r.priya, "project.join", { projectId: r.ws })).status).toBe(200);
+    await operation(server.origin, r.priya, "define", { intent: intentFor("task.api", ["src/producer.ts"]) });
+    await save(r.priya, r.ws, lines(LINES_B));
+    expect(await findings(r.id)).toEqual([]);
+  });
+
+  test("work received from the other is continued, not clashed with, until the other moves on", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(LINES_A));
+    await save(r.arjun, r.ws, lines(LINES_A));
+    await save(r.arjun, r.ws, lines(LINES_A.replace("a: 1", "a: 1, more: 2")));
+    expect(await told(r.arjun, r.ws)).toEqual([]);
+    await save(r.priya, r.ws, lines(LINES_A.replace("a: 1", "a: 9")));
+    expect(await told(r.arjun, r.ws)).toHaveLength(1);
+  });
+
+  test("a method that is gone is not spoken: whose it was is not known", async () => {
+    const r = await newRoom();
+    const py = "class User:\n    def save(self):\n        return 1\n";
+    await save(r.priya, r.ws, { "app/u.py": [py, py.replace("def save", "def store")] });
+    await save(r.arjun, r.ws, { "app/p.py": [null, "from app.u import User\nUser().save()\n"] });
+    expect(await told(r.arjun, r.ws)).toEqual([]);
+  });
+
+  const renamed = async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, { "src/user.ts": [USER, RENAMED] });
+    await save(r.arjun, r.ws, { "src/page.ts": [null, CALLER] });
+    return r;
+  };
+
+  test("never cleared because one side committed and pushed while the other typed on", async () => {
+    const r = await renamed();
+    // Priya pushed: her file leaves her list, its saved bytes are the same.
+    await save(r.priya, r.ws, { "src/user.ts": [USER, RENAMED], "src/x.ts": [null, "export {};\n"] }, { changes: ["src/x.ts"] });
+    await save(r.arjun, r.ws, { "src/page.ts": [null, `${CALLER}// one more line\n`] });
+    expect(await findings(r.id)).toEqual([{ kind: "name", announced: true, resolved: false }]);
+    expect(await told(r.arjun, r.ws)).toHaveLength(1);
+  });
+
+  test("fixed and then half-saved with the old name back: the clearing is taken back", async () => {
+    const r = await renamed();
+    active = make({ quietMs: 60_000, holdMs: 60_000 });
+    await save(r.arjun, r.ws, { "src/page.ts": [null, "export const p = 1;\n"] });
+    await save(r.arjun, r.ws, { "src/page.ts": [null, `${CALLER}export function (`] });
+    const row = await pool.query("SELECT cleared_since FROM collab_findings WHERE room_id = $1", [r.id]);
+    expect(row.rows).toEqual([{ cleared_since: null }]);
+  });
+
+  test("a finding not said yet is not said while its file cannot be judged", async () => {
+    const r = await newRoom();
+    const patient = make({ quietMs: 60_000, holdMs: 1_000 });
+    active = patient;
+    await save(r.priya, r.ws, { "src/user.ts": [USER, RENAMED] });
+    await save(r.arjun, r.ws, { "src/page.ts": [null, CALLER] });
+    await save(r.arjun, r.ws, { "src/page.ts": [null, `${CALLER}export function (`] });
+    await sleep(1_500);
+    await patient.idle();
+    expect(await told(r.arjun, r.ws)).toEqual([]);
+    await save(r.arjun, r.ws, { "src/page.ts": [null, `${CALLER}// done\n`] });
+    expect(await told(r.arjun, r.ws)).toHaveLength(1);
+  });
+
+  test("when the finder's answer was cut short, nothing of the pair is cleared", async () => {
+    const r = await renamed();
+    comparer = { compare: () => Promise.resolve({ findings: [], unparsed: [], leftOut: [], truncated: true }) };
+    await save(r.arjun, r.ws, { "src/page.ts": [null, "export const p = 1;\n"] });
+    expect(await findings(r.id)).toEqual([{ kind: "name", announced: true, resolved: false }]);
+  });
+
+  describe("two who started from different versions of one file", () => {
+    const landed = `${USER}export const landed = 1;\n`;
+    test("the older one's change is moved onto the newer version and compared there", async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, { "src/user.ts": [USER, LINES_A] }, { startedAt: 1_000 });
+      await save(r.arjun, r.ws, { "src/user.ts": [landed, LINES_B.concat("export const landed = 1;\n")] }, { startedAt: 2_000 });
+      expect(await told(r.priya, r.ws)).toEqual([SAME_LINES_PRIYA]);
+    });
+
+    test("an older change that clashes with what already landed is left to git", async () => {
+      const r = await newRoom();
+      await save(r.priya, r.ws, { "src/user.ts": [USER, LINES_A] }, { startedAt: 1_000 });
+      await save(r.arjun, r.ws, { "src/user.ts": [LINES_B, LINES_B.replace("b: 2", "b: 3")] }, { startedAt: 2_000 });
+      expect(await told(r.priya, r.ws)).toEqual([]);
+      const pair = await pool.query<{ left_out: string[] }>("SELECT left_out FROM collab_pairs WHERE room_id = $1", [r.id]);
+      expect(pair.rows[0]?.left_out).toEqual(["src/user.ts"]);
+    });
+  });
+
+  test("a pair that cannot be compared for a while says so once to both, and once when it can again", async () => {
+    const r = await newRoom();
+    comparer = { compare: () => Promise.reject(new Error("unreachable")) };
+    const c = make({ retryMs: 100, cannotMs: 600 });
+    active = c;
+    await save(r.priya, r.ws, lines(LINES_A));
+    await save(r.arjun, r.ws, lines(LINES_B));
+    expect(await told(r.priya, r.ws)).toEqual([]);
+    for (let i = 0; i < 100 && (await told(r.priya, r.ws)).length === 0; i += 1) await sleep(100);
+    const cannot = 'Cocurrent cannot compare your work with "Arjun"\'s (the comparing service is not working). Clashes between you will not be told.';
+    expect(await told(r.priya, r.ws)).toEqual([cannot]);
+    expect(await told(r.arjun, r.ws)).toEqual([cannot.replace("Arjun", "Priya")]);
+    await sleep(1_500);
+    expect(await told(r.priya, r.ws)).toHaveLength(1);
+    comparer = real;
+    for (let i = 0; i < 100 && (await told(r.priya, r.ws)).length < 3; i += 1) await sleep(100);
+    expect((await told(r.priya, r.ws)).slice(1)).toEqual(['Cocurrent is comparing your work with "Arjun"\'s again.', SAME_LINES_PRIYA]);
+  });
+
+  test("someone whose companion sends no list of changes: said, not silent", async () => {
+    const r = await newRoom();
+    const c = make({ cannotMs: 0 });
+    active = c;
+    await save(r.priya, r.ws, lines(LINES_A));
+    await saveSnapshot(server.origin, r.arjun, r.ws, PINS, [["src/user.ts", LINES_B]]);
+    c.admitted(r.id);
+    await c.idle();
+    expect(await told(r.priya, r.ws)).toEqual(['Cocurrent cannot compare your work with "Arjun"\'s (one of you sends no list of changes). Clashes between you will not be told.']);
+  });
+
+  test("a list that arrives after its snapshot is compared at once", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(LINES_A));
+    await saveSnapshot(server.origin, r.arjun, r.ws, PINS, [["src/user.ts", LINES_B]]);
+    await active.idle();
+    expect(await told(r.priya, r.ws)).toEqual([]);
+    await call(server.origin, r.arjun, "PUT", `/rooms/${r.ws}/originals/${sha(USER)}`, Buffer.from(USER));
+    await call(server.origin, r.arjun, "POST", `/rooms/${r.ws}/changes`, { sequence: 1, files: [{ path: "src/user.ts", start: sha(USER) }] });
+    for (let i = 0; i < 50 && (await told(r.priya, r.ws)).length === 0; i += 1) await sleep(100);
+    expect(await told(r.priya, r.ws)).toEqual([SAME_LINES_PRIYA]);
+  });
+
+  test("three notices for a pair at a time, then one line for the rest", async () => {
+    const r = await newRoom();
+    const work = (n: number): Work => Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`src/f${String(i)}.ts`, [USER, n === 1 ? LINES_A : LINES_B] as const]));
+    await save(r.priya, r.ws, work(1));
+    await save(r.arjun, r.ws, work(2));
+    const heard = await told(r.priya, r.ws);
+    expect(heard).toHaveLength(4);
+    expect(heard[3]).toBe('and 2 more clashes with "Arjun"; status lists them');
+  });
+
+  test("a change list is counted against the company, and only the newest two are kept", async () => {
+    const r = await newRoom();
+    const post = (origin: string, sequence: number) => call(origin, r.priya, "POST", `/rooms/${r.ws}/changes`, { sequence, files: [] });
+    for (const sequence of [900, 1, 2]) expect((await post(server.origin, sequence)).status).toBe(200);
+    const kept = await pool.query<{ sequence: string }>("SELECT sequence::text FROM collab_changes WHERE room_id = $1 ORDER BY sequence", [r.id]);
+    expect(kept.rows.map((k) => k.sequence)).toEqual(["1", "2"]);
+    const storage = createStorage({ pool, dataDir: server.dataDir, limitBytes: 1 });
+    const full = await startServer(pool, undefined, () => storage, () => make());
+    try {
+      const over = await post(full.origin, 3);
+      expect([over.status, over.json.error.details[0]]).toEqual([507, "COMPANY_STORAGE_FULL"]);
+    } finally {
+      await full.app.close();
+    }
+  });
+
+  test("a person's export has their starting versions, and deleting them removes those nobody else needs", async () => {
+    const r = await newRoom();
+    const mine = `${USER}// only Priya started here\n`;
+    await save(r.priya, r.ws, { "src/user.ts": [mine, `${mine}x\n`], "src/shared.ts": [USER, LINES_A] });
+    await save(r.arjun, r.ws, { "src/shared.ts": [USER, LINES_B] });
+    const store = join(server.dataDir, "collab", r.ws, "blobs");
+    const out = join(mkdtempSync(join(tmpdir(), "cc-export-")), "out");
+    await exportData(pool, { kind: "person", id: r.priya.userId, out, dataDir: server.dataDir });
+    expect(readdirSync(join(out, "blobs", r.ws))).toContain(sha(mine));
+    const at = { action: "mark" as const, kind: "person" as const, id: r.priya.userId, apply: true, dataDir: server.dataDir };
+    await runDeletion(pool, at);
+    await pool.query("UPDATE cocurrent_deletions SET marked_at = now() - interval '31 days' WHERE subject_id = $1", [r.priya.userId]);
+    await runDeletion(pool, { ...at, action: "purge" });
+    expect(readdirSync(store)).not.toContain(sha(mine));
+    expect(readdirSync(store)).toContain(sha(USER));
+    expect(await findings(r.id)).toEqual([]);
+  });
+
+  test("open findings of someone who is gone expire", async () => {
+    const r = await renamed();
+    await pool.query("UPDATE collab_participants SET state = 'left', ended_at = now() WHERE room_id = $1 AND device_id = $2", [r.id, r.arjun.id]);
+    await pool.query("UPDATE collab_findings SET first_seen = now() - interval '5 days' WHERE room_id = $1", [r.id]);
+    await expireData(pool, { dataDir: server.dataDir, days: 1, apply: true });
+    expect(await findings(r.id)).toEqual([]);
   });
 
   test("a notice stays within 240 characters and quotes every part", () => {

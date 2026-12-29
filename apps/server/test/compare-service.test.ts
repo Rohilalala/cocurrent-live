@@ -4,7 +4,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, get, type Server } from "node:http";
+import { createServer, get, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -172,6 +172,21 @@ parentPort.on("message", ({ dir }) => {
     expect(lstatSync(root).isSymbolicLink()).toBe(true);
     expect(readdirSync(target)).toEqual(["keep.txt"]);
   });
+
+  test("its log never quotes what it was sent", async () => {
+    const socket = join(dir, "quiet.sock");
+    const child = spawn(process.execPath, [CLI], { env: { PATH: process.env["PATH"], COCURRENT_COMPARE_SOCKET: socket }, stdio: ["ignore", "ignore", "pipe"] });
+    children.push(child);
+    let log = "";
+    child.stderr!.on("data", (d: Buffer) => (log += d.toString()));
+    for (let i = 0; i < 200 && !existsSync(socket); i += 1) await sleep(50);
+    await new Promise<void>((done, failed) => {
+      request({ socketPath: socket, path: "/compare", method: "POST" }, (res) => res.resume().on("end", done)).once("error", failed).end('{"originals": s3cretSource');
+    });
+    for (let i = 0; i < 100 && !log.includes("compare_failed"); i += 1) await sleep(20);
+    expect(log).toContain("SyntaxError");
+    expect(log).not.toContain("s3cret");
+  }, 30_000);
 
   test("what answers on the socket is not trusted: huge, garbage, a foreign path or silence", async () => {
     let answer: (res: import("node:http").ServerResponse) => void = silence;

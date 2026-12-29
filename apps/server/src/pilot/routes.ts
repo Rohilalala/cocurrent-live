@@ -297,6 +297,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
           blobRoot: join(deps.config.dataDir, "collab"),
           storage,
           budgetBytes: deps.collab.conflicts.budgetBytes,
+          listed: (roomId) => deps.collab?.conflicts?.admitted(roomId),
         });
       }
       registerCheckpointRoutes(scope, deps.pool);

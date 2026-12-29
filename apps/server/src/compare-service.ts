@@ -128,7 +128,7 @@ export function createCompareService(o: { timeoutMs?: () => number; root?: strin
         process.stderr.write(`${JSON.stringify({ event: "comparing", files: Object.keys(input.a).length + Object.keys(input.b).length })}\n`);
         answer(200, await run(input));
       } catch (error) {
-        process.stderr.write(`${JSON.stringify({ event: "compare_failed", reason: (error as Error).message.slice(0, 100) })}\n`);
+        process.stderr.write(`${JSON.stringify({ event: "compare_failed", reason: (error as Error).name })}\n`);
         answer(500, { error: "the comparison failed" });
       } finally {
         waiting -= 1;

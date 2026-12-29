@@ -30,7 +30,8 @@ import { wireId } from "./participants.js";
  * The server holds no repository. A companion says which saved files are its person's own change
  * and sends the version each started from; a path the two started differently from is left out.
  * A finding is said only once it has held (both quiet, or two minutes), and cleared only by a newer
- * comparison in which its files have changed. A comparison that fails clears and says nothing.
+ * comparison in which its files have changed. A comparison that fails clears nothing, and after five
+ * minutes the two are told that they are not being compared.
  *
  * Nothing here is awaited by a save: a failure, a hang or nonsense from the compare process is one
  * line on the pair and another try.
@@ -62,6 +63,15 @@ async function totalBytes(dir: string, shas: readonly string[]): Promise<number>
 export const QUIET_MS = 30_000;
 export const HOLD_MS = 120_000;
 const RETRY_MS = 5_000;
+export const CANNOT_MS = 300_000;
+/** Notices for one pair at a time; the rest are counted in one line. */
+const NOTICES = 3;
+/** Why two are not being compared, as they read it. */
+const WHY: Readonly<Record<string, string>> = {
+  "no list of changes": "one of you sends no list of changes",
+  "too large to compare": "the changes are too large to compare",
+  "disk full": "the server's disk is nearly full",
+};
 const MAX_RETRY_MS = 300_000;
 /** The events table's and the wire's limit for a notice. */
 const SUMMARY = 240;
@@ -83,7 +93,7 @@ const safePath = (p: unknown): p is string =>
 /** The two routes a companion adds for comparing. A refusal here never blocks its saves. */
 export function registerConflictRoutes(
   app: FastifyInstance,
-  deps: { pool: Pool; blobRoot: string; storage: Storage; budgetBytes?: number | undefined },
+  deps: { pool: Pool; blobRoot: string; storage: Storage; budgetBytes?: number | undefined; listed?: (roomId: string) => void },
 ): void {
   const { pool, blobRoot, storage } = deps;
   const budget = deps.budgetBytes ?? BUDGET_BYTES;
@@ -116,10 +126,11 @@ export function registerConflictRoutes(
     // Sent before the snapshot it describes, so the comparison its admission starts has both.
     scope.post<{ Params: { roomId: string } }>("/rooms/:roomId/changes", async (req, reply) => {
       const actor = await requireDevice(pool, req);
-      const body = (req.body ?? {}) as { sequence?: unknown; files?: unknown };
+      const body = (req.body ?? {}) as { sequence?: unknown; files?: unknown; startedAt?: unknown };
       const files = body.files as ChangedFile[];
       if (
         !Number.isSafeInteger(body.sequence) || (body.sequence as number) < 1 ||
+        !(body.startedAt === undefined || (Number.isSafeInteger(body.startedAt) && (body.startedAt as number) >= 0)) ||
         !Array.isArray(files) || files.length > MAX_CHANGES ||
         !files.every((f) => safePath(f?.path) && (f.start === null || (typeof f.start === "string" && SHA256.test(f.start))))
       ) {
@@ -132,19 +143,37 @@ export function registerConflictRoutes(
         throw refuse("PAYLOAD_TOO_LARGE", "CHANGES_TOO_LARGE", "these changes are too large to compare");
       }
       const kept = files.map(({ path, start, context }) => ({ path, start, ...(context === true ? { context } : {}) }));
-      await withRoomLock(pool, room.id, actor.userId, async (db) => {
-        await db.query(
-          `INSERT INTO collab_changes (room_id, participant_id, sequence, files) VALUES ($1, $2, $3, $4::jsonb)
-           ON CONFLICT (room_id, participant_id, sequence) DO UPDATE SET files = excluded.files, updated_at = now()`,
-          [room.id, participant.id, String(body.sequence), JSON.stringify(kept)],
-        );
-        // Lists older than the newest admitted snapshot are never read again.
-        await db.query(
-          `DELETE FROM collab_changes WHERE room_id = $1 AND participant_id = $2 AND sequence <
-             (SELECT coalesce(max(sequence), 0) FROM session_snapshots WHERE project_id = $3 AND session_id = $4)`,
-          [room.id, participant.id, room.project_id, wireId.participant(participant.id)],
-        );
-      });
+      const listed = JSON.stringify(kept);
+      const settle = (await storage.admit(room.pilot_project_id, onDisk(Buffer.byteLength(listed))))();
+      let stored = false;
+      let admitted = false;
+      try {
+        await withRoomLock(pool, room.id, actor.userId, async (db) => {
+          await db.query(
+            `INSERT INTO collab_changes (room_id, participant_id, sequence, files, started_at) VALUES ($1, $2, $3, $4::jsonb, $5)
+             ON CONFLICT (room_id, participant_id, sequence) DO UPDATE
+               SET files = excluded.files, started_at = excluded.started_at, updated_at = now()`,
+            [room.id, participant.id, String(body.sequence), listed, body.startedAt ?? null],
+          );
+          // The newest two, whatever their numbers: the admitted snapshot's and the one on its way.
+          await db.query(
+            `DELETE FROM collab_changes WHERE room_id = $1 AND participant_id = $2 AND sequence NOT IN
+               (SELECT sequence FROM collab_changes WHERE room_id = $1 AND participant_id = $2
+                 ORDER BY updated_at DESC, sequence DESC LIMIT 2)`,
+            [room.id, participant.id],
+          );
+          const has = await db.query("SELECT 1 FROM session_snapshots WHERE project_id = $1 AND session_id = $2 AND sequence = $3", [
+            room.project_id, wireId.participant(participant.id), String(body.sequence),
+          ]);
+          admitted = has.rowCount === 1;
+        });
+        stored = true;
+      } finally {
+        settle(stored);
+      }
+      // A list told again after its snapshot was admitted: there is something to compare now.
+      // Otherwise the admission that follows starts the comparison.
+      if (admitted) deps.listed?.(room.id);
       return reply.code(200).send({ ok: true, data: { files: kept.length } });
     });
   });
@@ -205,17 +234,21 @@ interface Participant {
   readonly name: string;
 }
 
+/** Per file and side: the saved bytes, and whether the file was that person's change. */
+type Sides = Record<string, readonly (readonly [string | null, boolean])[]>;
+
 interface Saved {
   readonly sequence: number;
   /** Path → sha256 of the saved bytes, null for a deletion. Only what differs from the room's base. */
   readonly files: ReadonlyMap<string, string | null>;
   readonly changes: readonly ChangedFile[] | null;
+  readonly startedAt: number | null;
 }
 
 interface Found extends Omit<Words, "causeIsReader" | "cleared"> {
   readonly key: string;
   readonly cause: string;
-  readonly content: string;
+  readonly sides: Sides;
 }
 
 interface FindingRow {
@@ -227,7 +260,7 @@ interface FindingRow {
   symbol: string | null;
   renamed_to: string | null;
   gone: boolean;
-  content: string;
+  sides: Sides;
   announced_at: Date | null;
   cleared_since: Date | null;
   resolved_at: Date | null;
@@ -238,9 +271,17 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 /** Path → starting version of what the person changed. */
 const ownStarts = (s: Saved) => new Map((s.changes ?? []).filter((c) => !c.context).map((c) => [c.path, c.start]));
 
-/** Of the saved bytes of these files on both sides: unchanged means nobody has fixed anything. */
-const contentOf = (files: readonly string[], a: Saved, b: Saved) =>
-  hash(files.map((f) => [a, b].map((s) => (s.files.has(f) ? s.files.get(f) : "base"))));
+const sidesOf = (files: readonly string[], a: Saved, b: Saved): Sides => {
+  const own = [ownStarts(a), ownStarts(b)];
+  return Object.fromEntries(
+    files.map((f) => [f, [a, b].map((s, i) => [s.files.has(f) ? s.files.get(f)! : "base", own[i]!.has(f)] as const)]),
+  );
+};
+
+/** A side that had the file as its change dropped it, with the very same bytes: it went somewhere. */
+const dropped = (was: Sides, is: Sides) =>
+  Object.keys(was).some((f) => was[f]!.some(([sha, listed], i) => listed && !is[f]![i]![1] && is[f]![i]![0] === sha));
+const sameBytes = (was: Sides, is: Sides) => Object.keys(was).every((f) => was[f]!.every(([sha], i) => is[f]![i]![0] === sha));
 
 export interface ConflictsOptions {
   readonly pool: Pool;
@@ -251,9 +292,16 @@ export interface ConflictsOptions {
   readonly holdMs?: number;
   readonly retryMs?: number;
   readonly budgetBytes?: number;
+  readonly cannotMs?: number;
   /** Ids and states only. */
   readonly onEvent?: (event: string, payload: Record<string, unknown>) => void;
 }
+
+/** Our own words; a parser's message can quote what it read. */
+const reasonOf = (error: unknown): string => {
+  const { name, message } = error as Error;
+  return (name === "Error" ? message : name).slice(0, 100);
+};
 
 export class CollabConflicts {
   /** One comparison at a time on the host; companies take turns (turns.ts). */
@@ -278,7 +326,9 @@ export class CollabConflicts {
   /** After a restart: what is uncompared or waiting to be said is found again in the database. */
   async start(): Promise<void> {
     const rooms = await this.o.pool.query<{ id: string }>(
-      "SELECT DISTINCT r.id FROM collab_rooms r JOIN collab_changes c ON c.room_id = r.id WHERE r.state = 'open'",
+      `SELECT r.id FROM collab_rooms r WHERE r.state = 'open' AND (
+         EXISTS (SELECT 1 FROM collab_changes c WHERE c.room_id = r.id)
+         OR EXISTS (SELECT 1 FROM collab_pairs p WHERE p.room_id = r.id))`,
     );
     for (const { id } of rooms.rows) this.admitted(id);
   }
@@ -303,13 +353,18 @@ export class CollabConflicts {
     this.under.add(tracked);
   }
 
+  /** Every two who saved in this room and are not one person joined twice. */
   private async pairsOf(room: string): Promise<Pair[]> {
     const res = await this.o.pool.query<{ a: string; b: string; company: string }>(
-      `SELECT x.participant_id AS a, y.participant_id AS b, p.organization_id AS company
-         FROM (SELECT DISTINCT participant_id FROM collab_changes WHERE room_id = $1) x
-         JOIN (SELECT DISTINCT participant_id FROM collab_changes WHERE room_id = $1) y
-           ON x.participant_id < y.participant_id
-         JOIN collab_rooms r ON r.id = $1 AND r.state = 'open'
+      `WITH saved AS (
+         SELECT p.id, m.user_id FROM collab_rooms r
+           JOIN collab_participants p ON p.room_id = r.id
+           JOIN pilot_membership_records m ON m.id = p.member_id
+          WHERE r.id = $1 AND r.state = 'open' AND EXISTS (SELECT 1 FROM session_snapshots s
+                  WHERE s.project_id = r.project_id AND s.session_id = 'pt.' || p.id::text))
+       SELECT x.id AS a, y.id AS b, p.organization_id AS company
+         FROM saved x JOIN saved y ON x.id < y.id AND x.user_id <> y.user_id
+         JOIN collab_rooms r ON r.id = $1
          JOIN pilot_projects p ON p.id = r.pilot_project_id`,
       [room],
     );
@@ -360,11 +415,11 @@ export class CollabConflicts {
 
   private failed(pair: Pair, key: string, error: unknown): void {
     if (this.stop.signal.aborted) return;
-    const reason = (error as Error).message.slice(0, 100);
+    const reason = reasonOf(error);
     this.o.onEvent?.("comparison_failed", { roomId: pair.room, reason });
     const n = (this.failures.get(key) ?? 0) + 1;
     this.failures.set(key, n);
-    this.later(pair, key, Math.min((this.o.retryMs ?? RETRY_MS) * 2 ** (n - 1), MAX_RETRY_MS));
+    this.later(pair, key, Math.min((this.o.retryMs ?? RETRY_MS) * 2 ** (n - 1), MAX_RETRY_MS, this.o.cannotMs ?? CANNOT_MS));
   }
 
   /** Who of the two may still be told or compared: in the room, a member, with a live device. */
@@ -389,8 +444,9 @@ export class CollabConflicts {
       sequence: string;
       files: { path: string; sha256: string | null }[];
       changes: ChangedFile[] | null;
+      started_at: string | null;
     }>(
-      `SELECT s.sequence::text, s.manifest -> 'files' AS files, c.files AS changes
+      `SELECT s.sequence::text, s.manifest -> 'files' AS files, c.files AS changes, c.started_at::text
          FROM collab_rooms r
          JOIN LATERAL (SELECT sequence, manifest, base_commit FROM session_snapshots
                         WHERE project_id = r.project_id AND session_id = $3
@@ -406,6 +462,7 @@ export class CollabConflicts {
           sequence: Number(row.sequence),
           files: new Map(row.files.map((f) => [f.path, f.sha256])),
           changes: row.changes,
+          startedAt: row.started_at === null ? null : Number(row.started_at),
         };
   }
 
@@ -435,46 +492,91 @@ export class CollabConflicts {
     const last = seen.rows[0];
     const done = last !== undefined && last.failure === null && Number(last.a_sequence) === a.sequence && Number(last.b_sequence) === b.sequence;
     if (!done) {
-      // A companion that sent no change list cannot be judged: nothing is concluded.
-      if (a.changes === null || b.changes === null) {
-        await this.notCompared(pair, a, b, "no list of changes");
-        return null;
-      }
-      if (await this.o.storage.belowFloor()) throw new Error("the disk is nearly full");
       try {
-        if (!(await this.compare(pair, a, b))) return null;
+        // A companion that sent no change list cannot be judged: nothing is concluded.
+        const why =
+          a.changes === null || b.changes === null ? "no list of changes"
+          : (await this.o.storage.belowFloor()) ? "disk full"
+          : await this.compare(pair, a, b);
+        if (why !== null) return await this.notCompared(pair, a, b, why);
       } catch (error) {
-        await this.notCompared(pair, a, b, (error as Error).message.slice(0, 100));
+        await this.notCompared(pair, a, b, reasonOf(error));
         throw error;
       }
     }
     return this.say(pair);
   }
 
-  /** The pair was looked at and left: said on its row, and no finding is touched. */
-  private async notCompared(pair: Pair, a: Saved, b: Saved, reason: string): Promise<void> {
-    await this.o.pool.query(
-      `INSERT INTO collab_pairs (room_id, participant_a, participant_b, a_sequence, b_sequence, failure)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (room_id, participant_a, participant_b) DO UPDATE
-         SET a_sequence = excluded.a_sequence, b_sequence = excluded.b_sequence, failure = excluded.failure, checked_at = now()
-       WHERE collab_pairs.a_sequence <= excluded.a_sequence AND collab_pairs.b_sequence <= excluded.b_sequence`,
-      [pair.room, pair.a, pair.b, a.sequence, b.sequence, reason],
-    );
+  /** One line to each of the two, naming the other. */
+  private async tellBoth(db: PoolClient, pair: Pair, both: Participant[], id: string, state: string, words: (teammate: string, reader: Participant) => string): Promise<void> {
+    const room = await db.query<{ revision: string }>("SELECT revision FROM collab_rooms WHERE id = $1", [pair.room]);
+    for (const reader of both) {
+      await appendEvent(db, pair.room, {
+        type: "finding.updated",
+        audience: { kind: "participants", participantIds: [reader.id] },
+        subjectRef: `finding:${id}`,
+        revision: Number(room.rows[0]?.revision ?? 0),
+        summary: words(both.find((p) => p !== reader)!.name, reader),
+        payload: { findingId: id, state },
+      });
+    }
   }
 
-  /** False when the pair was not compared. */
-  private async compare(pair: Pair, a: Saved, b: Saved): Promise<boolean> {
+  /**
+   * The pair was looked at and left: said on its row, no finding touched, and after a while said to
+   * the two, once. Returns how long until then, or null.
+   */
+  private async notCompared(pair: Pair, a: Saved, b: Saved, reason: string): Promise<number | null> {
+    const ids = [pair.room, pair.a, pair.b] as const;
+    return withRoomLock(this.o.pool, pair.room, null, async (db) => {
+      const res = await db.query<{ told: boolean; left_ms: string }>(
+        `INSERT INTO collab_pairs (room_id, participant_a, participant_b, a_sequence, b_sequence, failure, failing_since)
+         VALUES ($1, $2, $3, $4, $5, $6, now())
+         ON CONFLICT (room_id, participant_a, participant_b) DO UPDATE
+           SET a_sequence = excluded.a_sequence, b_sequence = excluded.b_sequence, failure = excluded.failure,
+               checked_at = now(), failing_since = coalesce(collab_pairs.failing_since, now())
+         WHERE collab_pairs.a_sequence <= excluded.a_sequence AND collab_pairs.b_sequence <= excluded.b_sequence
+         RETURNING told_at IS NOT NULL AS told,
+           ceil(extract(epoch FROM failing_since + $7 * interval '1 millisecond' - now()) * 1000)::text AS left_ms`,
+        [...ids, a.sequence, b.sequence, reason, this.o.cannotMs ?? CANNOT_MS],
+      );
+      const row = res.rows[0];
+      if (row === undefined || row.told) return null;
+      if (Number(row.left_ms) > 0) return Number(row.left_ms);
+      const both = await this.eligible(db, pair);
+      if (both.length < 2) return null;
+      const why = WHY[reason] ?? "the comparing service is not working";
+      await this.tellBoth(db, pair, both, `cf_${hash([...ids, "cannot"]).slice(0, 16)}`, "cannot_compare", (teammate) =>
+        `Cocurrent cannot compare your work with ${quoted(teammate, 40)}'s (${why}). Clashes between you will not be told.`,
+      );
+      await db.query("UPDATE collab_pairs SET told_at = now() WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3", [...ids]);
+      return null;
+    });
+  }
+
+  /** Which of these saved versions the other one had saved themself at some time. */
+  private async heldBy(pair: Pair, participant: string, files: readonly (readonly [string, string | null])[]): Promise<Set<string>> {
+    const had = files.filter((f): f is readonly [string, string] => f[1] !== null);
+    const res = await this.o.pool.query<{ path: string }>(
+      `SELECT q.path FROM unnest($2::text[], $3::text[]) AS q(path, sha)
+        WHERE EXISTS (SELECT 1 FROM session_snapshots s JOIN collab_rooms r ON r.project_id = s.project_id
+                       WHERE r.id = $1 AND s.session_id = $4
+                         AND s.manifest -> 'files' @> jsonb_build_array(jsonb_build_object('path', q.path, 'sha256', q.sha)))`,
+      [pair.room, had.map(([path]) => path), had.map(([, sha]) => sha), wireId.participant(participant)],
+    );
+    return new Set(res.rows.map((r) => r.path));
+  }
+
+  /** Why the pair was not compared, or null when it was. */
+  private async compare(pair: Pair, a: Saved, b: Saved): Promise<string | null> {
     const res = await this.o.pool.query<{ ws: string }>("SELECT project_id AS ws FROM collab_rooms WHERE id = $1", [pair.room]);
     const dir = roomBlobDir(this.o.blobRoot, res.rows[0]!.ws);
     const leftOut = new Set<string>();
-    const [mine, theirs] = [ownStarts(a), ownStarts(b)];
-    for (const [path, start] of mine) if (theirs.has(path) && theirs.get(path) !== start) leftOut.add(path);
     // Only what an admitted manifest holds is looked at: a list may name anything.
     const listed = (s: Saved, changed: Map<string, string | null>) => {
       const files: (readonly [string, string | null])[] = [];
       for (const path of changed.keys()) {
-        if (leftOut.has(path) || GENERATED.test(path)) continue;
+        if (GENERATED.test(path)) continue;
         const sha = s.files.get(path);
         // Not in the manifest: the saved file is back at the room's base, which the server has not.
         if (sha === undefined) leftOut.add(path);
@@ -482,16 +584,31 @@ export class CollabConflicts {
       }
       return files;
     };
-    const [savedA, savedB] = [listed(a, mine), listed(b, theirs)];
+    const [mine, theirs] = [ownStarts(a), ownStarts(b)];
+    let [savedA, savedB] = [listed(a, mine), listed(b, theirs)];
+    // Work one took over from the other (a hand-off, a patch, a copy) is continued, not clashed with.
+    const [receivedByB, receivedByA] = [await this.heldBy(pair, pair.b, savedA), await this.heldBy(pair, pair.a, savedB)];
+    savedA = savedA.filter(([path]) => !receivedByB.has(path));
+    savedB = savedB.filter(([path]) => !receivedByA.has(path));
+    // Two starts for one file: the older change can be moved onto the newer one, if we know which is which.
+    const older = new Map<string, { side: Side; start: string; onto: string }>();
+    for (const [path, shaA] of savedA) {
+      const shaB = savedB.find(([p]) => p === path)?.[1];
+      const [startA, startB] = [mine.get(path), theirs.get(path)];
+      if (shaB === undefined || startA === startB) continue;
+      if (shaA === null || shaB === null || startA == null || startB == null || a.startedAt === null || b.startedAt === null || a.startedAt === b.startedAt) leftOut.add(path);
+      else if (a.startedAt < b.startedAt) older.set(path, { side: "a", start: startA, onto: startB });
+      else older.set(path, { side: "b", start: startB, onto: startA });
+    }
     const wanted = new Set([...savedA, ...savedB].map(([path]) => path));
     const starts = [...new Map([...(a.changes ?? []), ...(b.changes ?? [])].map((c) => [c.path, c]))]
       .filter(([path, c]) => !leftOut.has(path) && (c.context === true ? /(^|\/)go\.mod$/.test(path) : wanted.has(path)))
-      .flatMap(([path, c]) => (c.start === null ? [] : [[path, c.start] as const]));
-    const shas = [...starts, ...savedA, ...savedB].flatMap(([, sha]) => (sha === null ? [] : [sha]));
-    if ((await totalBytes(dir, shas)) > this.budgetBytes) {
-      await this.notCompared(pair, a, b, "too large to compare");
-      return false;
-    }
+      .flatMap(([path, c]) => {
+        const start = older.get(path)?.onto ?? c.start;
+        return start === null ? [] : [[path, start] as const];
+      });
+    const shas = [...starts, ...savedA, ...savedB, ...[...older].map(([path, o]) => [path, o.start] as const)].flatMap(([, sha]) => (sha === null ? [] : [sha]));
+    if ((await totalBytes(dir, shas)) > this.budgetBytes) return "too large to compare";
     // One version under many names is read once.
     const texts = new Map<string, Promise<string | null>>();
     const read = (sha: string): Promise<string | null> => {
@@ -519,16 +636,25 @@ export class CollabConflicts {
       }
       return files;
     };
-    const input: CompareInput = { originals, a: await side(savedA), b: await side(savedB) };
+    const [sentA, sentB] = [await side(savedA), await side(savedB)];
+    const rebase: NonNullable<CompareInput["rebase"]>[number][] = [];
+    for (const [path, o] of older) {
+      const from = await read(o.start);
+      if (from === null || originals[path] === undefined) leftOut.add(path);
+      else rebase.push({ path, side: o.side, from });
+    }
+    const input: CompareInput = { originals, a: sentA, b: sentB, ...(rebase.length === 0 ? {} : { rebase: rebase.filter((r) => !leftOut.has(r.path)) }) };
     for (const path of leftOut) {
       delete (input.a as Record<string, unknown>)[path];
       delete (input.b as Record<string, unknown>)[path];
     }
     const nothing = Object.keys(input.a).length === 0 || Object.keys(input.b).length === 0;
-    const result = nothing ? { findings: [], unparsed: [] } : await this.o.compare.compare(input, this.stop.signal);
+    const result = nothing ? { findings: [], unparsed: [], leftOut: [], truncated: false } : await this.o.compare.compare(input, this.stop.signal);
+    for (const path of result.leftOut) leftOut.add(path);
     const unjudged = new Set([...leftOut, ...result.unparsed.map((u) => u.file)]);
-    await this.record(pair, a, b, this.named(pair, a, b, result.findings), unjudged, [...leftOut]);
-    return true;
+    // A cut answer may lack anything: then no finding's files count as judged.
+    await this.record(pair, a, b, this.named(pair, a, b, result.findings), result.truncated ? null : unjudged, [...leftOut]);
+    return null;
   }
 
   /** The finder's answer as findings with identities of our own: one per place or gone name. */
@@ -541,47 +667,58 @@ export class CollabConflicts {
         out.push({
           key: JSON.stringify(["lines", f.causeFile]), kind: "lines", cause: who(f.causeSide),
           causeFile: f.causeFile, effectFile: f.effectFile, symbol, renamedTo: null, gone: f.gone,
-          content: contentOf([f.causeFile], a, b),
+          sides: sidesOf([f.causeFile], a, b),
         });
-      } else if (f.kind === "api_break" && f.gone && f.symbol !== undefined) {
+      } else if (f.kind === "api_break" && f.gone && f.symbol !== undefined && !(f.symbol.includes(".") && /\.(pyi?|go)$/.test(f.causeFile))) {
+        // Not a method: without the receiver's type, another value's method of that name reads the same.
         out.push({
           key: JSON.stringify(["name", who(f.causeSide), f.causeFile, f.symbol, f.effectFile]), kind: "name", cause: who(f.causeSide),
           causeFile: f.causeFile, effectFile: f.effectFile, symbol: f.symbol, renamedTo: f.renamedTo ?? null, gone: true,
-          content: contentOf([f.causeFile, f.effectFile], a, b),
+          sides: sidesOf([f.causeFile, f.effectFile], a, b),
         });
       }
     }
     return out;
   }
 
-  private async record(pair: Pair, a: Saved, b: Saved, found: Found[], unjudged: Set<string>, leftOut: string[]): Promise<void> {
+  private async record(pair: Pair, a: Saved, b: Saved, found: Found[], unjudged: Set<string> | null, leftOut: string[]): Promise<void> {
     const ids = [pair.room, pair.a, pair.b] as const;
     await withRoomLock(this.o.pool, pair.room, null, async (db) => {
+      const before = await db.query<{ told: boolean }>(
+        "SELECT told_at IS NOT NULL AS told FROM collab_pairs WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3",
+        [...ids],
+      );
       // An older comparison that ends late writes nothing.
       const newest = await db.query(
         `INSERT INTO collab_pairs (room_id, participant_a, participant_b, a_sequence, b_sequence, left_out)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (room_id, participant_a, participant_b) DO UPDATE
            SET a_sequence = excluded.a_sequence, b_sequence = excluded.b_sequence, left_out = excluded.left_out,
-               checked_at = now(), failure = NULL
+               checked_at = now(), failure = NULL, failing_since = NULL, told_at = NULL
          WHERE collab_pairs.a_sequence <= excluded.a_sequence AND collab_pairs.b_sequence <= excluded.b_sequence`,
         [...ids, a.sequence, b.sequence, leftOut],
       );
       if (newest.rowCount === 0) return;
+      const both = before.rows[0]?.told === true ? await this.eligible(db, pair) : [];
+      if (both.length === 2) {
+        await this.tellBoth(db, pair, both, `cf_${hash([...ids, "cannot"]).slice(0, 16)}`, "comparing", (teammate) =>
+          `Cocurrent is comparing your work with ${quoted(teammate, 40)}'s again.`,
+        );
+      }
       for (const f of found) {
         await db.query(
           `INSERT INTO collab_findings AS old
              (room_id, participant_a, participant_b, key, kind, cause, cause_file, effect_file, symbol,
-              renamed_to, gone, a_sequence, b_sequence, content)
+              renamed_to, gone, a_sequence, b_sequence, sides)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
            ON CONFLICT (room_id, participant_a, participant_b, key) DO UPDATE
              SET symbol = excluded.symbol, renamed_to = excluded.renamed_to, gone = excluded.gone,
-                 a_sequence = excluded.a_sequence, b_sequence = excluded.b_sequence, content = excluded.content,
-                 cleared_since = NULL, resolved_at = NULL,
+                 a_sequence = excluded.a_sequence, b_sequence = excluded.b_sequence, sides = excluded.sides,
+                 unjudged = false, cleared_since = NULL, resolved_at = NULL,
                  -- One that had been cleared is a new occurrence, to be said again.
                  first_seen = CASE WHEN old.resolved_at IS NULL THEN old.first_seen ELSE now() END,
                  announced_at = CASE WHEN old.resolved_at IS NULL THEN old.announced_at END`,
-          [...ids, f.key, f.kind, f.cause, f.causeFile, f.effectFile, f.symbol, f.renamedTo, f.gone, a.sequence, b.sequence, f.content],
+          [...ids, f.key, f.kind, f.cause, f.causeFile, f.effectFile, f.symbol, f.renamedTo, f.gone, a.sequence, b.sequence, JSON.stringify(f.sides)],
         );
       }
       const open = await db.query<FindingRow>(
@@ -592,15 +729,23 @@ export class CollabConflicts {
       );
       for (const row of open.rows) {
         const files = row.kind === "lines" ? [row.cause_file] : [row.cause_file, row.effect_file];
+        const now = sidesOf(files, a, b);
         // Not found again, but nothing shows it was put right: silence clears nothing.
-        if (files.some((f) => unjudged.has(f)) || contentOf(files, a, b) === row.content) continue;
-        await db.query(
-          row.announced_at === null
-            ? "DELETE FROM collab_findings WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4"
-            : `UPDATE collab_findings SET cleared_since = coalesce(cleared_since, now())
-                WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4`,
-          [...ids, row.key],
-        );
+        if (unjudged === null || files.some((f) => unjudged.has(f)) || dropped(row.sides, now)) {
+          await db.query(
+            `UPDATE collab_findings SET unjudged = true, cleared_since = NULL
+              WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4`,
+            [...ids, row.key],
+          );
+        } else if (!sameBytes(row.sides, now)) {
+          await db.query(
+            row.announced_at === null
+              ? "DELETE FROM collab_findings WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4"
+              : `UPDATE collab_findings SET unjudged = false, cleared_since = coalesce(cleared_since, now())
+                  WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4`,
+            [...ids, row.key],
+          );
+        }
       }
     });
   }
@@ -617,45 +762,49 @@ export class CollabConflicts {
     return withRoomLock(this.o.pool, pair.room, null, async (db) => {
       const both = await this.eligible(db, pair);
       if (both.length < 2) return null;
-      const res = await db.query<FindingRow & { revision: string; quiet_in: string; held_in: string }>(
-        `SELECT f.*, r.revision,
+      const res = await db.query<FindingRow & { quiet_in: string; held_in: string }>(
+        `SELECT f.*,
                 (SELECT ceil(extract(epoch FROM max(s.admitted_at) + $4 * interval '1 millisecond' - now()) * 1000)
                    FROM session_snapshots s WHERE s.project_id = r.project_id AND s.session_id = ANY ($6))::text AS quiet_in,
                 ceil(extract(epoch FROM coalesce(f.cleared_since, f.first_seen) + $5 * interval '1 millisecond' - now()) * 1000)::text AS held_in
            FROM collab_findings f JOIN collab_rooms r ON r.id = f.room_id
           WHERE f.room_id = $1 AND f.participant_a = $2 AND f.participant_b = $3 AND f.resolved_at IS NULL
-            AND (f.announced_at IS NULL OR f.cleared_since IS NOT NULL)
+            AND NOT f.unjudged AND (f.announced_at IS NULL OR f.cleared_since IS NOT NULL)
           ORDER BY f.first_seen, f.key`,
         [...ids, quiet, holdFor, [wireId.participant(pair.a), wireId.participant(pair.b)]],
       );
       let next: number | null = null;
+      const due: FindingRow[] = [];
       for (const row of res.rows) {
-        const due = Math.min(Number(row.quiet_in), Number(row.held_in));
-        if (due > 0) {
-          next = Math.min(next ?? due, due);
-          continue;
-        }
+        const wait = Math.min(Number(row.quiet_in), Number(row.held_in));
+        if (wait > 0) next = Math.min(next ?? wait, wait);
+        else due.push(row);
+      }
+      for (const row of due.slice(0, NOTICES)) {
         const cleared = row.cleared_since !== null;
-        const id = `cf_${hash([...ids, row.key]).slice(0, 16)}`;
-        for (const reader of both) {
-          const teammate = both.find((p) => p !== reader)!;
-          await appendEvent(db, pair.room, {
-            type: "finding.updated",
-            audience: { kind: "participants", participantIds: [reader.id] },
-            subjectRef: `finding:${id}`,
-            revision: Number(row.revision),
-            summary: notice(
-              {
-                kind: row.kind, causeIsReader: row.cause === reader.id, causeFile: row.cause_file,
-                effectFile: row.effect_file, symbol: row.symbol, renamedTo: row.renamed_to, gone: row.gone, cleared,
-              },
-              teammate.name,
-            ),
-            payload: { findingId: id, state: cleared ? "cleared" : "open" },
-          });
-        }
+        await this.tellBoth(db, pair, both, `cf_${hash([...ids, row.key]).slice(0, 16)}`, cleared ? "cleared" : "open", (teammate, reader) =>
+          notice(
+            {
+              kind: row.kind, causeIsReader: row.cause === reader.id, causeFile: row.cause_file,
+              effectFile: row.effect_file, symbol: row.symbol, renamedTo: row.renamed_to, gone: row.gone, cleared,
+            },
+            teammate,
+          ),
+        );
+      }
+      const rest = due.slice(NOTICES);
+      for (const cleared of [false, true]) {
+        const count = rest.filter((r) => (r.cleared_since !== null) === cleared).length;
+        if (count === 0) continue;
+        await this.tellBoth(db, pair, both, `cf_${hash([...ids, "more", cleared, rest.map((r) => r.key)]).slice(0, 16)}`, cleared ? "cleared" : "open", (teammate) =>
+          cleared
+            ? `and ${String(count)} more cleared with ${quoted(teammate, 40)}`
+            : `and ${String(count)} more clashes with ${quoted(teammate, 40)}; status lists them`,
+        );
+      }
+      for (const row of due) {
         await db.query(
-          `UPDATE collab_findings SET ${cleared ? "resolved_at" : "announced_at"} = now()
+          `UPDATE collab_findings SET ${row.cleared_since === null ? "announced_at" : "resolved_at"} = now()
             WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4`,
           [...ids, row.key],
         );

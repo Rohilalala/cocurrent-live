@@ -652,7 +652,7 @@ export async function seed(
     gone: false,
     a_sequence: 1,
     b_sequence: 1,
-    content: hex(),
+    sides: j({ [`${tag}word.ts`]: [[hex(), true], [hex(), true]] }),
   });
   await insert(pool, "pilot_project_access_requests", {
     id: randomUUID(),

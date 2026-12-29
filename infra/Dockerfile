@@ -25,9 +25,8 @@ COPY . .
 RUN pnpm install --frozen-lockfile
 
 # Only what the image runs: @cocurrent/server (the web server and, in the same build, the checks
-# service) and the compare
-# service) and, through its project references, @cocurrent/contracts and @cocurrent/conflicts, plus
-# the dashboard it serves.
+# and compare services) and, through its project references, @cocurrent/contracts and
+# @cocurrent/conflicts, plus the dashboard it serves.
 # The runner is source that Node runs as it is; the companion app is not part of this image.
 RUN pnpm --filter "@cocurrent/server..." --filter @cocurrent/dashboard --sequential build
 

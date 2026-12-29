@@ -18,6 +18,8 @@ CREATE TABLE collab_changes (
   participant_id UUID        NOT NULL REFERENCES collab_participants (id),
   sequence       BIGINT      NOT NULL CHECK (sequence >= 1),
   files          JSONB       NOT NULL,
+  -- When the commit each file started from was made: of two starts, which is the older.
+  started_at     BIGINT,
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (room_id, participant_id, sequence)
 );
@@ -31,6 +33,9 @@ CREATE TABLE collab_pairs (
   checked_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   -- Why the newest attempt did not compare them, or NULL when it did.
   failure       TEXT        CHECK (length(failure) <= 100),
+  -- Since when they could not be compared, and whether the two have been told.
+  failing_since TIMESTAMPTZ,
+  told_at       TIMESTAMPTZ,
   -- Paths the comparison could not judge: the two started from different versions, or one is missing.
   left_out      TEXT[]      NOT NULL DEFAULT '{}',
   PRIMARY KEY (room_id, participant_a, participant_b),
@@ -52,8 +57,11 @@ CREATE TABLE collab_findings (
   gone          BOOLEAN     NOT NULL,
   a_sequence    BIGINT      NOT NULL,
   b_sequence    BIGINT      NOT NULL,
-  -- Of the saved bytes of its files on both sides: nothing clears it while they are the same.
-  content       TEXT        NOT NULL,
+  -- Per file and side, the saved bytes and whether the file was that person's change: nothing
+  -- clears it while the bytes are the same, or because a side only dropped it from its list.
+  sides         JSONB       NOT NULL,
+  -- Its files could not be judged by the newest comparison: not said, not cleared.
+  unjudged      BOOLEAN     NOT NULL DEFAULT false,
   first_seen    TIMESTAMPTZ NOT NULL DEFAULT now(),
   announced_at  TIMESTAMPTZ,
   cleared_since TIMESTAMPTZ,

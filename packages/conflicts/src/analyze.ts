@@ -79,13 +79,15 @@ function exportChanges(
 const changed = (o: Overlay) => new Set(o.files.keys());
 const liveSources = (o: Overlay) => [...o.files].filter(([r, t]) => t !== null && SOURCE.test(r)).map(([r]) => r);
 
+/** Only a plain identifier can be told apart from the text around it (`$` alone needs escaping). */
+const plain = (name: string): boolean => /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(name);
+const unnamed = (text: string | undefined, name: string): string | undefined =>
+  text?.replace(new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$&")}(?![\\w$])`, "g"), "_");
+
 /** Whether two declarations differ in nothing but the name they declare (and call themselves by). */
 export function sameDeclaration(rel: string, before: string, after: string): (was: string, is: string) => boolean {
   const old = declarations(rel, before);
   const now = declarations(rel, after);
-  // Only a plain identifier can be told apart from the text around it (`$` alone needs escaping).
-  const plain = (name: string) => /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(name);
-  const unnamed = (text: string | undefined, name: string) => text?.replace(new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$&")}(?![\\w$])`, "g"), "_");
   return (was, is) => plain(was) && plain(is) && old.has(was) && unnamed(old.get(was), was) === unnamed(now.get(is), is);
 }
 
