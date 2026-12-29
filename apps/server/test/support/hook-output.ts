@@ -51,6 +51,29 @@ export function parse(stdout: string): Output | null {
   const text = (JSON.parse(stdout) as { hookSpecificOutput: { additionalContext: string } })
     .hookSpecificOutput.additionalContext;
   if (text.startsWith("Cocurrent is ")) return null;
+  const events = {
+    events: [...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1])),
+    items: [...text.matchAll(ITEM)].map((m) => ({
+      seq: Number(m[1]),
+      type: m[2] as string,
+      addressed: m[3] !== undefined,
+      subjectId: m[5] as string,
+    })),
+    hasMore: text.includes("more pending: next checkpoint or status"),
+    text,
+  };
+  // Notices alone carry no ordering key or hash: read those from the session's ledger.
+  if (text.startsWith("## Cocurrent updates ")) {
+    return {
+      kind: "receipt",
+      repeat: false,
+      gen: 0,
+      fence: 0,
+      vector: [0, 0, 0, 0],
+      bundleHash: "",
+      ...events,
+    };
+  }
   const order =
     /order: generation (\d+), fence (\d+), vector \(memberGeneration (\d+), contextRevision (\d+), specRevision (\d+), roomRevision (\d+)\)/.exec(
       text,
@@ -68,15 +91,7 @@ export function parse(stdout: string): Output | null {
     fence: n(2),
     vector: [n(3), n(4), n(5), n(6)],
     bundleHash: /bundleHash: ([a-f0-9]{64})/.exec(text)?.[1] ?? "",
-    events: [...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1])),
-    items: [...text.matchAll(ITEM)].map((m) => ({
-      seq: Number(m[1]),
-      type: m[2] as string,
-      addressed: m[3] !== undefined,
-      subjectId: m[5] as string,
-    })),
-    hasMore: text.includes("more pending: next checkpoint or status"),
-    text,
+    ...events,
   };
 }
 
