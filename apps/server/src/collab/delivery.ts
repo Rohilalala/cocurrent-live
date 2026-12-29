@@ -456,6 +456,9 @@ export async function stableContext(
     plan: fitted.plan,
   };
   const roomText = `${coreText}\n\n${renderCollaboration(fitted.offers, state.messages, state.plan)}`;
+  // The check's state is shown in the text but does not identify the context: it moves with every
+  // save, and a context that moves is written to the conversation again. A failure is a notice.
+  const { verification: _shownOnly, ...identity } = state;
   return {
     memberRow,
     sources,
@@ -464,7 +467,7 @@ export async function stableContext(
     task,
     room: {
       participantGeneration: generation.rows[0]?.generation ?? 1,
-      section: { roomRevision: toSeq(room.revision), stateHash: canonicalHash(state as never) },
+      section: { roomRevision: toSeq(room.revision), stateHash: canonicalHash(identity as never) },
       text: roomText,
       unlistedMessageIds: fitted.messages.unlisted,
     },

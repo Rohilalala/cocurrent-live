@@ -311,6 +311,45 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     });
   });
 
+  test("SEAM-1: a check that is prepared, running or passed gives a session nothing new; a failed one is one notice", async () => {
+    const room = await roomFor();
+    const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+    await save(p1, room, [["src/producer.ts", "producer 1\n"]]);
+    await beat(room, p1);
+    const read = async (query: string) =>
+      (await call(server.origin, p1.device, "GET", `/collab/context?${query}`)).json.data as Record<
+        string,
+        any
+      >;
+    const start = await read("afterSeq=0&state=full");
+    const after = async () => read(`afterSeq=${String(start.page.nextCursor)}`);
+    /* What a hook writes on: a notice, or a changed stable context (session-store.ts). */
+    const news = (d: Record<string, any>) => [
+      d.bundleHash === start.bundleHash,
+      (d.page.items as { type: string; summary: string }[]).map((e) => `${e.type}: ${e.summary}`),
+    ];
+    const runtime = await runtimeOf(room, verifier());
+
+    const first = await prepare(runtime);
+    expect(news(await after())).toEqual([true, []]);
+    await runtime.recordResult(await resultFor(first, "passed"));
+    const passed = await after();
+    expect(passed.vector.roomRevision).toBeGreaterThan(start.vector.roomRevision);
+    expect(news(passed)).toEqual([true, []]);
+
+    await save(p1, room, [["src/producer.ts", "producer 2\n"]]);
+    const second = await prepare(runtime);
+    await runtime.recordResult(await resultFor(second, "failed"));
+    expect(news(await after())).toEqual([
+      true,
+      ["candidate.updated: A verification result was recorded for this room: failed"],
+    ]);
+    // A new session is told by the state itself.
+    expect((await read("afterSeq=0&state=full")).stable.renderedContext).toContain(
+      `candidate ${second}, ordinal`,
+    );
+  });
+
   test("VV-10 (a): a check held across a newer save is stored as history when released and never becomes current", async () => {
     const room = await roomFor();
     const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
