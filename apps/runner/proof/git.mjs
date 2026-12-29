@@ -7,6 +7,10 @@ import { devNull } from 'node:os';
 const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_MAX_BYTES = 1 << 20;
 
+// No hooks, so none from the source ever runs. The two name protections are spelled out because
+// Git's default for HFS is on for macOS only, and what is refused must not depend on the server.
+const SETTINGS = ['-c', `core.hooksPath=${devNull}`, '-c', 'core.protectHFS=true', '-c', 'core.protectNTFS=true'];
+
 /** Environment with no user/system config, no hooks, no credential prompts. */
 function safeEnv(indexFile) {
   const env = {
@@ -54,8 +58,7 @@ export function git(gitDir, args, opts = {}) {
     indexFile,
     cwd = gitDir,
   } = opts;
-  // core.hooksPath is forced empty so source-controlled hooks never execute.
-  const argv = ['--git-dir', gitDir, '-c', `core.hooksPath=${devNull}`, ...args];
+  const argv = ['--git-dir', gitDir, ...SETTINGS, ...args];
   const res = spawnSync('git', argv, {
     cwd,
     env: safeEnv(indexFile),
@@ -84,7 +87,7 @@ export function git(gitDir, args, opts = {}) {
  * an abort kills the child. No output is returned.
  */
 export function gitAsync(gitDir, args, { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
-  const argv = ['--git-dir', gitDir, '-c', `core.hooksPath=${devNull}`, ...args];
+  const argv = ['--git-dir', gitDir, ...SETTINGS, ...args];
   return new Promise((resolve, reject) => {
     const child = spawn('git', argv, {
       cwd: gitDir, env: safeEnv(), stdio: ['ignore', 'ignore', 'pipe'], timeout: timeoutMs,
