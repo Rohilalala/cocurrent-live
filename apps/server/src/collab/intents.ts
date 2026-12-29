@@ -430,18 +430,16 @@ async function admit(
       WHERE room_id = $1 AND owner_participant_id <> $2 AND state IN ('live', 'offered')`,
     [roomId, participantId],
   );
-  const conflicts = compareScope(
-    requested,
-    others.rows.map((row): OtherClaim => ({
-      kind: row.kind,
-      mode: row.mode,
-      value: row.value,
-      shape: row.shape,
-      claimId: row.id,
-      participantId: row.owner_participant_id,
-      revision: row.revision,
-    })),
-  );
+  const otherClaims = others.rows.map((row): OtherClaim => ({
+    kind: row.kind,
+    mode: row.mode,
+    value: row.value,
+    shape: row.shape,
+    claimId: row.id,
+    participantId: row.owner_participant_id,
+    revision: row.revision,
+  }));
+  const conflicts = compareScope(requested, otherClaims);
   const findings = conflicts.map(toFinding);
   const blocking = conflicts.filter((c) => c.severity === "blocking");
   // M7: scope an accepted handoff moved away from the caller is not the caller's to take back.
@@ -552,6 +550,34 @@ async function admit(
     ],
   );
   const held = await activeClaims(db, participantId, true);
+  // Whom this declaration newly touches: a warned claim, or the same task or requirement.
+  const shared = await db.query<{ participant_id: string; now: boolean; before: boolean }>(
+    `SELECT i.participant_id,
+            i.task_ids && $3::text[] OR i.requirement_ids && $4::text[] AS now,
+            i.task_ids && $5::text[] OR i.requirement_ids && $6::text[] AS before
+       FROM collab_intents i JOIN collab_participants p ON p.id = i.participant_id
+      WHERE p.room_id = $1 AND p.id <> $2 AND p.state IN ('active', 'paused')`,
+    [
+      roomId,
+      participantId,
+      requestedScope.taskIds,
+      requestedScope.requirementIds,
+      effective?.task_ids ?? [],
+      effective?.requirement_ids ?? [],
+    ],
+  );
+  const before = new Set([
+    ...compareScope(held, otherClaims).map((c) => c.participantId),
+    ...shared.rows.filter((r) => r.before).map((r) => r.participant_id),
+  ]);
+  const touched = [
+    ...new Set([
+      ...conflicts.map((c) => c.participantId),
+      ...shared.rows.filter((r) => r.now).map((r) => r.participant_id),
+    ]),
+  ]
+    .filter((id) => !before.has(id))
+    .toSorted();
   const wanted = new Map(requested.map((claim) => [claimKey(claim), claim] as const));
   const released = held.filter((claim) => !wanted.has(claimKey(claim)));
   const keptKeys = new Set(
@@ -624,6 +650,17 @@ async function admit(
       warnings: findings.filter((f) => f.severity === "warning").map((f) => f.id),
     },
   });
+  if (touched.length > 0) {
+    await appendEvent(db, roomId, {
+      type: "intent.changed",
+      audience: { kind: "participants", participantIds: touched },
+      subjectRef: `participant:${wireId.participant(participantId)}`,
+      revision: eventRevision,
+      summary:
+        "A teammate declared work that touches yours (same task, requirement or interface): call status",
+      payload: { participantId: wireId.participant(participantId), intentRevision: eventRevision },
+    });
+  }
   if (grantedIds.length > 0) {
     await appendEvent(db, roomId, {
       type: "claim.granted",

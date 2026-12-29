@@ -24,7 +24,7 @@ import { CollabRefusal, activeParticipant, bindingOf, inSnapshot, wireId } from 
 import { planSteps } from "./plan.js";
 import { HANDOFF_NOTICE, openOffersFor } from "./handoff.js";
 import { toSeq } from "./rooms.js";
-import { candidateStatus } from "./verification.js";
+import { candidateStatus, presenceOf } from "./verification.js";
 import { rollback } from "../pool.js";
 
 /**
@@ -58,24 +58,15 @@ export const DELIVERY_PAGE_LIMIT = 20;
 
 /**
  * Room-wide (`all` audience) event types a participant's session is shown. Events addressed to the
- * participant are always relevant. Others' saves (`snapshot.accepted`) are not: they change no
- * obligation of the reader.
+ * participant are always relevant. A teammate's ordinary doings (joining, declaring, claiming,
+ * pausing, leaving, saving) are not: what touches the reader's work is addressed to the reader, and
+ * the rest is read with `status`.
  */
 export const RELEVANT_ALL_TYPES: readonly string[] = Object.freeze([
   "candidate.updated",
-  "claim.granted",
-  "claim.released",
-  "claim.transferred",
   "context.stale",
-  "contribution.retained",
-  "intent.changed",
   "message.posted",
   "message.resolved",
-  "participant.finished",
-  "participant.joined",
-  "participant.left",
-  "participant.paused",
-  "participant.resumed",
   "spec.approved",
 ]);
 
@@ -456,9 +447,15 @@ export async function stableContext(
     plan: fitted.plan,
   };
   const roomText = `${coreText}\n\n${renderCollaboration(fitted.offers, state.messages, state.plan)}`;
-  // The check's state is shown in the text but does not identify the context: it moves with every
-  // save, and a context that moves is written to the conversation again. A result that is no pass is a notice.
-  const { verification: _shownOnly, ...identity } = state;
+  // What identifies the context is what the reader works under. The check's state and everything
+  // teammates do are shown in the text but do not: a context that moves is written to the
+  // conversation again. What concerns the reader arrives as a notice.
+  const identity = {
+    roomId: state.roomId,
+    title: state.title,
+    specRevision: state.specRevision,
+    me: state.me,
+  };
   return {
     memberRow,
     sources,
@@ -907,6 +904,18 @@ export async function deliveryFacts(
   };
 }
 
+/** Nobody has watched this participant's saves for as long as makes its companion absent. */
+async function isUnwatched(db: Queryable, participantId: string | null): Promise<boolean> {
+  if (participantId === null) return false;
+  const res = await db.query<{ age_ms: string }>(
+    `SELECT extract(epoch FROM now() - coalesce(last_heartbeat_at, joined_at)) * 1000 AS age_ms
+       FROM collab_participants WHERE id = $1 AND state = 'active'`,
+    [participantId.slice(3)],
+  );
+  const age = res.rows[0]?.age_ms;
+  return age !== undefined && presenceOf(Number(age)) === "absent";
+}
+
 export function registerCollabDelivery(
   scope: FastifyInstance,
   deps: { readonly pool: Pool; readonly config: PilotConfig },
@@ -927,9 +936,19 @@ export function registerCollabDelivery(
       if (req.query.state !== undefined && req.query.state !== "full") {
         throw invalid("state must be full when given");
       }
-      const delivery = await inSnapshot(pool, (db) =>
-        readDelivery(db, config, actor, after, limit, req.query.state === "full"),
-      );
+      const { delivery, unwatched } = await inSnapshot(pool, async (db) => {
+        const delivery = await readDelivery(
+          db,
+          config,
+          actor,
+          after,
+          limit,
+          req.query.state === "full",
+        );
+        return { delivery, unwatched: await isUnwatched(db, delivery.binding.participantId) };
+      });
+      // A header, not a field: a connector that does not know it still reads the delivery.
+      if (unwatched) void reply.header("x-cocurrent-unwatched", "1");
       const checked = validateDef("SessionDelivery", delivery);
       if (!checked.ok) throw new PilotError("INTERNAL", "a delivery failed its own contract");
       return reply.code(200).send({ ok: true, data: delivery });
