@@ -1,6 +1,15 @@
 # Python, pytest
 
-Copy this folder. The trusted folder is `check.json`, `protected/` and `apps/runner/src/check-harness.mjs` as `run-check.mjs`; `project/` is the sample the recipe is tried on.
+`project/` is the sample the recipe is tried on. To use it, put `check.json`, `protected/` and `apps/runner/src/check-harness.mjs` (as `run-check.mjs`) into a trusted folder of their own, then:
+
+```sh
+docker build -t shop-check .
+node apps/server/dist/checks-entry-cli.js --project <id> --repository <dir> --work <dir> \
+  --trusted <that folder> --accept <acceptance id> \
+  --image "shop-check@$(docker image inspect --format '{{.Id}}' shop-check)"
+```
+
+The sample passes within the limits it prints; raise them in the entry as your project grows (docs/CONFIGURATION.md).
 
 - **Change:** `candidate` (`src`), `minPassed`, the `pip install` line of the Dockerfile.
 - **Where your tests lie:** `protected/`: `pytest.ini`, `conftest.py` and `tests/`. pytest looks for tests only under `tests`, so a saved `conftest.py` or test elsewhere is never loaded.

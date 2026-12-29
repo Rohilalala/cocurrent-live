@@ -1,6 +1,15 @@
 # C and C++, GoogleTest
 
-Copy this folder. The trusted folder is `check.json`, `protected/` and `apps/runner/src/check-harness.mjs` as `run-check.mjs`; `project/` is the sample the recipe is tried on.
+`project/` is the sample the recipe is tried on. To use it, put `check.json`, `protected/` and `apps/runner/src/check-harness.mjs` (as `run-check.mjs`) into a trusted folder of their own, then:
+
+```sh
+docker build -t shop-check .
+node apps/server/dist/checks-entry-cli.js --project <id> --repository <dir> --work <dir> \
+  --trusted <that folder> --accept <acceptance id> \
+  --image "shop-check@$(docker image inspect --format '{{.Id}}' shop-check)"
+```
+
+The sample passes within the limits it prints; raise them in the entry as your project grows (docs/CONFIGURATION.md).
 
 - **Change:** `candidate` (`src`, `include`), `api/` headers, `minPassed`. For C use `gcc` and `*.c`.
 - **Where your tests lie:** `protected/tests/`, and the interface the tests are written against in `protected/api/`. The tests are compiled seeing only `api/`; `include/` of the participants is given to `src/` alone. Only files directly in `src/` are compiled.

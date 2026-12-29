@@ -3,5 +3,5 @@
     { "name": "build", "produces": ["out"],
       "run": ["node", "build.mjs"] },
     { "name": "test", "minPassed": 3,
-      "run": ["java", "-jar", "/opt/junit.jar", "execute", "--disable-banner", "--disable-ansi-colors",
+      "run": ["java", "-Djdk.net.hosts.file=/etc/hosts", "-jar", "/opt/junit.jar", "execute", "--disable-banner", "--disable-ansi-colors",
         "--class-path", "out/test:out/main", "--scan-class-path", "out/test", "--reports-dir={report}"] } ] }

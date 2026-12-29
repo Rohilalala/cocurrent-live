@@ -159,16 +159,18 @@ towards `memoryBytes` is what the commands use and what they write into the
 A check for a customer's project:
 
 1. An image from a digest-pinned Node 24 image with the dependencies installed
-   at `/node_modules`, built where the network is, with no `VOLUME`. Its digest
+   at `/node_modules` (other languages: a recipe, below), built where the network
+   is, with no `VOLUME`. `name@` and its digest
    (`docker image inspect --format '{{.ID}}'` on a containerd image store; a
-   registry digest otherwise) is `runnerImageDigest` and the end of `imageRef`.
+   registry digest otherwise) is the `--image` of step 3.
 2. A trusted folder: `apps/runner/src/check-harness.mjs` copied as
    `run-check.mjs`, a `check.json` naming the participants' paths and the
    commands, and under `protected/` the tests, their configuration and
    `package.json`.
-3. `trustedInventory` lists every file of that folder. Before each run the
-   runner refuses the check if the folder holds anything else but folders (a
-   `.DS_Store` counts), because the approver approves only the listed files.
+3. `node apps/server/dist/checks-entry-cli.js` prints the checks file's entry
+   for that folder and image, with every digest computed (above). Before each run
+   the runner refuses the check if the folder holds anything but the listed files
+   and folders (a `.DS_Store` counts), because the approver approves only those.
 
 `candidate` names what is taken from the saved work, and each path in it must
 hold something, or the run is `setup_required`. **A pass accounts for everything
@@ -280,7 +282,11 @@ One tried recipe per language is in `apps/runner/recipes/<language>/`: a
 Dockerfile (base images pinned by digest, Node copied beside the language's own
 tools, dependencies installed at build time), a `check.json`, `protected/` with
 the operator's tests, a sample project and a note on what to change. The
-harness is the same one. Each recipe is built and run in real containers by
+harness is the same one. To use one: copy its `check.json` and `protected/`,
+and the harness as `run-check.mjs`, into a new trusted folder, build the image
+from its Dockerfile and print the entry with `checks-entry-cli` (above). Every
+sample passes within the limits it prints (120 s, 1 CPU, 1 GiB, 256 MiB of
+scratch; Go takes about 20 s); raise them as the project grows. Each recipe is built and run in real containers by
 `.github/workflows/recipes.yml`, on linux/arm64, on Alpine images.
 
 | Language | Test tool | What it needs | Image | Known limits |
