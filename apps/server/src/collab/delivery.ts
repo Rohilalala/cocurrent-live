@@ -937,7 +937,7 @@ export function registerCollabDelivery(
         throw invalid("state must be full when given");
       }
       const { delivery, unwatched } = await inSnapshot(pool, async (db) => {
-        const delivery = await readDelivery(
+        const read = await readDelivery(
           db,
           config,
           actor,
@@ -945,7 +945,7 @@ export function registerCollabDelivery(
           limit,
           req.query.state === "full",
         );
-        return { delivery, unwatched: await isUnwatched(db, delivery.binding.participantId) };
+        return { delivery: read, unwatched: await isUnwatched(db, read.binding.participantId) };
       });
       // A header, not a field: a connector that does not know it still reads the delivery.
       if (unwatched) void reply.header("x-cocurrent-unwatched", "1");
