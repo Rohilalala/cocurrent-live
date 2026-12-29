@@ -49,6 +49,7 @@ const ACTIONS: Action[] = [
   "room.close",
   "room.release",
   "room.join",
+  "check.output",
   "members.manage.engineers",
   "members.manage.pms",
   "approver.appoint",
@@ -74,6 +75,7 @@ describe("the permission matrix, for a signed-in person", () => {
       "room.close",
       "room.release",
       "room.join",
+      "check.output",
       "members.manage.engineers",
       "settings.project.write",
     ]);
@@ -89,6 +91,7 @@ describe("the permission matrix, for a signed-in person", () => {
       "share.write",
       "thread.write",
       "room.join",
+      "check.output",
     ]);
   });
 
@@ -162,6 +165,7 @@ describe("the permission matrix, for a device acting for its owner", () => {
       "room.close",
       "room.release",
       "thread.write",
+      "check.output",
     ] as Action[]) {
       expect([action, can(owner, action)]).toEqual([action, false]);
     }

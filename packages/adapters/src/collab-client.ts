@@ -76,8 +76,8 @@ async function attempt(options: PilotHttpOptions, url: URL, body: string): Promi
     accept: "application/json",
     "content-type": "application/json",
     // This connector understands status' companion.captureBlocked and the capture_blocked reason,
-    // and its fields about the check line and the last finished check.
-    "cocurrent-features": "capture-blocked, check-turns",
+    // its fields about the check line and the last finished check, and why that check did not pass.
+    "cocurrent-features": "capture-blocked, check-turns, check-output",
   };
   if (options.credential !== undefined) headers.authorization = `Bearer ${options.credential}`;
   try {

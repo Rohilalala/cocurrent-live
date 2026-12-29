@@ -333,7 +333,7 @@ export const TENANT_HELD_BACK: Readonly<Record<string, HeldBack>> = {
   // Shown only to the device that sent it.
   collab_session_resets: { when: "true", replace: { reason: "NULL::text" } },
   // Members see check results, never the runner's output.
-  attempt_results: { when: "true", replace: { result: "result - 'logs'" } },
+  attempt_results: { when: "true", replace: { result: "result - 'logs' - 'output'" } },
   // Members see check names, never the commands.
   collab_check_profiles: {
     when: "true",

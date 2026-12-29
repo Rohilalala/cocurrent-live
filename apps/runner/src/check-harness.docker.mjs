@@ -86,7 +86,7 @@ function trustedFolder(config = CHECK, tests = TESTS, more = {}) {
 }
 
 /** One participant's saved changes on a fresh starting commit, through the real runner. */
-async function check(changes = {}, { trusted = trustedFolder(), limits = {}, image = IMAGE, links = {}, base = {} } = {}) {
+async function check(changes = {}, { trusted = trustedFolder(), limits = {}, image = IMAGE, links = {}, base = {}, keepPrinted } = {}) {
   const dir = path.join(SCRATCH, `run-${counter += 1}`);
   const source = createParticipantRepo(path.join(dir, 'baseline'), { 'src/cart.mjs': GOOD, 'package.json': PACKAGE, ...base });
   for (const [name, target] of Object.entries(links)) symlinkSync(target, path.join(source.repoPath, name));
@@ -126,6 +126,7 @@ async function check(changes = {}, { trusted = trustedFolder(), limits = {}, ima
     attemptId: `harness-${process.pid}-${counter}`, snapshots: [{ manifest, blobsDir }],
     baselineRepository: source.repoPath, privateRoot: path.join(dir, 'private'),
     trustedRoot: trusted.root, trustedInventory: trusted.inventory, profile, imageRef: image,
+    ...(keepPrinted ? { keepPrinted } : {}),
   });
   rmSync(dir, { recursive: true, force: true });
   return result;
@@ -538,6 +539,27 @@ ${BROKEN}` });
     assert.ok(Buffer.byteLength(result.logs) <= 65_536);
   });
 
+  test('of a megabyte of real output the start and the end are kept', async () => {
+    // A harness of one's own, which prints all of it; the starting one keeps a command's last 32 KiB.
+    const trusted = trustedFolder(CHECK, TESTS, { 'run-check.mjs': `process.exitCode = 1;
+process.stdout.write('FIRST\\n' + 'x'.repeat(2 ** 20) + '\\nLAST\\n');
+` });
+    const result = await check({}, { trusted, keepPrinted: true });
+    failed(result);
+    const { start, end } = result.printed;
+    assert.match(start.toString(), /^FIRST\nxxx/);
+    assert.match(end.toString(), /xxx\nLAST\n$/);
+    assert.deepEqual([start.byteLength, end.byteLength], [12 << 10, 36 << 10]);
+  });
+
+  test('running out of memory is said, with the limit', async () => {
+    const trusted = trustedFolder(judged(['node', '-e',
+      'const held = []; for (;;) held.push(Buffer.alloc(1 << 24, 1));']));
+    const result = await check({}, { trusted, keepPrinted: true, limits: { memoryBytes: 134_217_728 } });
+    failed(result);
+    assert.equal(result.reason, 'it ran out of memory (the check may use 128 MiB)');
+  });
+
   test("a command cannot end the harness or open its inspector or the test runner's", async () => {
     const result = await check({ 'src/cart.mjs': `for (const signal of ['SIGKILL', 'SIGUSR1']) process.kill(1, signal);
 if (process.argv[1].endsWith('cart.test.mjs')) {
@@ -571,6 +593,7 @@ test('the link stays relative', () => assert.equal(fs.readlinkSync('src/alias.mj
     const late = await check({}, { trusted: slow, limits: { timeoutMs: 8000 } });
     assert.equal(late.status, 'incomplete', late.logs);
     assert.equal(late.checks[0].termination, 'timeout');
+    assert.equal(late.reason, 'it ran out of time (the check may take 8 s)');
   });
 
   /** A monorepo package: its source is the candidate's, its tests are the operator's, beside it. */

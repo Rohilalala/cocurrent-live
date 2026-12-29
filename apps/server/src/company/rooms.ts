@@ -23,7 +23,7 @@ import {
 } from "../pilot/routes.js";
 import { can, type Access } from "./access.js";
 import { approvalOf } from "./checks.js";
-import { ChecksUnreachable } from "../collab/checks-client.js";
+import { ChecksUnreachable, NoStartingCommit } from "../collab/checks-client.js";
 import { requireDashboard } from "./review.js";
 import { inTransaction } from "./members.js";
 import { approverOf, people, projectAccess } from "./routes.js";
@@ -254,6 +254,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
           ["CHECKS_UNREACHABLE"],
         );
       }
+      if (approval.latest !== null && start.commit === null) throw new NoStartingCommit();
       const pins =
         approval.profileId === null || start.commit === null
           ? null
@@ -279,9 +280,8 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
           pins?.profileId ?? null,
         ],
       );
-      // Why this room has no checks, for the answer: the check's own state, or the branch.
-      const unchecked =
-        pins !== null ? null : approval.state === "approved" ? "no_commit" : approval.state;
+      // Why this room has no checks, for the answer: the check's own state.
+      const unchecked = pins !== null ? null : approval.state;
       return { specRevision: revision, pins, unchecked };
     });
     const who = await people(pool, [access.actor.userId]);
@@ -335,6 +335,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       }
       if (!start.reachable) throw new ChecksUnreachable();
       const approval = await approvalOf(db, access.projectId, start.configured);
+      if (approval.latest !== null && start.commit === null) throw new NoStartingCommit();
       if (start.configured === undefined) {
         throw refuse("no check is configured for this project", "CHECKS_NOT_CONFIGURED");
       }
@@ -480,15 +481,35 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       const names = (ids: readonly string[]) => [
         ...new Set(ids.map((id) => listed.get(byParticipant.get(id) ?? "")?.name ?? "A session")),
       ];
-      return last === null
-        ? null
-        : {
-            status: last.status,
-            at: last.recordedAt,
-            current: last.currency === "current",
-            covers: names(last.covers),
-            newer: names(last.newer),
-          };
+      if (last === null) return null;
+      const { report } = last;
+      const whose = (files: readonly { path: string; sessionIds: readonly string[] }[]) =>
+        files.map((f) => ({ path: f.path, who: names(f.sessionIds) }));
+      return {
+        status: last.status,
+        at: last.recordedAt,
+        current: last.currency === "current",
+        covers: names(last.covers),
+        newer: names(last.newer),
+        ...(report !== undefined &&
+          can(access, "check.output") && {
+            report: {
+              reason: report.reason,
+              files: whose(report.files ?? []),
+              moreFiles: report.moreFiles ?? 0,
+              ...(report.leftOut && {
+                leftOut: whose(report.leftOut),
+                moreLeftOut: report.moreLeftOut ?? 0,
+              }),
+              ...(report.replaced && {
+                replaced: whose(report.replaced),
+                moreReplaced: report.moreReplaced ?? 0,
+              }),
+              output: report.output ?? null,
+              outputExpired: report.outputExpired === true,
+            },
+          }),
+      };
     };
     const checks = await roomChecksView(deps, access, room);
     return ok(reply, {

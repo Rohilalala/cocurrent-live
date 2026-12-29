@@ -432,7 +432,26 @@ function evidenceDrafts(evidence: ExecutionEvidence, index: GraphIndex): Finding
       evidenceRefs: [],
     });
   }
-  if (evidence.excludedSessions.length > 0 || evidence.status === 'incomplete') {
+  const leftOut = evidence.leftOut;
+  if (leftOut !== undefined) {
+    // The names are not put here: every reader gets findings, and only some may read the check's report.
+    drafts.push({
+      id: findingId('coverage.left_out', { paths: [...leftOut.paths].toSorted(), count: leftOut.count }),
+      category: 'coverage',
+      severity: 'warning',
+      summary:
+        'Candidate ' +
+        evidence.candidateDigest +
+        ' did not look at ' +
+        String(leftOut.count) +
+        ' saved file(s), so its outcome cannot be shown as a project-wide result.',
+      affectedIds: [],
+      paths: [],
+      candidateId: candidateRef(evidence.candidateDigest),
+      evidenceRefs: [],
+    });
+  }
+  if (evidence.excludedSessions.length > 0 || (evidence.status === 'incomplete' && leftOut === undefined)) {
     const excluded = sortUnique([...evidence.excludedSessions]);
     drafts.push({
       id: findingId('coverage.excluded', { sessions: excluded }),

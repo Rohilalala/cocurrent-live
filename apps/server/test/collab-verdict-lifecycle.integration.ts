@@ -342,7 +342,7 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     await runtime.recordResult(await resultFor(second, "failed"));
     expect(news(await after())).toEqual([
       true,
-      ["candidate.updated: A verification result was recorded for this room: failed"],
+      ["candidate.updated: A verification result was recorded for this room: failed; status tells why"],
     ]);
     // A new session is told by the state itself.
     expect((await read("afterSeq=0&state=full")).stable.renderedContext).toContain(
@@ -509,22 +509,34 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     expect(v.verification.candidate).toMatchObject({
       attemptId: partial,
       status: "incomplete",
-      coverageLimited: false,
+      coverageLimited: true,
       excluded: [],
       checks: [{ checkId: "check.email", result: "passed", exitCode: 0 }],
       coveredAcceptanceIds: [],
-      observedPassedAcceptanceIds: [],
+      // What the check did see passed; it covers nothing.
+      observedPassedAcceptanceIds: ["ac.email"],
     });
     expect(v.coverage).toEqual([]);
     expect(v.verification.failures).toEqual([
       expect.objectContaining({ attemptId: broken, cleared: false, clearedBy: null }),
     ]);
-    // ponytail: analysis calls a gap it is not told the name of a contradiction, and says so.
-    expect(v.findings.map((f) => f.summary).join()).toMatch(/INCOMPLETE_WITHOUT_EXCLUDED_SESSIONS/);
+    const said = v.findings.map((f) => f.summary).join();
+    expect(said).toMatch(/did not look at 1 saved file\(s\)/);
+    expect(said).not.toMatch(/contradicts itself|expected session/);
     expect((await op(p1, "status", {})).status).toBe(200);
     const finish = await op(p1, "finish", { candidateId: partial });
     expect(finish.status).toBe(409);
     expect(JSON.stringify(finish.json.error.details)).toMatch(/NOT_PASSED: incomplete/);
+
+    // Failing over part of the files stays a failure.
+    await save(p1, room, [["app/producer.ts", "producer moved again\n"]]);
+    await beat(room, p1, p2);
+    const again = await prepare(runtime);
+    await runtime.recordResult({
+      ...(await resultFor(again, "failed")),
+      leftOut: result.leftOut,
+    });
+    expect((await view(room)).verification.state).toBe("complete_failed");
   });
 
   test("VV-11: an offline or missing required contributor stays visible; a partial pass is incomplete, clears nothing and cannot finish", async () => {

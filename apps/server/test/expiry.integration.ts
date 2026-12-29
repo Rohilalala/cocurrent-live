@@ -259,7 +259,12 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
         JSON.stringify({ participants: [{ sessionId: p.pt, sequence }] }),
       ],
     );
-    if (finished) await result(room, id, ordinal, digest, "output of a finished attempt");
+    // `output` is what a check that did not pass printed; `logs` is what rows from before hold.
+    if (finished) {
+      await result(room, id, ordinal, digest, "output of a finished attempt", {
+        output: "what it printed",
+      });
+    }
     return id;
   }
   async function result(
@@ -423,7 +428,7 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
       blobs: 2,
       bytes: Buffer.byteLength(contents[0]!) + "orphan".length,
       outputs: 1,
-      outputBytes: "output of a finished attempt".length,
+      outputBytes: "output of a finished attempt".length + "what it printed".length,
     });
     const printed = spawnSync(process.execPath, [CLI], {
       encoding: "utf8",
@@ -733,6 +738,11 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     await save(p1, room, [["src/producer.ts", "after the offer\n"]]);
     expect(await verify()).toBe("passed");
     await age(room);
+    // LABELLED FIXTURE: rows as stored before the checks service stopped passing `logs` on.
+    await pool.query(
+      `UPDATE attempt_results SET result = result || '{"logs": "old output"}' WHERE project_id = $1`,
+      [room.ws],
+    );
     const before = await view();
 
     const report = await of(true);
