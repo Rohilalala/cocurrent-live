@@ -272,6 +272,20 @@ test('many files apart: nothing holds the process for long, and the next save re
   assert.ok(longest < 200, `stalled ${longest} ms`);
 });
 
+test('a teammate who branches off my pushed branch does not take my work from me', async () => {
+  const t = integrating();
+  const me = t.clone('me');
+  git(me, 'checkout', '-q', '-b', 'mine');
+  commit(me, 'src/mine.ts', 'mine by me\n');
+  git(me, 'push', '-q', 'origin', 'mine');
+  const mate = t.clone('mate');
+  git(mate, 'checkout', '-q', '-b', 'theirs', 'origin/mine');
+  commit(mate, 'src/b.ts', 'b on top\n');
+  git(mate, 'push', '-q', 'origin', 'theirs');
+  git(me, 'fetch', '-q');
+  assert.deepEqual(await paths(changes(me, t.base)), ['src/mine.ts']);
+});
+
 test('a maintainer who merged everybody has nothing of theirs, and starts their edits from the merged version', async () => {
   const t = team();
   git(t.origin, 'branch', 'develop');
@@ -289,6 +303,35 @@ test('a maintainer who merged everybody has nothing of theirs, and starts their 
   assert.deepEqual(await paths(changes(me, t.base)), []);
   write(me, 'src/a.ts', 'a then edited\n');
   assert.deepEqual(starts(await changes(me, t.base)), [{ path: 'src/a.ts', start: sha('a by ann\n') }]);
+});
+
+test('a develop turned round by my merge still has my own commit as mine until somebody builds on it', async () => {
+  const t = integrating();
+  const me = t.clone('me');
+  git(me, 'checkout', '-q', '-b', 'mine');
+  commit(me, 'src/mine.ts', 'mine by me\n');
+  t.onDevelop('src/b.ts', 'b by a colleague\n');
+  git(me, 'fetch', '-q');
+  git(me, 'merge', '-q', '--no-edit', 'origin/develop');
+  git(me, 'push', '-q', 'origin', 'mine:develop');
+  assert.deepEqual(starts(await changes(me, t.base)), [{ path: 'src/mine.ts', start: sha('mine 0\n') }]);
+});
+
+test('my pull request merged last: what colleagues did on develop before it is not my change', async () => {
+  const t = integrating();
+  const me = t.clone('me');
+  // A colleague's change to a file I then touch too, on develop and not on main.
+  t.onDevelop('src/c.ts', 'c by a colleague\nsecond\n');
+  git(me, 'pull', '-q', '--ff-only');
+  git(me, 'checkout', '-q', '-b', 'pr');
+  commit(me, 'src/c.ts', 'c by a colleague\nsecond by me\n');
+  git(me, 'checkout', '-q', 'develop');
+  git(me, 'merge', '-q', '--no-ff', '--no-edit', 'pr');
+  git(me, 'push', '-q', 'origin', 'develop');
+  // Nobody built on my merge yet: it is still mine, from the colleague's version.
+  assert.deepEqual(starts(await changes(me, t.base)), [{ path: 'src/c.ts', start: sha('c by a colleague\nsecond\n') }]);
+  write(me, 'src/c.ts', 'c by a colleague\nthird\n');
+  assert.deepEqual(starts(await changes(me, t.base)), [{ path: 'src/c.ts', start: sha('c by a colleague\nsecond\n') }]);
 });
 
 test('without user.email only the working tree counts, measured from HEAD', async () => {

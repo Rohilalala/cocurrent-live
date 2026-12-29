@@ -6,10 +6,9 @@
 // from where it started and from what the shared branches hold now. A path their commits touched
 // starts from the newest shared point; any other from HEAD.
 //
-// A SHARED branch is the remote's default branch, or a remote-tracking branch where somebody else's
-// commit lies, along the branch's own line (first parents), between the default branch and the point
-// where HEAD meets it, or where that point is on the default branch. Commits others put on top of
-// theirs do not make their work shared.
+// A SHARED point is where HEAD meets a remote branch, if the commit there is somebody else's or is
+// on the default branch; over their own commits there, the first one along first parents that is.
+// Commits others put on top of theirs do not make their work shared.
 //
 // Text is compared with CRLF read as LF. All git work is asynchronous: heartbeats go on beside it.
 import { createHash } from 'node:crypto';
@@ -19,8 +18,8 @@ import { gitAsync } from '../proof/lib/git.mjs';
 
 /** The server's limit for one stored file; a larger start is listed and not sent. */
 const MAX_BYTES = 1024 * 1024;
-/** How far back a line is read where there is no default branch to stop at, and hashes kept. */
-const LINE = 1000;
+/** How many of their own commits are walked back over before a branch does not count; hashes kept. */
+const LINE = 500;
 const HASHES = 20_000;
 /** Objects per `cat-file` run, so that no single one is large. */
 const BATCH = 500;
@@ -51,9 +50,19 @@ async function sharedPoints(cwd, head, baseCommit, email, met) {
   const meet = async (tip) => {
     const point = await text(cwd, ['merge-base', head, tip], { allowed: [0, 1] });
     if (point === '') return null;
-    if (tip === fallback) return point;
-    const beyond = await text(cwd, ['log', `--max-count=${LINE}`, '--format=%ae%x09%ce', `${point}..${tip}`]);
-    return others(beyond) || others(await text(cwd, ['log', '-1', '--format=%ae%x09%ce', point])) ? point : null;
+    if (tip === fallback) return { at: point };
+    // The commit AT the point decides: somebody else's, or one on the default branch, is shared.
+    // Over this person's own commits there (a pull request they merged last, their own pushed
+    // branch), go back along first parents to the first that is not theirs.
+    const range = fallback === null ? [point] : [`${fallback}..${point}`];
+    const own = lines(await text(cwd, ['log', '--first-parent', `--max-count=${LINE + 1}`, '--format=%H%x09%P%x09%ae%x09%ce', ...range]))
+      .map((l) => l.split('\t'));
+    if (own.length === 0) return { at: point };
+    const other = own.find(([, , author, committer]) => others(`${author}\t${committer}`));
+    if (other) return { at: other[0], own: other[0] !== point };
+    // All theirs down to the default branch: the line leaves it at the last one's first parent.
+    const left = fallback !== null && own.length <= LINE ? own.at(-1)[1].split(' ')[0] : '';
+    return left ? { at: left, own: true } : null;
   };
 
   const points = [];
@@ -64,8 +73,9 @@ async function sharedPoints(cwd, head, baseCommit, email, met) {
     if (!met.has(key)) met.set(key, await meet(tip));
     const point = met.get(key);
     if (point === null) continue;
-    points.push(point);
-    tips.push(tip);
+    points.push(point.at);
+    // What has landed: the branch's tip, or only the point where the commits above it are their own.
+    tips.push(point.own ? point.at : tip);
   }
   if (points.length === 0) return { start: baseCommit, points: [baseCommit], tips: [] };
   const independent = [...new Set(points)];
