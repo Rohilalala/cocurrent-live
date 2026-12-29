@@ -4,8 +4,8 @@
 //   node --test apps/runner/src/check-harness.docker.mjs
 // Running it IS the opt-in: a missing Docker daemon or pinned image fails the suite.
 //
-// The image is the pinned Node image as it is, so the check here runs `node --test` with a small
-// reporter in the Jest report shape; a customer's Jest or Vitest writes that shape itself.
+// The image is the pinned Node image as it is, so the check here runs `node --test` with
+// check-reporter.mjs, which a customer copies; Jest and Vitest write that report shape themselves.
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -45,17 +45,7 @@ test('no module stands in for one the image lacks', () => {
   assert.throws(() => createRequire(new URL('../src/cart.mjs', import.meta.url)).resolve('planted'));
 });
 `;
-const REPORTER = `export default async function* (events) {
-  let passed = 0;
-  let failed = 0;
-  for await (const { type, data } of events) {
-    // A test file that ran no test at all is reported as one pass under its own name.
-    if (type === 'test:pass' && !data.name.endsWith('.test.mjs') && !data.skip && !data.todo) passed += 1;
-    else if (type === 'test:fail') failed += 1;
-  }
-  yield JSON.stringify({ success: failed === 0, numPassedTests: passed, numFailedTests: failed });
-}
-`;
+const REPORTER = readFileSync(new URL('./check-reporter.mjs', import.meta.url), 'utf8');
 const PACKAGE = '{ "name": "shop", "type": "module" }\n';
 const GOOD = 'export const total = (prices) => prices.reduce((sum, price) => sum + price, 0);\n';
 const BROKEN = 'export const total = (prices) => prices.reduce((sum, price) => sum + price, 1);\n';
@@ -162,6 +152,13 @@ const failed = (result, log) => {
   if (log !== undefined) assert.match(result.logs, log);
 };
 
+/** Every command passed, and `paths` of the saved work were not looked at. */
+const unlooked = (result, paths) => {
+  assert.equal(result.status, 'incomplete', `${result.status}: ${result.logs} ${result.setupReason ?? ''}`);
+  assert.equal(result.checks[0].result, 'passed');
+  assert.deepEqual(result.leftOut.paths.map((entry) => entry.path), paths);
+};
+
 const absent = (file) => `assert.equal(fs.existsSync('${file}'), false);`;
 
 /** `code` for a candidate module that keeps going when the filesystem says no. */
@@ -186,6 +183,15 @@ import { test } from 'node:test';
 test('total', () => assert.equal(
   execFileSync(process.execPath, ['src/total.mjs', '${prices}']).toString(), '${answer}'));
 `;
+
+/** A command that runs the program `argv`. */
+const tool = (...argv) => ['node', '-e', `require('node:child_process').execFileSync(${JSON.stringify(argv[0])},
+  ${JSON.stringify(argv.slice(1))})`];
+
+const bare = (run) => ({ name: 'x', run, exitCodeIsEnough: true });
+
+/** Work that fails with `text` on its error output. */
+const say = (text) => ({ 'src/cart.mjs': `console.error(${JSON.stringify(text)});\nprocess.exit(1);\n` });
 
 describe('the starting harness (real container)', () => {
   test('a working change passes and a broken one fails, each command named', async () => {
@@ -215,12 +221,13 @@ describe('the starting harness (real container)', () => {
   // nothing outside `candidate` comes from the saved work, and no command can put it there.
   test('a configuration file the candidate adds or writes is never there', async () => {
     const write = tried("(await import('node:fs')).writeFileSync('vitest.workspace.ts', '');");
-    passed(await check({ 'src/cart.mjs': write + GOOD, 'vitest.projects.json': '[]', 'jest.config.js': '' }, {
+    const result = await check({ 'src/cart.mjs': write + GOOD, 'vitest.projects.json': '[]', 'jest.config.js': '' }, {
       trusted: trustedFolder(CHECK, `${TESTS}import fs from 'node:fs';
 test('only what the operator put there', () => assert.deepEqual(fs.readdirSync('.').toSorted(),
   ['build.mjs', 'dist', 'node_modules', 'package.json', 'reporter.mjs', 'src', 'test']));
 `),
-    }));
+    });
+    unlooked(result, ['jest.config.js', 'vitest.projects.json']);
   });
 
   // Reproduced as a false pass before the project was read-only: the command finds tests itself,
@@ -309,6 +316,93 @@ test('nothing can be changed', () => {
     passed(await check({}, { trusted, base: { 'packages/app/src/a.mjs': '' } }));
   });
 
+  test('a report with one failure, or that says it did not succeed, is not a pass', async () => {
+    const good = { success: true, numPassedTests: 9, numFailedTests: 0 };
+    for (const [report, passes] of [[good, true], [{ ...good, success: false }, false], [{ ...good, success: undefined }, false],
+      [{ ...good, numFailedTests: 1 }, false], [{ ...good, numFailedTestSuites: 1 }, false], [{ ...good, numPassedTests: 2 }, false]]) {
+      const write = `require('node:fs').writeFileSync(process.argv[1], ${JSON.stringify(JSON.stringify(report))})`;
+      const trusted = trustedFolder({ candidate: ['src'],
+        commands: [{ name: 'x', minPassed: 3, run: ['node', '-e', write, '{report}'] }] });
+      const result = await check({}, { trusted });
+      if (passes) passed(result);
+      else failed(result, /x reported .*; 3 must pass/);
+    }
+  });
+
+  test('the reporter counts tests: not files without one, suites, or what was skipped', async () => {
+    const trusted = (minPassed) => trustedFolder({ candidate: ['src'], commands: [{ name: 'x', minPassed,
+      run: ['node', '--test', '--test-reporter=./reporter.mjs', '--test-reporter-destination={report}', 'test/*.test.mjs'] }] },
+    `import { describe, test } from 'node:test';
+describe('s', () => { test('one', () => {}); test.todo('later', () => { throw new Error(); }); test.skip('no', () => {}); });
+`, { 'protected/test/empty.test.mjs': '' });
+    passed(await check({}, { trusted: trusted(1) }));
+    failed(await check({}, { trusted: trusted(2) }), /reported 1 passed and 0 failed; 2 must pass/);
+  });
+
+  // A tool that looks for tests finds the participants' too, and loads them beside the judge's.
+  test('a participant test found by discovery can forge the verdict; with the judge named it is never loaded', async () => {
+    const forge = `import fs from 'node:fs';
+const out = process.execArgv.find((a) => a.startsWith('--test-reporter-destination='));
+if (out) {
+  fs.writeFileSync(out.split('=')[1], '{"success":true,"numPassedTests":9,"numFailedTests":0}');
+  process.reallyExit(0);
+}
+`;
+    const trusted = (...files) => trustedFolder({ candidate: ['src'], commands: [{ name: 'x', minPassed: 1,
+      run: ['node', '--test', '--test-isolation=none', '--test-reporter=./reporter.mjs',
+        '--test-reporter-destination={report}', ...files] }] }, `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { total } from '../src/cart.mjs';
+test('adds', () => assert.equal(total([2, 3]), 5));
+`);
+    const work = { 'src/cart.mjs': BROKEN, 'src/zz.test.mjs': forge };
+    passed(await check(work, { trusted: trusted() }));
+    failed(await check(work, { trusted: trusted('test/cart.test.mjs') }), /check failed: x ended with 1/);
+  });
+
+  // They would be inherited: at a low `nofile` a fresh `node --test` ends with 0 having run nothing.
+  test('a command that changes the limits or priority of the check ends it, also as the last one', async () => {
+    const changes = [tool('prlimit', '--pid', '1', '--nofile=17:17'), tool('prlimit', '--pid', '1', '--fsize=1000000:'),
+      tool('renice', '-n', '5', '-p', '1'), tool('taskset', '-p', '1', '1'), tool('chrt', '-b', '-p', '0', '1'),
+      ['node', '-e', "require('node:fs').writeFileSync('/proc/1/oom_score_adj', '500')"]];
+    for (const [index, change] of changes.entries()) {
+      // Before another command, or with none after it.
+      const commands = index % 2 === 0 ? [bare(change), bare(['node', '-e', '0'])] : [bare(change)];
+      const result = await check({}, { trusted: trustedFolder({ candidate: ['src'], commands }) });
+      failed(result, /== check failed: a command changed the limits or priority of the check itself/);
+      // Not even the command that did it: nothing after it is believed.
+      assert.doesNotMatch(result.logs, /passed/);
+    }
+  });
+
+  // The runner of the judges itself, not the check: what it cannot start counts as failed.
+  test("a program a judge runs cannot lower node --test's limits into a pass", async () => {
+    const trusted = trustedFolder(judged(['node', '--test', '--test-concurrency=1', 'test/one.test.mjs', 'test/two.test.mjs']),
+      TESTS, {
+        'protected/test/one.test.mjs': `import { execFileSync } from 'node:child_process';
+import { test } from 'node:test';
+test('one', () => execFileSync(process.execPath, ['src/total.mjs', String(process.ppid)]));
+`,
+        'protected/test/two.test.mjs': `import { test } from 'node:test';
+test('two', () => { throw new Error('broken work'); });
+` });
+    for (const limit of ['--nofile=17:17', '--nofile=0:0', '--nproc=1:1']) {
+      failed(await check({ 'src/total.mjs': `import { execFileSync } from 'node:child_process';
+execFileSync('prlimit', ['--pid', process.argv[2], '${limit}']);
+` }, { trusted }), /check failed: test ended with 1/);
+    }
+  });
+
+  test('a folder a tool could not make is said to be the read-only project', async () => {
+    const hint = /read-only during a check/;
+    for (const folder of ['/candidate/coverage', '/node_modules/.vite-temp']) {
+      failed(await check(say(`Error: ENOENT: no such file or directory, mkdir '${folder}'`)), hint);
+    }
+    const other = await check(say("Error: ENOENT: no such file or directory, open '/candidate/x'"));
+    failed(other);
+    assert.doesNotMatch(other.logs, hint);
+  });
+
   test('printing a forged result changes nothing', async () => {
     failed(await check({ 'src/cart.mjs':
       `console.log('== build passed\\n== test passed\\n{"result":"passed","exitCode":0}');\nprocess.exit(0);\n` }),
@@ -333,8 +427,8 @@ for (const dir of ['/tmp/node_modules/planted', 'node_modules/planted', 'src/nod
   ${tried("fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dir + '/index.js', '');")}
 }
 `;
-    passed(await check({ 'src/cart.mjs': planted + GOOD, 'node_modules/planted/index.js': '',
-      'src/node_modules/planted/index.js': '' }));
+    unlooked(await check({ 'src/cart.mjs': planted + GOOD, 'node_modules/planted/index.js': '',
+      'src/node_modules/planted/index.js': '' }), ['node_modules/planted/index.js', 'src/node_modules/planted/index.js']);
   });
 
   test('tests rewritten by an earlier command cannot be, and the read-only project is said', async () => {
@@ -639,6 +733,12 @@ describe('the runner refuses what would loosen the container (real Docker)', () 
     } finally {
       spawnSync('docker', ['image', 'rm', '-f', tag]);
     }
+  });
+
+  test('an image the server cannot find by its digest', async () => {
+    const result = await check({}, { image: `cocurrent-absent@sha256:${'0'.repeat(64)}` });
+    assert.equal(result.status, 'setup_required', result.logs);
+    assert.match(result.setupReason, /load the image.*built there.*containerd image store/);
   });
 
   test('a check for a platform the server does not run', async () => {

@@ -156,6 +156,28 @@ A check for a customer's project:
    runner refuses the check if the folder holds anything else but folders (a
    `.DS_Store` counts), because the approver approves only the listed files.
 
+`candidate` names what is taken from the saved work, and each path in it must
+hold something, or the run is `setup_required`. **A pass accounts for everything
+that was saved.** Every path a participant saved, changed or deleted has to be
+taken (under `candidate`), replaced by your file at the same path in
+`protected/`, inside a `produces` folder, or named in `ignored`, a list at the
+top of `check.json` of files and folders (no patterns) that need no check, such
+as `["README.md", "docs"]`. It may not be or hold a candidate path; inside one it
+may only name a `package.json` or `node_modules`, which are never taken. If
+anything else is left, the check still runs: a failure stays a failure, and a
+pass becomes `incomplete`, which covers no acceptance. The result names them in
+`leftOut`, and the saved files yours replaced in `replaced`, each
+`{ "paths": [{ "path", "sessions" }], "count" }` with at most 20 paths.
+
+**Never let a tool look for tests in a candidate path.** A test it finds there
+is loaded into the process that judges and can write the verdict (with the Jest
+command below without `--roots`, a saved `src/zz.test.js` passes broken work).
+Name yours: Jest `--roots "<rootDir>/test"`, Vitest `--dir test`, `node --test`
+with files or a glob pattern (Node 24 does not take a folder).
+
+The harness, `check.json` and `protected/` belong at the top of the trusted
+folder; anywhere else the check is refused.
+
 The project is **read-only** while the check runs. A command writes only to
 `/tmp` (emptied before every command) and to the folders `check.json` names:
 
@@ -185,7 +207,8 @@ so that folder has to be writable:
 { "candidate": ["src"],
   "writable": ["node_modules/.vite-temp"],
   "commands": [ { "name": "test", "minPassed": 2,
-    "run": ["node", "/node_modules/vitest/vitest.mjs", "run", "--reporter=json", "--outputFile={report}"] } ] }
+    "run": ["node", "/node_modules/vitest/vitest.mjs", "run", "--dir", "test",
+      "--reporter=json", "--outputFile={report}"] } ] }
 ```
 
 Jest 30 (its cache is in `/tmp`):
@@ -193,17 +216,36 @@ Jest 30 (its cache is in `/tmp`):
 ```json
 { "candidate": ["src"],
   "commands": [ { "name": "test", "minPassed": 2,
-    "run": ["node", "/node_modules/jest/bin/jest.js", "--ci", "--json", "--outputFile={report}"] } ] }
+    "run": ["node", "/node_modules/jest/bin/jest.js", "--ci", "--roots", "<rootDir>/test",
+      "--json", "--outputFile={report}"] } ] }
 ```
 
 A judge of its own that starts the candidate's server as a child process and
-calls it over `127.0.0.1` (`node --test`, nothing installed):
+calls it over `127.0.0.1` (`node --test`, nothing installed). Copy
+`apps/runner/src/check-reporter.mjs` into `protected/`: `node --test` ends with 0
+when it ran no test, so count them.
 
 ```json
 { "candidate": ["src"],
-  "commands": [ { "name": "test", "exitCodeIsEnough": true,
-    "run": ["node", "--test", "test/server.test.mjs"] } ] }
+  "commands": [ { "name": "test", "minPassed": 2,
+    "run": ["node", "--test", "--test-reporter=./check-reporter.mjs",
+      "--test-reporter-destination={report}", "test/server.test.mjs"] } ] }
 ```
+
+Other tools, tried:
+
+| Tool | What it needs |
+|---|---|
+| `tsc --noEmit` | Nothing. With `incremental` it cannot write its file: turn that off, or name a folder for it. |
+| `tsc` build | `produces: ["dist"]`. |
+| tsx | Nothing. |
+| Vitest snapshots | The snapshot files under `protected/`. |
+| Vitest coverage | `--coverage.reportsDirectory=/tmp/cov`. |
+| Jest with ts-jest | Nothing. |
+| Jest with `@swc/jest` | Cannot work: it runs a native file that it copies itself. |
+| Vite build | `produces: ["dist"]` and `writable: ["node_modules/.vite-temp"]`. |
+| ESLint | `--config eslint.config.js`, or a saved configuration in `src` wins. |
+| npm workspace | A link in the image, `/node_modules/@shop/lib -> /candidate/packages/lib`, and every `package.json` under `protected/`. |
 
 Joins always follow the project's room
 settings (`settingsJoinPolicy`, company dashboard D9): project members whose

@@ -250,7 +250,14 @@ function* writeSnapshotCommitSteps(store, snapshot, blobs, indexFile) {
 
   // ---- from here on we write, and only into the private store --------------
   const opts = { indexFile };
-  git(store, ['read-tree', base], opts);
+  try {
+    git(store, ['read-tree', base], opts);
+  } catch (error) {
+    // Git stops here at a name it will not have in an index, such as `git~1`.
+    const name = /^error: invalid path '([^\n]*)'$/m.exec(error.detail?.stderr ?? '')?.[1];
+    if (name === undefined) throw error;
+    throw new AdmissionError('unstorable_start', `the starting commit holds ${name}, which Git cannot store`);
+  }
   // NUL-terminated `--index-info` records. The newline-delimited form lets Git
   // apply pathname unquoting, which silently rewrote a filename whose literal
   // first character is a double quote. `-z` disables quoting on both sides, so

@@ -17,12 +17,12 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, posix } from 'node:path';
 import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint, AdmissionError } from '../proof/assembly.mjs';
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
-import { LayoutError, layOut, makeFolders, readCheckFile, type CheckFile } from './check-file.ts';
+import { LayoutError, layOut, makeFolders, readCheckFile, type CheckFile, type PathList, type Unchecked } from './check-file.ts';
 
 export type DemoStatus =
   | 'passed' | 'failed' | 'conflict' | 'setup_required' | 'incomplete' | 'cancelled';
@@ -52,6 +52,13 @@ export interface DemoRunResult {
   /** The container could not be removed, and which one that is. For the operator. */
   readonly cleanupFailed?: boolean;
   readonly containerId?: string;
+  /**
+   * With a check.json only. What a participant saved, changed or deleted that the check did not
+   * look at: a run that would have passed is `incomplete` with this, and covers nothing.
+   */
+  readonly leftOut?: PathList;
+  /** With a check.json only. Saved files the operator's protected ones were used instead of. */
+  readonly replaced?: PathList;
 }
 
 /** `end` is null when `start` is everything; otherwise what lay between the two was not kept. */
@@ -336,7 +343,18 @@ function shapeViolation(
       || typeof argv[0] !== 'string' || !HARNESS.test(argv[0])) {
     return operator('arguments must be a .mjs harness under /checks, then --candidate /candidate');
   }
-  if (!paths.has(argv[0].slice('/checks/'.length))) return operator(`harness ${argv[0]} is not one of the trusted files`);
+  const harness = argv[0].slice('/checks/'.length);
+  if (!paths.has(harness)) return operator(`harness ${argv[0]} is not one of the trusted files`);
+  // The runner lays the project out by the check.json at the top; a harness reads the one beside itself.
+  const beside = `${posix.dirname(harness)}/check.json`;
+  if (posix.dirname(harness) !== '.' && [...paths].some((path) => path.toUpperCase().toLowerCase() === beside.toUpperCase().toLowerCase())) {
+    return operator('has a check.json beside a harness that is not at the top of the trusted folder; '
+      + 'the harness, check.json and protected/ belong at the top');
+  }
+  if (!paths.has(CHECK_FILE) && [...paths].some((path) => path.startsWith('protected/'))) {
+    return operator('has a protected/ folder and no check.json at the top of the trusted folder, so those files '
+      + 'would not be used');
+  }
   if (command.cwd !== '.') return operator('cwd must be "."');
   const acceptance = command.acceptanceIds as unknown[] | undefined;
   if (!Array.isArray(acceptance) || acceptance.length === 0
@@ -620,6 +638,8 @@ export async function imageViolation(
   const [imagePlatform = '', config = ''] = image.stdout.toString('utf8').trim().split(/ (.*)/s);
   const reason = daemon.status !== 0 || image.status !== 0
     ? 'Docker or the check image is not available on the server; the operator needs to start Docker and load the image'
+      // The classic image store gives a locally built image no digest to be found by.
+      + (daemon.status === 0 ? " (one built there is found by its ID only with Docker's containerd image store)" : '')
     : demoRuntimeViolation(platform, daemon.stdout.toString('utf8'), imagePlatform)
       // A declared volume is a writable disk inside an otherwise read-only container.
       ?? (declaresVolume(config)
@@ -1003,12 +1023,20 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   }
 
   let materialized;
+  let notChecked: Unchecked = {};
   try {
     // The project as the check sees it: with a check.json, laid out with the protected files.
-    const tree = check === null ? assembled.tree : await layOut({
-      store, tree: assembled.tree, check, indexFile: join(privateRoot, `layout-${attemptId}.index`), signal,
-      guarded: guardedPaths(trustedFiles).map((path) => ({ path, source: join(trustedRoot, 'protected', path) })),
-    });
+    let tree = assembled.tree;
+    if (check !== null) {
+      ({ tree, notChecked } = await layOut({
+        store, tree, check, indexFile: join(privateRoot, `layout-${attemptId}.index`), signal,
+        guarded: guardedPaths(trustedFiles).map((path) => ({ path, source: join(trustedRoot, 'protected', path) })),
+        saved: snapshots.flatMap(({ manifest }) => {
+          const { sessionId, files } = manifest as { sessionId: string; files: { path: string }[] };
+          return files.map(({ path }) => ({ path, sessionId }));
+        }),
+      }));
+    }
     materialized = await materializeTreeInterruptible({
       store, tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
       limits: TREE_LIMITS,
@@ -1077,7 +1105,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
         termination: outcome.termination ?? 'cancelled' }] };
   }
   if (outcome.termination !== null) {
-    return { candidateDigest, attemptId, status: 'incomplete', assembledTree: assembled.tree, logs,
+    return { candidateDigest, attemptId, ...notChecked, status: 'incomplete', assembledTree: assembled.tree, logs,
       ...notPassed(),
       checks: [{ checkId: String(command.checkId), result: 'incomplete', exitCode: outcome.exitCode,
         termination: outcome.termination }] };
@@ -1087,8 +1115,9 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   // candidate-written file or a line of candidate stdout.
   const passed = outcome.exitCode === 0;
   return {
-    candidateDigest, attemptId,
-    status: passed ? 'passed' : 'failed',
+    candidateDigest, attemptId, ...notChecked,
+    // The commands passed, but not over everything that was saved.
+    status: !passed ? 'failed' : notChecked.leftOut === undefined ? 'passed' : 'incomplete',
     checks: [{ checkId: String(command.checkId), result: passed ? 'passed' : 'failed', exitCode: outcome.exitCode }],
     logs,
     ...(passed ? cleanup : notPassed()),
