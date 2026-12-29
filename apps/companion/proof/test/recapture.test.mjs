@@ -340,8 +340,11 @@ describe('recovery from unsupported source', () => {
     });
   }
 
-  test('a committed baseline symlink is unsupported source, not a refusal or a deletion', () => {
+  test('a changed committed symlink is unsupported source, not a refusal or a deletion', () => {
     withFixture((fixture) => {
+      const link = path.join(fixture.worktrees.a, BASELINE_SYMLINK_PATH);
+      unlinkSync(link);
+      symlinkSync('beta.ts', link);
       const session = openSession(fixture.worktrees.a, fixture.baseCommit);
       const { overlay, snapshot, emitError } = session.take();
       assert.equal(overlay.unsupported.find((u) => u.path === BASELINE_SYMLINK_PATH)?.reason,
@@ -355,8 +358,9 @@ describe('recovery from unsupported source', () => {
     }, { baselineExtras: true });
   });
 
-  test('a committed gitlink is unsupported source, not a refusal or a deletion', () => {
+  test('a removed committed gitlink is unsupported source, not a refusal or a deletion', () => {
     withFixture((fixture) => {
+      rmSync(path.join(fixture.worktrees.a, BASELINE_GITLINK_PATH), { recursive: true, force: true });
       const session = openSession(fixture.worktrees.a, fixture.baseCommit);
       const { overlay, emitError } = session.take();
       assert.equal(overlay.unsupported.find((u) => u.path === BASELINE_GITLINK_PATH)?.reason, 'submodule');
@@ -368,17 +372,15 @@ describe('recovery from unsupported source', () => {
     }, { baselineExtras: true });
   });
 
-  test('an ordinary edit alongside baseline extras still cannot be emitted', () => {
-    // The supported edit is captured correctly, but the capture as a whole
-    // stays ineligible because B itself holds source we cannot represent.
-    // Recovery here is a contract change, not something a rescan can fix.
+  test('an ordinary edit alongside untouched baseline extras is emitted', () => {
+    // What B holds and nobody touched is not part of the save.
     withFixture((fixture) => {
       const root = fixture.worktrees.a;
       writeFileSync(path.join(root, 'src/gamma.ts'), 'export const gamma = "edited.";\n');
       const { overlay, snapshot } = openSession(root, fixture.baseCommit).take();
       assert.ok(entryFor(overlay, 'src/gamma.ts'), 'the supported edit is still captured');
-      assert.equal(overlay.eligible, false);
-      assert.equal(snapshot, null);
+      assert.equal(overlay.eligible, true);
+      assert.ok(snapshot);
     }, { baselineExtras: true });
   });
 });
