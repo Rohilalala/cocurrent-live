@@ -19,6 +19,7 @@ import process from "node:process";
 import {
   PilotRefusal,
   bindingForWorkspace,
+  bindingsDamaged,
   canonicalLoopbackOrigin,
   canonicalRoot,
   pilotHome,
@@ -72,12 +73,12 @@ import {
 } from "./pilot-api.js";
 import {
   PILOT_MAX_INJECTED_CHARACTERS,
-  blockingMessage,
+  PROTECTION_BACK,
   hookOutput,
+  protectionOff,
   readHookIdentity,
   renderDelivery,
   renderFullInjection,
-  renderReceiptInjection,
   type PilotHookInput,
 } from "./pilot-hooks.js";
 import { callOperation } from "./collab-client.js";
@@ -85,6 +86,7 @@ import { callCompanyTool } from "./company-tools.js";
 import {
   LEASE_WAIT_MS,
   deliverToSession,
+  sayProtection,
   sessionStateDir,
   writeAll,
   type DeliverOutcome,
@@ -92,8 +94,6 @@ import {
 
 const EXIT_OK = 0;
 const EXIT_ERROR = 1;
-/** UserPromptSubmit: a non-zero, non-2 status is a soft failure; 2 blocks the prompt. */
-const EXIT_BLOCK_PROMPT = 2;
 
 function err(line: string): void {
   process.stderr.write(`${line}\n`);
@@ -471,6 +471,7 @@ async function deliverForHook(
   binding: PilotBinding,
   http: PilotHttpOptions,
   client: PilotClientLabel,
+  write: (text: string) => void,
 ): Promise<DeliverOutcome> {
   const sessionKey = sessionKeyFor(sessionId);
   let bookkeeping: { prepared: string | null; started: boolean } = {
@@ -484,12 +485,13 @@ async function deliverForHook(
     fetch: (afterSeq, page) => fetchDelivery({ ...http, timeoutMs: 5_000 }, afterSeq, page),
     render: (input) => renderDelivery({ ...input, sessionKey }),
     budget: PILOT_MAX_INJECTED_CHARACTERS,
-    write: (text) => writeAll(1, hookOutput(event, text)),
+    write,
     report: async (report) => {
       await reportSessionOutput({ ...http, timeoutMs: 2_000 }, report);
     },
     sessionKey,
-    onlyWhenNew: event === "PreToolUse",
+    onlyWhenNew: true,
+    neverFirst: event === "PreToolUse",
     fullState: event === "SessionStart",
     onCompleted: async (_record, delivery) => {
       bookkeeping = await refreshChangesBaseline(
@@ -502,7 +504,10 @@ async function deliverForHook(
     },
   });
   // Pilot activity reports: best effort, after the lease, never a claim the model read anything.
-  if (outcome.status === "written") {
+  // A prompt with nothing new is still this session at work.
+  const quietPrompt =
+    event === "UserPromptSubmit" && outcome.status === "nothing-new" && outcome.held;
+  if (outcome.status === "written" || quietPrompt) {
     if (bookkeeping.started || event === "SessionStart") {
       await reportQuietly(http, client, "session.started", sessionKey);
     }
@@ -515,113 +520,89 @@ async function deliverForHook(
   return outcome;
 }
 
-/**
- * SessionStart — full state for a new, resumed, cleared or compacted session: the conversation
- * cannot be assumed to hold any earlier Cocurrent output. It cannot block a prompt, so every
- * failure (including a busy lease past 5 s) exits 0; the next prompt delivers.
- */
-async function commandHookSessionStart(client: PilotClientLabel): Promise<number> {
-  const input = await readHookStdin();
-  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
-  const binding = bindingForWorkspace(cwd);
-  if (binding === null || sessionId === "") return EXIT_OK;
-  try {
-    const { http } = loadBound(cwd);
-    await deliverForHook("SessionStart", sessionId, binding, http, client);
-    return EXIT_OK;
-  } catch (cause) {
-    if (cause instanceof PilotRefusal) {
-      err(blockingMessage(cause, binding.origin));
-      return EXIT_OK;
-    }
-    // A render overflow the session store throws locally is the same fact for this hook as the
-    // server's typed refusal: SessionStart reports it and exits 0 (M8). Nothing was written, so
-    // no delivery completed, no cursor moved and a pending recovery state stands. The next
-    // prompt still blocks: UserPromptSubmit keeps its exit 2.
-    if ((cause as { code?: unknown }).code === "CONTEXT_TOO_LARGE") {
-      err(
-        blockingMessage(
-          new PilotRefusal("CONTEXT_TOO_LARGE", (cause as Error).message),
-          binding.origin,
-        ),
-      );
-      return EXIT_OK;
-    }
-    throw cause;
-  }
-}
-
-/**
- * UserPromptSubmit — refresh before each newly submitted prompt. A bound workspace that cannot
- * obtain its required context BLOCKS the prompt (exit 2), including when another process still
- * holds this session's output lease past 7 s: required context is unconfirmed, so the user
- * resends. An unbound workspace never blocks.
- */
-async function commandHookUserPromptSubmit(client: PilotClientLabel): Promise<number> {
-  const input = await readHookStdin();
-  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
-  const binding = bindingForWorkspace(cwd);
-  if (binding === null) return EXIT_OK;
-  try {
-    const { http } = loadBound(cwd);
-    if (sessionId === "") {
-      throw new PilotRefusal("NO_SESSION", "the hook payload carried no session_id");
-    }
-    const outcome = await deliverForHook("UserPromptSubmit", sessionId, binding, http, client);
-    if (outcome.status === "busy") {
-      err("Cocurrent context delivery is still in progress in another process; resend the prompt");
-      return EXIT_BLOCK_PROMPT;
-    }
-    return EXIT_OK;
-  } catch (cause) {
-    if (cause instanceof PilotRefusal) {
-      err(blockingMessage(cause, binding.origin));
-      return EXIT_BLOCK_PROMPT;
-    }
-    if ((cause as { code?: unknown }).code === "CONTEXT_TOO_LARGE") {
-      err(
-        blockingMessage(
-          new PilotRefusal("CONTEXT_TOO_LARGE", (cause as Error).message),
-          binding.origin,
-        ),
-      );
-      return EXIT_BLOCK_PROMPT;
-    }
-    throw cause;
-  }
-}
-
 /** A PreToolUse checkpoint polls the server at most once per interval per session. */
 const CHECKPOINT_INTERVAL_MS = 5_000;
 
-/**
- * PreToolUse — the supported checkpoint DURING active work (ported from `8be48cf`). It never
- * blocks a tool: every path exits 0, a busy lease (2 s) or an offline server only writes a note to
- * stderr. It never invents a first delivery and writes nothing when nothing is new. The tool input
- * on stdin is never read.
- */
-async function commandHookPreToolUse(client: PilotClientLabel): Promise<number> {
-  const input = await readHookStdin();
-  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
-  const binding = bindingForWorkspace(cwd);
-  if (binding === null || sessionId === "") return EXIT_OK;
+/** Whether this session asked too recently; otherwise it is stamped as asking now. */
+function checkpointNotDue(binding: PilotBinding, sessionId: string): boolean {
   const stamp = path.join(
     sessionStateDir(pilotHome(), binding, sessionKeyFor(sessionId)),
     "checkpoint.stamp",
   );
   try {
-    if (Date.now() - fs.statSync(stamp).mtimeMs < CHECKPOINT_INTERVAL_MS) return EXIT_OK;
+    if (Date.now() - fs.statSync(stamp).mtimeMs < CHECKPOINT_INTERVAL_MS) return true;
   } catch {
     /* no stamp yet */
   }
+  fs.mkdirSync(path.dirname(stamp), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(stamp, "", { mode: 0o600 });
+  return false;
+}
+
+/**
+ * The three delivery hooks.
+ *
+ *  - SessionStart gives the full state: a new, resumed, cleared or compacted conversation cannot
+ *    be assumed to hold any earlier Cocurrent output.
+ *  - UserPromptSubmit, and PreToolUse during a long turn, add only what is new. PreToolUse never
+ *    gives a session its first context. The tool input on stdin is never read.
+ *
+ * None of them ever stops a prompt or a tool: every path exits 0. When Cocurrent stops protecting
+ * the session, it is told so in one line, once; and once more when protection is back.
+ */
+async function commandHook(event: HookEvent, client: PilotClientLabel): Promise<number> {
+  const input = await readHookStdin();
+  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
+  // With no session id there is no session to remember the line by, so it is said once per folder.
+  const noticeKey = sessionKeyFor(sessionId === "" ? `cwd:${cwd}` : sessionId);
+  let origin = "";
+  let wrote = false;
+  const print = (context: string, systemMessage?: string): void => {
+    wrote = true;
+    writeAll(1, hookOutput(event, context, systemMessage));
+  };
+  /** The back line, when this session was told protection was off. */
+  const back = (changed: boolean): void => {
+    if (changed) print(PROTECTION_BACK, PROTECTION_BACK);
+  };
   try {
+    const binding = bindingForWorkspace(cwd);
+    if (binding === null) {
+      if (bindingsDamaged()) throw new PilotRefusal("INTERNAL", "the pairing file cannot be read");
+      return EXIT_OK;
+    }
+    origin = binding.origin;
+    if (sessionId === "") {
+      if (event !== "UserPromptSubmit") return EXIT_OK;
+      throw new PilotRefusal("NO_SESSION", "the hook payload carried no session_id");
+    }
+    if (event === "PreToolUse" && checkpointNotDue(binding, sessionId)) return EXIT_OK;
     const { http } = loadBound(cwd);
-    fs.mkdirSync(path.dirname(stamp), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(stamp, "", { mode: 0o600 });
-    const outcome = await deliverForHook("PreToolUse", sessionId, binding, http, client);
+    const outcome = await deliverForHook(event, sessionId, binding, http, client, (text) =>
+      sayProtection(pilotHome(), noticeKey, "", (changed) => {
+        const both = `${text}\n\n${PROTECTION_BACK}`;
+        // The line never pushes a delivery over the budget: the person is still told.
+        const fits = both.length <= PILOT_MAX_INJECTED_CHARACTERS;
+        if (changed) print(fits ? both : text, PROTECTION_BACK);
+        else print(text);
+      }),
+    );
+    if (outcome.status === "nothing-new" && outcome.held) {
+      sayProtection(pilotHome(), noticeKey, "", back);
+    }
+    // Another process of this session is delivering; what it does says the rest.
     if (outcome.status === "busy") err("cocurrent: update deferred (another delivery is running)");
   } catch (cause) {
-    err(`cocurrent: update deferred (${(cause as { code?: string }).code ?? "error"})`);
+    const code = (cause as { code?: unknown }).code;
+    const refusal = cause instanceof PilotRefusal || code === "CONTEXT_TOO_LARGE";
+    const { reason, line } = protectionOff(refusal ? String(code) : "INTERNAL", origin);
+    err(`cocurrent: ${cause instanceof Error ? cause.message : "unexpected client fault"}`);
+    // One hook prints one document. After one, the next hook says what went wrong.
+    if (!wrote) {
+      sayProtection(pilotHome(), noticeKey, reason, (changed) => {
+        if (changed) print(line, line);
+      });
+    }
   }
   return EXIT_OK;
 }
@@ -1593,7 +1574,8 @@ function coCurrentSkill(runner: string): string {
     "# /co-current",
     "",
     "This workspace is bound to a Cocurrent project. Approved context is delivered automatically by a",
-    "deterministic hook before every prompt. These commands are for deliberate inspection and action.",
+    "deterministic hook: when the session starts, then only when it changes. These commands are for",
+    "deliberate inspection and action.",
     "",
     "Human arguments: $ARGUMENTS",
     "",
@@ -1808,12 +1790,9 @@ async function commandSmoke(argv: readonly string[]): Promise<number> {
   const second = await fetchCurrentContext(http, first.receipt.bundleHash);
   out(`repeat with hash:   unchanged=${String(second.unchanged)}`);
   if (second.unchanged !== true) {
-    out("RESULT: FAIL (an unchanged project did not produce a compact receipt)");
+    out("RESULT: FAIL (an unchanged project was not reported unchanged)");
     return EXIT_ERROR;
   }
-  const payload = hookOutput("UserPromptSubmit", renderReceiptInjection(second));
-  JSON.parse(payload);
-  out(`hook stdout:        valid JSON, ${payload.length} bytes`);
   out(
     `session key:        ${sessionKeyFor(sessionId).slice(0, 12)}... (derived, not the session id)`,
   );
@@ -2069,11 +2048,11 @@ async function main(): Promise<number> {
       const client: PilotClientLabel = flag(argv, "client") === "codex" ? "codex" : "claude-code";
       switch (argv[1] ?? "") {
         case "session-start":
-          return commandHookSessionStart(client);
+          return commandHook("SessionStart", client);
         case "user-prompt-submit":
-          return commandHookUserPromptSubmit(client);
+          return commandHook("UserPromptSubmit", client);
         case "pre-tool-use":
-          return commandHookPreToolUse(client);
+          return commandHook("PreToolUse", client);
         case "session-end":
           return commandHookSessionEnd(client);
         default:
@@ -2836,6 +2815,6 @@ main()
   .catch((cause: unknown) => {
     const message = cause instanceof Error ? cause.message : "unexpected client fault";
     err(`cocurrent-pilot: ${message}`);
-    process.exitCode =
-      isHook && process.argv[3] === "user-prompt-submit" ? EXIT_BLOCK_PROMPT : EXIT_ERROR;
+    // A hook never stops a prompt or a tool, whatever went wrong.
+    process.exitCode = isHook ? EXIT_OK : EXIT_ERROR;
   });

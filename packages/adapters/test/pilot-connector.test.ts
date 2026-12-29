@@ -48,6 +48,9 @@ const state = {
   knowledgeRevision: 2,
   knowledgeConflict: false,
   importsReceived: [] as unknown[],
+  /** Drop every connection, as an unreachable server does. */
+  down: false,
+  roomRevision: 0,
 };
 
 function itemsFor(): {
@@ -120,6 +123,10 @@ beforeAll(async () => {
       });
       const respond = (): void => {
         const url = req.url ?? "";
+        if (state.down) {
+          res.destroy();
+          return;
+        }
 
         if (url === "/pilot/v1/device-pairings" && req.method === "POST") {
           send(res, 200, {
@@ -222,7 +229,7 @@ beforeAll(async () => {
                 memberGeneration: generation.value,
                 contextRevision: state.contextRevision + state.notes.length,
                 specRevision: 0,
-                roomRevision: 0,
+                roomRevision: state.roomRevision,
               },
               bundleHash: hash,
               stable: {
@@ -400,6 +407,8 @@ beforeEach(() => {
     knowledgeRevision: 2,
     knowledgeConflict: false,
     importsReceived: [],
+    down: false,
+    roomRevision: 0,
   });
 });
 
@@ -601,9 +610,8 @@ describe("credential handling", () => {
     bindWorkspace();
     state.revoked = true;
     const result = await run(["hook", "user-prompt-submit"], hookInput("s-revoked"));
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain("UNAUTHENTICATED");
-    expect(result.stderr).toContain("cocurrent-pilot pair");
+    expect(saidLine(result)).toContain("UNAUTHENTICATED");
+    expect(saidLine(result)).toContain("cocurrent-pilot pair");
   });
 
   it("sends the credential as a bearer header and to the bound origin only", async () => {
@@ -644,19 +652,12 @@ describe("hooks", () => {
     expect(contextCalls.length).toBe(3);
   });
 
-  it("returns a compact receipt when the hash is unchanged in the same session", async () => {
+  it("adds nothing when the hash is unchanged in the same session", async () => {
     bindWorkspace();
     const first = await run(["hook", "user-prompt-submit"], hookInput("s3"));
     const second = await run(["hook", "user-prompt-submit"], hookInput("s3"));
-    const firstText = (
-      JSON.parse(first.stdout) as { hookSpecificOutput: { additionalContext: string } }
-    ).hookSpecificOutput.additionalContext;
-    const secondText = (
-      JSON.parse(second.stdout) as { hookSpecificOutput: { additionalContext: string } }
-    ).hookSpecificOutput.additionalContext;
-    expect(firstText).toContain("build the backend slice");
-    expect(secondText).toContain("unchanged");
-    expect(secondText.length).toBeLessThan(firstText.length);
+    expect(added(first)).toContain("build the backend slice");
+    expect([second.code, second.stdout]).toEqual([0, ""]);
   });
 
   it("gives a second fresh session its own full initial bundle", async () => {
@@ -703,14 +704,12 @@ describe("hooks", () => {
     }
   });
 
-  it("blocks a bound prompt on timeout, with recovery instructions", async () => {
+  it("lets a bound prompt through on timeout, and says protection is off", async () => {
     bindWorkspace();
     state.delayMs = 9_000;
     const result = await run(["hook", "user-prompt-submit"], hookInput("s7"));
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain("TIMEOUT");
-    expect(result.stderr).toContain("Recovery");
-    expect(result.stdout).toBe("");
+    expect(saidLine(result)).toMatch(OFF);
+    expect(saidLine(result)).toContain("TIMEOUT");
   }, 20_000);
 
   it("leaves an unbound workspace completely alone", async () => {
@@ -724,16 +723,15 @@ describe("hooks", () => {
     bindWorkspace();
     state.malformed = true;
     const result = await run(["hook", "user-prompt-submit"], hookInput("s9"));
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain("MALFORMED_RESPONSE");
+    expect(saidLine(result)).toContain("MALFORMED_RESPONSE");
+    expect(result.stdout).not.toContain("not json");
   });
 
   it("refuses an oversized response", async () => {
     bindWorkspace();
     state.oversized = true;
     const result = await run(["hook", "user-prompt-submit"], hookInput("s10"));
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain("RESPONSE_TOO_LARGE");
+    expect(saidLine(result)).toContain("RESPONSE_TOO_LARGE");
   });
 
   it("writes only valid JSON to stdout", async () => {
@@ -803,6 +801,179 @@ describe("hooks", () => {
     );
     expect(result.code).toBe(0);
   });
+});
+
+/* ---------------------------------------------------- quiet unless it matters */
+
+/** Every character a hook run puts in front of the person or the agent. */
+function added(result: RunResult): string {
+  // A client shows stderr only when a hook fails or blocks; after exit 0 nobody sees it.
+  if (result.code !== 0) return result.stderr;
+  if (result.stdout === "") return "";
+  const parsed = JSON.parse(result.stdout) as {
+    systemMessage?: string;
+    hookSpecificOutput?: { additionalContext?: string };
+  };
+  return `${parsed.systemMessage ?? ""}${parsed.hookSpecificOutput?.additionalContext ?? ""}`;
+}
+
+type HookName = "session-start" | "user-prompt-submit" | "pre-tool-use";
+
+/** One hook of one session; a tool call is made due again, so it really asks the server. */
+function runHook(name: HookName, sessionId: string): Promise<RunResult> {
+  if (name === "pre-tool-use") expireCheckpoints();
+  return run(["hook", name], hookInput(sessionId));
+}
+
+/** PreToolUse asks at most once per five seconds; forget when it last asked. */
+function expireCheckpoints(): void {
+  for (const entry of fs.readdirSync(home, { recursive: true, encoding: "utf8" })) {
+    if (entry.endsWith("checkpoint.stamp")) fs.rmSync(path.join(home, entry), { force: true });
+  }
+}
+
+const OFF = /^Cocurrent is NOT protecting this session/;
+const BACK = "Cocurrent is protecting this session again.";
+
+/** The one line a run added: shown to the person and given to the agent, the same text. */
+function saidLine(result: RunResult): string {
+  expect(result.code).toBe(0);
+  const parsed = JSON.parse(result.stdout) as {
+    systemMessage: string;
+    hookSpecificOutput: { additionalContext: string };
+  };
+  expect(parsed.systemMessage).not.toContain("\n");
+  expect(parsed.hookSpecificOutput.additionalContext).toBe(parsed.systemMessage);
+  return parsed.systemMessage;
+}
+
+describe("quiet unless it matters", () => {
+  it("adds 0 characters after the start in 20 prompts and 100 tool calls with nothing new", async () => {
+    bindWorkspace();
+    expect(added(await runHook("session-start", "q1"))).toContain("build the backend slice");
+    let characters = 0;
+    for (let prompt = 0; prompt < 20; prompt += 1) {
+      characters += added(await runHook("user-prompt-submit", "q1")).length;
+      for (let tool = 0; tool < 5; tool += 1) {
+        characters += added(await runHook("pre-tool-use", "q1")).length;
+      }
+    }
+    expect(characters).toBe(0);
+  }, 180_000);
+
+  it("stays quiet when only the revision number moved, and still gives a change once", async () => {
+    bindWorkspace();
+    await runHook("session-start", "q2");
+    state.roomRevision += 1; // someone else's write that changes nothing this session is shown
+    expect(added(await runHook("user-prompt-submit", "q2"))).toBe("");
+    expect(added(await runHook("pre-tool-use", "q2"))).toBe("");
+    state.notes.push("A note for this session.");
+    expect(added(await runHook("pre-tool-use", "q2"))).toContain("A note for this session.");
+    expect(added(await runHook("user-prompt-submit", "q2"))).toBe("");
+  });
+
+  it("still tells the server the session is active on a quiet prompt", async () => {
+    bindWorkspace();
+    await runHook("session-start", "q3");
+    const from = requests.length;
+    await runHook("user-prompt-submit", "q3");
+    expect(eventsFrom(from)).toEqual([["session.active", "claude-code"]]);
+    expect(requests.slice(from).map((r) => r.url)).not.toContain(
+      "/pilot/v1/collab/session-outputs",
+    );
+  });
+
+  it("says once that protection is off, and once that it is back, in each session", async () => {
+    bindWorkspace();
+    await runHook("session-start", "s-a");
+    await runHook("session-start", "s-b");
+    state.down = true;
+    const off = saidLine(await runHook("user-prompt-submit", "s-a"));
+    expect(off).toMatch(OFF);
+    expect(off).toContain("UNREACHABLE");
+    expect(off).toContain(origin);
+    for (const name of ["user-prompt-submit", "pre-tool-use", "session-start"] as const) {
+      const again = await runHook(name, "s-a");
+      expect([name, again.code, again.stdout]).toEqual([name, 0, ""]);
+    }
+    expect(saidLine(await runHook("pre-tool-use", "s-b"))).toMatch(OFF);
+
+    state.down = false;
+    expect(saidLine(await runHook("pre-tool-use", "s-a"))).toBe(BACK);
+    expect((await runHook("user-prompt-submit", "s-a")).stdout).toBe("");
+    expect(saidLine(await runHook("user-prompt-submit", "s-b"))).toBe(BACK);
+    expect((await runHook("pre-tool-use", "s-b")).stdout).toBe("");
+  }, 30_000);
+
+  it("says it once when many hooks of one session meet the failure together", async () => {
+    bindWorkspace();
+    await runHook("session-start", "s-c");
+    state.down = true;
+    const runs = await Promise.all(
+      Array.from({ length: 8 }, () => run(["hook", "user-prompt-submit"], hookInput("s-c"))),
+    );
+    expect(runs.map((r) => r.code)).toEqual(Array<number>(8).fill(0));
+    expect(runs.filter((r) => r.stdout !== "")).toHaveLength(1);
+  }, 30_000);
+
+  it("gives the context and the back line together when the server was away at the start", async () => {
+    bindWorkspace();
+    state.down = true;
+    expect(saidLine(await runHook("session-start", "s-d"))).toMatch(OFF);
+    state.down = false;
+    // A tool call gives no first context, so it does not claim protection yet.
+    expect((await runHook("pre-tool-use", "s-d")).stdout).toBe("");
+    const first = await runHook("user-prompt-submit", "s-d");
+    expect(added(first)).toContain("build the backend slice");
+    expect((JSON.parse(first.stdout) as { systemMessage: string }).systemMessage).toBe(BACK);
+  });
+
+  it("says a new line when the reason changes", async () => {
+    bindWorkspace();
+    await runHook("session-start", "s-e");
+    state.down = true;
+    expect(saidLine(await runHook("user-prompt-submit", "s-e"))).toContain("UNREACHABLE");
+    state.down = false;
+    state.revoked = true;
+    expect(saidLine(await runHook("user-prompt-submit", "s-e"))).toContain("UNAUTHENTICATED");
+    expect((await runHook("user-prompt-submit", "s-e")).stdout).toBe("");
+  });
+
+  it.each([
+    ["a revoked device", "UNAUTHENTICATED", () => (state.revoked = true)],
+    ["a malformed answer", "MALFORMED_RESPONSE", () => (state.malformed = true)],
+    ["an oversized answer", "RESPONSE_TOO_LARGE", () => (state.oversized = true)],
+    ["a context too large", "CONTEXT_TOO_LARGE", () => state.notes.push("x".repeat(11_000))],
+    [
+      "a fault of our own",
+      "INTERNAL",
+      () => {
+        for (const entry of fs.readdirSync(home, { recursive: true, encoding: "utf8" })) {
+          if (entry.endsWith("state.sqlite")) fs.writeFileSync(path.join(home, entry), "not a db");
+        }
+      },
+    ],
+    [
+      "a damaged pairing file",
+      "INTERNAL",
+      () => fs.writeFileSync(path.join(home, "bindings.json"), "{not json"),
+    ],
+  ])(
+    "never stops anything for %s, and says so once",
+    async (_what, code, breakIt) => {
+      bindWorkspace();
+      await runHook("session-start", "s-f");
+      breakIt();
+      const first = saidLine(await runHook("user-prompt-submit", "s-f"));
+      expect(first).toMatch(OFF);
+      expect(first).toContain(code);
+      for (const name of ["user-prompt-submit", "pre-tool-use", "session-start"] as const) {
+        const again = await runHook(name, "s-f");
+        expect([name, again.code, again.stdout]).toEqual([name, 0, ""]);
+      }
+    },
+    60_000,
+  );
 });
 
 describe("installer", () => {
