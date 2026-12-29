@@ -16,7 +16,7 @@ import {
   type GatedChild,
 } from "../../../packages/adapters/test/support/process-gates.js";
 import { createPool } from "../src/pool.js";
-import { must, parse } from "./support/hook-output.js";
+import { must, offLine, parse } from "./support/hook-output.js";
 import {
   ROOT,
   call,
@@ -325,10 +325,9 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect(first.kind).toBe("full");
     expect(first.text).toContain(countLine(left, 11));
     expect(first.text).toContain(loadBody(11));
-    // Nothing is re-offered: the next prompt is a receipt, a tool checkpoint writes nothing.
+    // Nothing is re-offered: neither the next prompt nor a tool checkpoint writes anything.
     const prompt = await hook(eng, "UserPromptSubmit", session);
-    expect(prompt.code, prompt.stderr).toBe(0);
-    expect(must(parse(prompt.stdout)).kind).toBe("receipt");
+    expect([prompt.code, prompt.stdout], prompt.stderr).toEqual([0, ""]);
     const tool = await hook(eng, "PreToolUse", session);
     expect([tool.code, tool.stdout]).toEqual([0, ""]);
     const fresh = await hook(eng, "UserPromptSubmit", `nl-new-${randomUUID()}`);
@@ -412,15 +411,14 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     });
     expect(local(eng, session).pending ?? null).toBeNull();
 
-    // A resumed session gets the same full state; then prompts are receipts again.
+    // A resumed session gets the same full state; then prompts are quiet again.
     const resumed = await hook(eng, "SessionStart", session);
     expect(resumed.code, resumed.stderr).toBe(0);
     const again = must(parse(resumed.stdout));
     expect([again.kind, again.repeat, again.bundleHash]).toEqual(["full", false, d.bundleHash]);
     expect(stable(again.text)).toBe(stable(repeated.text));
     const next = await hook(eng, "UserPromptSubmit", session);
-    expect(next.code, next.stderr).toBe(0);
-    expect(must(parse(next.stdout)).kind).toBe("receipt");
+    expect([next.code, next.stdout], next.stderr).toEqual([0, ""]);
 
     // The server's output record and the session record agree with the local store.
     const out = await pool.query<{ kind: string; fence: string; bundle_hash: string }>(
@@ -1098,14 +1096,14 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
         sessionKey: sessionKeyFor(`sw-m-${randomUUID()}`),
       });
       for (const out of [prompt.stdout, start.stdout, tool.stdout]) {
-        if (out !== "") expect(must(parse(out)).text.length).toBeLessThanOrEqual(10_000);
+        expect(parse(out)?.text.length ?? 0).toBeLessThanOrEqual(10_000);
       }
       return {
-        prompt: prompt.code === 0,
+        prompt: parse(prompt.stdout) !== null,
         start: !start.stderr.includes("CONTEXT_TOO_LARGE"),
         tool: !tool.stderr.includes("CONTEXT_TOO_LARGE"),
         keyed: !keyed.text.includes("CONTEXT_TOO_LARGE"),
-        length: prompt.code === 0 ? must(parse(prompt.stdout)).text.length : null,
+        length: parse(prompt.stdout)?.text.length ?? null,
       };
     };
     const seen: number[] = [];
@@ -1165,11 +1163,10 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect(details).toMatch(/approved records/);
     expect(details).not.toMatch(/note/);
     const prompt = await hook(eng, "UserPromptSubmit", `rf-${randomUUID()}`);
-    expect([prompt.code, prompt.stdout]).toEqual([2, ""]);
-    expect(prompt.stderr).toContain("CONTEXT_TOO_LARGE");
-    expect(prompt.stderr).toContain("Notes never cause this");
+    expect(prompt.code, prompt.stderr).toBe(0);
+    expect(offLine(prompt.stdout, "CONTEXT_TOO_LARGE")).not.toMatch(/note/i);
     const start = await hook(eng, "SessionStart", `rf-start-${randomUUID()}`);
-    expect([start.code, start.stdout]).toEqual([0, ""]);
-    expect(start.stderr).toContain("CONTEXT_TOO_LARGE");
+    expect(start.code, start.stderr).toBe(0);
+    offLine(start.stdout, "CONTEXT_TOO_LARGE");
   }, 60_000);
 });
