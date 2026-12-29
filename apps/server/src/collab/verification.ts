@@ -1711,7 +1711,10 @@ export async function roomVerificationView(
             }),
       })),
       excluded: current.excluded,
-      coverageLimited: current.excluded.length > 0 || current.result?.["leftOut"] !== undefined,
+      // A failure over part of the files is still a failure.
+      coverageLimited:
+        current.excluded.length > 0 ||
+        (current.status === "incomplete" && current.result?.["leftOut"] !== undefined),
       checks: checksOf(current.result),
       coveredAcceptanceIds: covered,
       observedPassedAcceptanceIds: strings(projection?.["observedPassedAcceptanceIds"]),

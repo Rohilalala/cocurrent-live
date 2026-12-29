@@ -287,6 +287,14 @@ function imageDigest(value: unknown, path: string): string {
  * fields and are never collapsed: a retry of the same candidate produces the same digest
  * and a different attempt.
  */
+function parseLeftOut(value: unknown, path: string): NonNullable<ExecutionEvidence['leftOut']> {
+  const leftOut = record(value, path);
+  return {
+    paths: list(leftOut.paths, path + '/paths').map((entry, index) => text(entry, path + '/paths/' + String(index))),
+    count: integer(leftOut.count, path + '/count', 1),
+  };
+}
+
 export function parseExecutionEvidence(value: unknown, path: string): ExecutionEvidence {
   const evidence = record(value, path);
   return {
@@ -301,6 +309,7 @@ export function parseExecutionEvidence(value: unknown, path: string): ExecutionE
     executedImageDigest: imageDigest(evidence.executedImageDigest, path + '/executedImageDigest'),
     status: member(evidence.status, path + '/status', CANDIDATE_STATUSES),
     excludedSessions: identifiers(evidence.excludedSessions, path + '/excludedSessions'),
+    ...(evidence.leftOut === undefined ? {} : { leftOut: parseLeftOut(evidence.leftOut, path + '/leftOut') }),
     checks: list(evidence.checks, path + '/checks').map((check, index) =>
       parseCheckOutcome(check, path + '/checks/' + String(index)),
     ),
