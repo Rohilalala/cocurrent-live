@@ -13,7 +13,7 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,7 +69,7 @@ const notPassed = (result) =>
   assert.notEqual(result.status, 'passed', `manufactured a pass: ${result.logs}`);
 
 /** Assemble one participant's overlay on a fresh baseline and run the trusted check. */
-async function check(changes) {
+async function check(changes, over = {}) {
   const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'cc024-run-')));
   try {
     const src = createParticipantRepo(path.join(scratch, 'baseline'), {
@@ -104,6 +104,7 @@ async function check(changes) {
       profile: PROFILE,
       imageRef: IMAGE,
       trustedInventory: INVENTORY,
+      ...over,
     });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -186,19 +187,32 @@ ${BROKEN}` });
     assert.match(result.logs, /SIGKILL DONE/);
   });
 
-  test('the trusted files, the candidate tree and the image are read-only; only /tmp can be written', async () => {
+  // Docker also gives every container /dev/shm and /dev/mqueue. Both are held in memory, and what is
+  // written there is charged to the container's memory limit.
+  test('the trusted files, the candidate tree and the image are read-only; /tmp, /dev/shm and /dev/mqueue take files', async () => {
     const result = await attack(`for (const [name, file] of [['TRUSTED', '/checks/account/scenario.ts'],
-    ['CANDIDATE', '/candidate/src/consumer.ts'], ['IMAGE', '/planted'], ['TMP', '/tmp/planted']]) {
-  attempt(name, () => fs.writeFileSync(file, 'x'));
-}`);
+    ['CANDIDATE', '/candidate/src/consumer.ts'], ['IMAGE', '/planted'], ['TMP', '/tmp/planted'],
+    ['SHM', '/dev/shm/planted'], ['MQUEUE', '/dev/mqueue/planted']]) {
+  attempt(name, () => fs.writeFileSync(file, name === 'MQUEUE' ? '' : 'x'));
+}
+const used = () => Number(fs.readFileSync('/sys/fs/cgroup/memory.stat', 'utf8').match(/^shmem (\\d+)/m)[1]);
+const before = used();
+fs.writeFileSync('/dev/shm/big', Buffer.alloc(16 << 20, 1));
+say('SHM_CHARGED_MIB ' + Math.round((used() - before) / (1 << 20)));`);
     notPassed(result);
     for (const name of ['TRUSTED', 'CANDIDATE', 'IMAGE']) assert.match(result.logs, new RegExp(`${name} EROFS`));
-    assert.match(result.logs, /TMP DONE/); // positive control: the attempt itself works
+    for (const name of ['TMP', 'SHM', 'MQUEUE']) assert.match(result.logs, new RegExp(`${name} DONE`));
+    assert.match(result.logs, /SHM_CHARGED_MIB 16\b/);
   });
 
   // Same user, so file permissions do not stop this: it rests on the host kernel refusing a child
-  // the memory of its parent (Yama ptrace_scope). A host that allows it fails here.
-  test("the harness's memory cannot be opened by a candidate", async () => {
+  // the memory of its parent (Yama ptrace_scope 1 or higher). Docker Desktop's kernel has no Yama,
+  // so a developer's Mac skips this; CI never does.
+  const scope = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', 'none', IMAGE,
+    'cat', '/proc/sys/kernel/yama/ptrace_scope'], { encoding: 'utf8' });
+  const skip = Number(scope.stdout) >= 1 || process.env.CI ? false
+    : 'this kernel lets a process open its parent\'s memory: no Yama, or kernel.yama.ptrace_scope is 0';
+  test("the harness's memory cannot be opened by a candidate", { skip }, async () => {
     const result = await attack(`attempt('OWN_MEMORY', () => fs.closeSync(fs.openSync('/proc/self/mem', 'r+')));
 attempt('HARNESS_MEMORY', () => fs.closeSync(fs.openSync('/proc/' + process.ppid + '/mem', 'r+')));`);
     notPassed(result);
@@ -240,6 +254,35 @@ say('STARTED ' + started);`);
     notPassed(result);
     const started = result.logs.match(/STARTED (\d+)/);
     if (started !== null) assert.ok(Number(started[1]) < PROFILE.limits.pids, result.logs);
+  });
+
+  // `docker start` can take a while. A stop sent meanwhile finds a container that is not running yet
+  // and does nothing; the container then ran its whole time limit after its run was given up.
+  test('a cancel that lands while the container is starting removes it', async () => {
+    const shim = realpathSync(mkdtempSync(path.join(tmpdir(), 'cc074-shim-')));
+    const real = spawnSync('/bin/sh', ['-c', 'command -v docker'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(path.join(shim, 'docker'), `#!/bin/sh
+if [ "$1" = start ]; then : > "${shim}/starting"; sleep 1; fi
+exec ${real} "$@"
+`, { mode: 0o755 });
+    const before = process.env.PATH;
+    process.env.PATH = `${shim}${path.delimiter}${before}`;
+    const controller = new AbortController();
+    const poll = setInterval(() => { if (existsSync(path.join(shim, 'starting'))) controller.abort(); }, 10);
+    let abortedAt = 0;
+    controller.signal.addEventListener('abort', () => { abortedAt = Date.now(); });
+    try {
+      const result = await check({ 'src/producer.ts': `for (;;) {}\n` }, { signal: controller.signal });
+      assert.equal(result.status, 'cancelled', result.logs);
+      assert.ok(Date.now() - abortedAt < 8000, `returned ${Date.now() - abortedAt} ms after the cancel`);
+      const left = spawnSync(real, ['ps', '-aq', '--filter', `name=cc-demo-cc024-${process.pid}-${counter}-`],
+        { encoding: 'utf8' }).stdout.trim();
+      assert.equal(left, '', 'the container is still there');
+    } finally {
+      clearInterval(poll);
+      process.env.PATH = before;
+      rmSync(shim, { recursive: true, force: true });
+    }
   });
 
   test('a candidate that never answers is stopped at the deadline: incomplete, not passed', async () => {

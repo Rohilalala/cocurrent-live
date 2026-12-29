@@ -25,7 +25,7 @@
  * Node builtins only. Pending shared adoption and container wiring.
  */
 import { createHash } from 'node:crypto';
-import { constants, openSync, closeSync, fstatSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { constants, openSync, closeSync, fstatSync, lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 import { stageBoundary, throwIfAborted } from './cooperative.ts';
 
@@ -326,4 +326,24 @@ export async function verifyTrustedInventoryInterruptible(
     step = steps.next();
   }
   return step.value;
+}
+
+/**
+ * Up to `most` things under `root` that are neither folders nor listed, by their path under it. The
+ * whole folder is mounted into the check, so anything here would run without having been approved.
+ * A link is one of them, and is not followed.
+ */
+export function unlistedEntries(root: string, inventory: readonly { path: string }[], most = 5): string[] {
+  const listed = new Set(inventory.map((file) => file.path));
+  const found: string[] = [];
+  const walk = (folder: string): void => {
+    for (const entry of readdirSync(join(root, folder), { withFileTypes: true })) {
+      if (found.length === most) return;
+      const path = folder === '' ? entry.name : `${folder}/${entry.name}`;
+      if (entry.isDirectory()) walk(path);
+      else if (!listed.has(path)) found.push(path);
+    }
+  };
+  walk('');
+  return found;
 }
