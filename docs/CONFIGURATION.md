@@ -88,7 +88,7 @@ restart (write it beside and rename it, so that half a file is never read).
 | `baselineRef` | the branch rooms may start from, as a full name: `refs/heads/main`. |
 | `baselineRepository` | absolute path to a Git repository holding that branch and every room's starting commit. Must exist at startup. The server only reads it; keeping it up to date (fetching) is the operator's job. |
 | `trustedRoot` | absolute path to the operator's trusted harness directory. Must exist at startup. |
-| `trustedInventory` | non-empty list of `{ path, sha256 }` for every file in `trustedRoot`; re-verified on every run and whenever the Checks page shows them, and anything unlisted there refuses the run. |
+| `trustedInventory` | non-empty list of `{ path, sha256 }` for every file in `trustedRoot`; re-verified on every run and whenever the Checks page shows them. Anything unlisted there blocks approval and refuses the run. |
 | `privateRoot` | absolute path to the runner's private work area (one subdirectory per attempt). |
 | `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
 | `profile` | the check profile this operator is prepared to run. No two entries may hash to one digest (give each its own `profileId`). |

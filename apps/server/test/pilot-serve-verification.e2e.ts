@@ -683,5 +683,11 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     expect(runs.rows.map((r) => r.status)).toContain("failed");
     expect(runs.rows.map((r) => r.status)).toContain("passed");
     expect(runs.rows.map((r) => r.status)).not.toContain("setup_required");
+
+    // 6. Approved, then a file appears in the harness folder: the next run is refused and names it.
+    writeFileSync(join(operator.config.trustedRoot, "assert.mjs"), "export default 1;\n");
+    await save(producer, "src/producer.ts", `${PRODUCER_OK}// after a file was added\n`);
+    const unlisted = await until("an unlisted harness file", (v) => v.state === "setup_required");
+    expect(unlisted.candidate.setupReason).toContain("assert.mjs");
   });
 });
