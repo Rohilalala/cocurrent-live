@@ -1199,7 +1199,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const ack = await call(relay.origin, p1.device, "POST", "/collab/acks", {
       sessionKey: sessionKeyFor(s2),
       throughSeq: e,
-      bundleHash: second.bundleHash,
+      bundleHash: local(p1, s2).committed?.bundleHash, // the notice itself carries none
       messageIds: [],
     });
     expect(ack.json.data.meaning).toContain("moves no delivery or transport cursor");
