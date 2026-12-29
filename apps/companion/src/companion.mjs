@@ -233,7 +233,8 @@ export async function runCompanion({
    * Which of the manifest's files are this person's own change, and what each started from, sent
    * before the manifest so that the comparison its admission starts has both. Nothing here holds up
    * a save: whatever fails leaves a file, or this save, uncompared and the manifest goes anyway.
-   * What did not get through is told again after the next acknowledged heartbeat.
+   * What did not get through for now (a fault, 429, 507) is told again after the next acknowledged
+   * heartbeat; what the server refuses for what it is (400, 413) waits for a change.
    */
   let comparing = true;
   /** Starting versions the server holds and the last list named: each goes over the wire once. */
@@ -253,7 +254,7 @@ export async function runCompanion({
       // No such route: this server compares nothing, and is not asked again.
       if (notCompared(answer)) comparing = false;
       else {
-        untold = manifest;
+        if (verdict(answer) === 'fault') untold = manifest;
         log('changes_refused', { sequence: manifest.sequence, status: answer.status, reason: refusalReason(answer) });
       }
     };
@@ -274,7 +275,7 @@ export async function runCompanion({
         else if (notCompared(put) || verdict(put) === 'fault') return keep(put);
       }
       if (superseded()) return;
-      const answer = await transport.postChanges(roomId, { sequence: manifest.sequence, startedAt: own.startedAt, files: own.files });
+      const answer = await transport.postChanges(roomId, { sequence: manifest.sequence, files: own.files });
       if (verdict(answer) !== 'ok') keep(answer);
     } catch (error) {
       if (!dead) untold = manifest;

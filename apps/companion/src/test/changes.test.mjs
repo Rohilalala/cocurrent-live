@@ -21,7 +21,7 @@ const as = (repo, name) => {
   git(repo, 'config', 'user.name', name);
 };
 const git = (cwd, ...args) => execFileSync('git', args, {
-  cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: who.get(cwd) ?? 'origin', GIT_AUTHOR_EMAIL: `${who.get(cwd) ?? 'origin'}@localhost`, GIT_COMMITTER_NAME: who.get(cwd) ?? 'origin', GIT_COMMITTER_EMAIL: `${who.get(cwd) ?? 'origin'}@localhost` },
+  cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: who.get(cwd) ?? 'origin', GIT_AUTHOR_EMAIL: `${who.get(cwd) ?? 'origin'}@localhost`, GIT_COMMITTER_NAME: who.get(cwd) ?? 'origin', GIT_COMMITTER_EMAIL: `${who.get(cwd) ?? 'origin'}@localhost`, ...(dated && { GIT_COMMITTER_DATE: dated }) },
 }).trim();
 const write = (repo, file, text) => {
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -35,6 +35,8 @@ const commit = (repo, file, text) => {
 const sha = (text) => createHash('sha256').update(text).digest('hex');
 
 let n = 0;
+/** A committer date for the commits made while it is set. */
+let dated;
 /** An origin, and a clone made now: `base` is the room's starting commit. */
 function team() {
   const origin = path.join(root, `origin${++n}`);
@@ -56,6 +58,7 @@ const changes = (repo, base, cache) => {
   const { files } = captureOverlay({ root: repo, baseCommit: base, onBytes: (e) => bytes.set(e.path, e.bytes) });
   return ownChanges({ worktree: repo, baseCommit: base, files, read: async (f) => bytes.get(f.path), cache });
 };
+const starts = (own) => own.files.map(({ path, start }) => ({ path, start }));
 const paths = async (result) => (await result).files.filter((f) => !f.context).map((f) => f.path);
 
 test('someone who pulled: what others changed is not theirs, their own edit is', async () => {
@@ -76,7 +79,7 @@ test('someone five commits behind: only what they edited, from their own start',
   git(b, 'fetch', '-q');
   write(b, 'src/a.ts', 'a by b\n');
   const own = await changes(b, base);
-  assert.deepEqual(own.files, [{ path: 'src/a.ts', start: sha('a 0\n') }]);
+  assert.deepEqual(starts(own), [{ path: 'src/a.ts', start: sha('a 0\n') }]);
 });
 
 test('a rebase in the middle: their start moves, the pulled files are not theirs', async () => {
@@ -98,7 +101,7 @@ test('local commits not pushed are their work', async () => {
   commit(b, 'src/a.ts', 'a committed by b\n');
   commit(b, 'src/new.ts', 'new\n');
   const own = await changes(b, base);
-  assert.deepEqual(own.files, [{ path: 'src/a.ts', start: sha('a 0\n') }, { path: 'src/new.ts', start: null }]);
+  assert.deepEqual(starts(own), [{ path: 'src/a.ts', start: sha('a 0\n') }, { path: 'src/new.ts', start: null }]);
 });
 
 test('a file taken over from origin without merging is not theirs', async () => {
@@ -120,7 +123,7 @@ test('no origin at all: what differs from the room\'s starting commit is theirs'
   const base = git(repo, 'rev-parse', 'HEAD');
   commit(repo, 'src/a.ts', 'a committed\n');
   write(repo, 'src/b.ts', 'untracked\n');
-  assert.deepEqual((await changes(repo, base)).files, [{ path: 'src/a.ts', start: sha('a 0\n') }, { path: 'src/b.ts', start: null }]);
+  assert.deepEqual(starts(await changes(repo, base)), [{ path: 'src/a.ts', start: sha('a 0\n') }, { path: 'src/b.ts', start: null }]);
 });
 
 test('a deletion is theirs; a Go change brings its go.mod along; a credential in a start is not sent', async () => {
@@ -235,8 +238,10 @@ test('CRLF on disk is not a change, and an original and its file compare as LF',
   assert.deepEqual(await paths(changes(me, t.base)), []);
   write(me, 'src/a.ts', 'a edited\r\n');
   const own = await changes(me, t.base);
-  assert.deepEqual(own.files, [{ path: 'src/a.ts', start: sha('a 0\n') }]);
+  assert.deepEqual(starts(own), [{ path: 'src/a.ts', start: sha('a 0\n') }]);
   assert.equal(own.blobs.get(sha('a 0\n')).toString(), 'a 0\n');
+  // What is saved is named the same way, so two computers agree on it.
+  assert.equal(own.files[0].saved, sha('a edited\n'));
 });
 
 test('many files apart: nothing holds the process for long, and the next save reuses what was hashed', async () => {
@@ -265,4 +270,77 @@ test('many files apart: nothing holds the process for long, and the next save re
   clearInterval(beat);
   process.stderr.write(`measured: ${files.length} entries, cold ${Math.round(cold)} ms, warm ${Math.round(warm)} ms, longest stall ${Math.round(longest)} ms\n`);
   assert.ok(longest < 200, `stalled ${longest} ms`);
+});
+
+test('a maintainer who merged everybody has nothing of theirs, and starts their edits from the merged version', async () => {
+  const t = team();
+  git(t.origin, 'branch', 'develop');
+  const me = t.clone('maintainer');
+  git(me, 'checkout', '-q', 'develop');
+  for (const [who, file] of [['ann', 'a'], ['bob', 'b']]) {
+    const mate = t.clone(who);
+    git(mate, 'checkout', '-q', '-b', who, 'origin/develop');
+    commit(mate, `src/${file}.ts`, `${file} by ${who}\n`);
+    git(mate, 'push', '-q', 'origin', who);
+    git(me, 'fetch', '-q');
+    git(me, 'merge', '-q', '--no-ff', '--no-edit', `origin/${who}`);
+  }
+  git(me, 'push', '-q', 'origin', 'develop');
+  assert.deepEqual(await paths(changes(me, t.base)), []);
+  write(me, 'src/a.ts', 'a then edited\n');
+  assert.deepEqual(starts(await changes(me, t.base)), [{ path: 'src/a.ts', start: sha('a by ann\n') }]);
+});
+
+test('without user.email only the working tree counts, measured from HEAD', async () => {
+  const t = integrating();
+  const me = t.clone('nameless');
+  commit(me, 'src/mine.ts', 'committed\n');
+  git(me, 'config', 'user.email', '');
+  write(me, 'src/b.ts', 'edited\n');
+  const own = await changes(me, t.base);
+  assert.deepEqual(starts(own), [{ path: 'src/b.ts', start: sha('b 0\n') }]);
+});
+
+test('a path no commit of mine touched starts from HEAD, one I committed from the shared point', async () => {
+  const t = integrating();
+  const me = t.clone('me');
+  git(me, 'checkout', '-q', '-b', 'mine');
+  commit(me, 'src/mine.ts', 'committed\n');
+  write(me, 'src/a.ts', 'edited on top of the colleague\n');
+  const own = await changes(me, t.base);
+  assert.deepEqual(starts(own), [
+    { path: 'src/a.ts', start: sha('a by a colleague\n') },
+    { path: 'src/mine.ts', start: sha('mine 0\n') },
+  ]);
+  assert.ok(own.files.every((f) => Number.isInteger(f.at)));
+});
+
+test('however many newer branches there are, a merge of a colleague\'s work is not mine', async () => {
+  const t = integrating();
+  const me = t.clone('me', 'main');
+  for (let i = 0; i < 8; i += 1) {
+    git(t.origin, 'checkout', '-q', '-b', `newer${i}`, 'main');
+    dated = `2030-01-0${i + 1}T00:00:00`;
+    git(t.origin, 'commit', '-qm', `newer ${i}`, '--allow-empty');
+  }
+  dated = undefined;
+  git(t.origin, 'checkout', '-q', 'main');
+  git(me, 'fetch', '-q');
+  git(me, 'merge', '-q', '--no-commit', '--no-ff', 'origin/develop');
+  assert.deepEqual(await paths(changes(me, t.base)), []);
+});
+
+test('a name with spaces, new or edited, is an ordinary name, and the caches stay bounded', async () => {
+  const t = team();
+  const me = t.clone('spaces');
+  write(me, 'docs/my blob notes.md', 'new\n');
+  write(me, 'src/a.ts', 'edited\n');
+  const cache = {};
+  assert.deepEqual(await paths(changes(me, t.base, cache)), ['docs/my blob notes.md', 'src/a.ts']);
+  const first = cache.ids.size;
+  for (let i = 0; i < 3; i += 1) {
+    commit(me, `src/more${i}.ts`, 'x\n');
+    await changes(me, t.base, cache);
+  }
+  assert.ok(cache.ids.size <= first + 12, `${cache.ids.size} ids after three commits, ${first} at first`);
 });

@@ -1797,18 +1797,34 @@ test('nothing about comparing holds up a save, and a starting version is sent on
 
 const answer = (status, message) => new Response(JSON.stringify(status === 200 ? { ok: true, data: {} } : { ok: false, error: { code: 'INVALID_INPUT', message, details: [] } }), { status });
 
-test('a refused change list is logged and sent again on a heartbeat, with no new save', async () => {
+for (const status of [400, 413]) {
+  test(`a change list refused for what it is (${status}) is logged and not sent again`, async () => {
+    const told = [];
+    const c = await started({ gate: (route) => {
+      if (!route.endsWith('/changes')) return undefined;
+      told.push(route);
+      return answer(status, 'refused for what it is');
+    } });
+    try {
+      await waitFor(() => c.logs.some((l) => l.event === 'changes_refused' && l.status === status), 'logged');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(told.length, 1);
+    } finally { await c.companion.stop(); }
+  });
+}
+
+test('a change list the server cannot take now is sent again on a heartbeat, with no new save', async () => {
   let refuse = 2;
   const told = [];
   const c = await started({ gate: (route, init) => {
     if (!route.endsWith('/changes')) return undefined;
     told.push(JSON.parse(init.body).sequence);
-    if (refuse > 0) { refuse -= 1; return answer(413, 'these changes are too large'); }
+    if (refuse > 0) { refuse -= 1; return answer(429, 'too many'); }
     return answer(200);
   } });
   try {
     await waitFor(() => told.length >= 3, 'sent again until it is taken');
-    assert.equal(c.logs.filter((l) => l.event === 'changes_refused' && l.status === 413).length, 2);
+    assert.equal(c.logs.filter((l) => l.event === 'changes_refused' && l.status === 429).length, 2);
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(told.length, 3);
     assert.equal(c.server.admissions.length, 1);

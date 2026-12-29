@@ -3,11 +3,13 @@
 //
 // A path is theirs only if this person made it differ: it differs from HEAD in the working tree (or
 // is untracked), or a commit of theirs that no shared branch holds touches it. It must also differ
-// from what they started from and from what the shared branches hold now.
+// from where it started and from what the shared branches hold now. A path their commits touched
+// starts from the newest shared point; any other from HEAD.
 //
-// A SHARED branch is the remote's default branch, or a remote-tracking branch that holds somebody
-// else's commit at or beyond the point HEAD shares with it. Their own pushed feature branch is not
-// one, so pushed but unmerged work stays theirs. The start is the newest such point.
+// A SHARED branch is the remote's default branch, or a remote-tracking branch where somebody else's
+// commit lies, along the branch's own line (first parents), between the default branch and the point
+// where HEAD meets it, or where that point is on the default branch. Commits others put on top of
+// theirs do not make their work shared.
 //
 // Text is compared with CRLF read as LF. All git work is asynchronous: heartbeats go on beside it.
 import { createHash } from 'node:crypto';
@@ -17,9 +19,9 @@ import { gitAsync } from '../proof/lib/git.mjs';
 
 /** The server's limit for one stored file; a larger start is listed and not sent. */
 const MAX_BYTES = 1024 * 1024;
-/** Remote branches looked at, newest first, and how far beyond the shared point each is read. */
-const BRANCHES = 50;
-const BEYOND = 200;
+/** How far back a line is read where there is no default branch to stop at, and hashes kept. */
+const LINE = 1000;
+const HASHES = 20_000;
 /** Objects per `cat-file` run, so that no single one is large. */
 const BATCH = 500;
 
@@ -36,32 +38,41 @@ const identity = async (cwd) => (await text(cwd, ['config', '--get', 'user.email
 })).toLowerCase();
 
 /** The shared points HEAD stands on: where to start from, and what counts as already landed. */
-async function sharedPoints(cwd, baseCommit, email) {
-  const listed = lines(await text(cwd, ['for-each-ref', '--sort=-committerdate', '--format=%(refname) %(objectname)', 'refs/remotes']))
+async function sharedPoints(cwd, head, baseCommit, email, met) {
+  const listed = lines(await text(cwd, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes']))
     .map((l) => l.split(' '));
-  const head = await gitAsync(cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], { allowed: [0, 1] });
-  const names = [head.stdout.toString('utf8').trim(), 'refs/remotes/origin/main', 'refs/remotes/origin/master'];
-  const fallback = names.map((n) => listed.find(([ref]) => ref === n)).find((r) => r !== undefined);
-  const branches = [...(fallback ? [fallback] : []), ...listed.filter(([ref]) => ref !== fallback?.[0] && !ref.endsWith('/HEAD')).slice(0, BRANCHES)];
+  const symbolic = await gitAsync(cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], { allowed: [0, 1] });
+  const names = [symbolic.stdout.toString('utf8').trim(), 'refs/remotes/origin/main', 'refs/remotes/origin/master'];
+  const fallback = names.map((n) => listed.find(([ref]) => ref === n)).find((r) => r !== undefined)?.[1] ?? null;
+  /** Somebody else's: neither written nor committed by this person. */
+  const others = (log) => lines(log).some((l) => !l.toLowerCase().split('\t').includes(email));
+
+  /** Where HEAD meets one branch, and whether that makes it shared. Asked once per HEAD and tip. */
+  const meet = async (tip) => {
+    const point = await text(cwd, ['merge-base', head, tip], { allowed: [0, 1] });
+    if (point === '') return null;
+    if (tip === fallback) return point;
+    const beyond = await text(cwd, ['log', `--max-count=${LINE}`, '--format=%ae%x09%ce', `${point}..${tip}`]);
+    return others(beyond) || others(await text(cwd, ['log', '-1', '--format=%ae%x09%ce', point])) ? point : null;
+  };
 
   const points = [];
   const tips = [];
-  for (const [ref, tip] of branches) {
-    const merged = await text(cwd, ['merge-base', 'HEAD', tip], { allowed: [0, 1] });
-    if (merged === '') continue;
-    const others = async () => lines(await text(cwd, ['log', `--max-count=${BEYOND}`, '--format=%ae%x09%ce', `${merged}..${tip}`]))
-      .concat(await text(cwd, ['log', '-1', '--format=%ae%x09%ce', merged]))
-      // Somebody else's: neither written nor committed by this person.
-      .some((l) => !l.toLowerCase().split('\t').includes(email));
-    if (ref !== fallback?.[0] && (email === '' || !(await others()))) continue;
-    points.push(merged);
+  // Every remote branch: a cut would turn what one of the others holds into this person's work.
+  for (const tip of new Set([...(fallback ? [fallback] : []), ...listed.map(([, t]) => t)])) {
+    const key = `${head}:${fallback}:${tip}`;
+    if (!met.has(key)) met.set(key, await meet(tip));
+    const point = met.get(key);
+    if (point === null) continue;
+    points.push(point);
     tips.push(tip);
   }
-  if (points.length === 0) return { start: baseCommit, points: [baseCommit], tips: [], fallback: null };
-  const independent = lines(await text(cwd, ['merge-base', '--independent', ...points]));
-  const start = independent.length === 1 ? independent[0]
-    : lines(await text(cwd, ['log', '--no-walk', '--date-order', '--format=%H', ...independent]))[0];
-  return { start, points: independent, tips: [...new Set(tips)].slice(0, 6), fallback: fallback?.[1] ?? null };
+  if (points.length === 0) return { start: baseCommit, points: [baseCommit], tips: [] };
+  const independent = [...new Set(points)];
+  const newest = lines(await text(cwd, ['merge-base', '--independent', ...independent]));
+  const start = newest.length === 1 ? newest[0]
+    : lines(await text(cwd, ['log', '--no-walk', '--date-order', '--format=%H', ...newest]))[0];
+  return { start, points: newest, tips };
 }
 
 /** Paths touched by commits of this person that no shared point holds. */
@@ -83,10 +94,8 @@ async function blobIds(cwd, specs) {
   for (let at = 0; at < specs.length; at += BATCH) {
     const chunk = specs.slice(at, at + BATCH);
     const out = lines((await gitAsync(cwd, ['cat-file', '--batch-check'], { input: `${chunk.join('\n')}\n` })).stdout.toString('utf8').replace(/\n$/, ''));
-    for (const [i] of chunk.entries()) {
-      const [oid, type] = (out[i] ?? '').split(' ');
-      found.push(type === 'blob' ? oid : null);
-    }
+    // The whole answer: "<spec> missing" repeats a name, and a name may hold anything.
+    for (const [i] of chunk.entries()) found.push(/^([0-9a-f]{40,64}) blob \d+$/.exec(out[i] ?? '')?.[1] ?? null);
   }
   return found;
 }
@@ -122,48 +131,70 @@ async function readBlobs(cwd, oids, take) {
  * @param {readonly {path: string, sha256: string|null}[]} of.files  the manifest's entries
  * @param {(file: object) => Promise<Buffer>} of.read  an entry's saved bytes
  * @param {object} [of.cache]  kept by the caller across saves
- * @returns {Promise<{files: {path: string, start: string|null, context?: true}[], blobs: Map<string, Buffer>, startedAt: number}>}
+ * @returns {Promise<{files: {path: string, start: string|null, saved?: string|null, file?: string|null,
+ *   at?: number, context?: true}[], blobs: Map<string, Buffer>}>}
+ *   `saved` names what is saved now as `start` names versions (CRLF read as LF); `file` is the
+ *   manifest's hash of the same bytes; `at` is when the start's commit was made.
  */
 export async function ownChanges({ worktree, baseCommit, files, read, cache = {} }) {
+  if ((cache.digests?.size ?? 0) > HASHES) cache.digests = undefined;
   const digests = (cache.digests ??= new Map());
   const email = await identity(worktree);
   const headCommit = await text(worktree, ['rev-parse', 'HEAD']);
   // Which branches are shared moves only when a ref or HEAD does.
   const key = sha256(`${baseCommit}\n${email}\n${headCommit}\n${await text(worktree, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/remotes'])}`);
   if (cache.key !== key) {
-    const shared = await sharedPoints(worktree, baseCommit, email);
-    const startedAt = Number(await text(worktree, ['log', '-1', '--format=%ct', shared.start]));
-    Object.assign(cache, { key, shared, startedAt, mine: await touchedByMe(worktree, shared.points, email) });
+    // What paths are in commits no longer asked about is forgotten with the key.
+    cache.ids = new Map();
+    if (cache.head !== headCommit) Object.assign(cache, { head: headCommit, met: new Map() });
+    const shared = await sharedPoints(worktree, headCommit, baseCommit, email, cache.met);
+    const made = async (commit) => Number(await text(worktree, ['log', '-1', '--format=%ct', commit]));
+    Object.assign(cache, {
+      key, shared, mine: await touchedByMe(worktree, shared.points, email),
+      madeAt: { start: await made(shared.start), head: await made(headCommit) },
+    });
   }
-  const { shared, mine, startedAt } = cache;
+  const { shared, mine, madeAt } = cache;
 
   // A path with a line break cannot be asked for, and is not listed.
   const entries = files.filter((f) => !f.path.includes('\n'));
-  const revs = [headCommit, shared.start, ...shared.tips];
-  const ids = await knownIds(worktree, entries.flatMap((f) => revs.map((r) => `${r}:${f.path}`)), (cache.ids ??= new Map()));
-  const oidOf = (i, r) => ids[i * revs.length + r];
-  const unknown = [...new Set(ids.filter((oid) => oid !== null && !digests.has(oid)))];
-  await readBlobs(worktree, unknown, (oid, bytes) => digests.set(oid, { raw: sha256(bytes), lf: sha256(lf(bytes)) }));
+  const ask = async (specs) => {
+    const ids = await knownIds(worktree, specs, cache.ids);
+    const unknown = [...new Set(ids.filter((oid) => oid !== null && !digests.has(oid)))];
+    await readBlobs(worktree, unknown, (oid, bytes) => digests.set(oid, { raw: sha256(bytes), lf: sha256(lf(bytes)) }));
+    return ids;
+  };
   const digest = (oid) => (oid === null ? null : digests.get(oid).lf);
+  const ids = await ask(entries.flatMap((f) => [`${headCommit}:${f.path}`, `${shared.start}:${f.path}`]));
 
-  const own = [];
-  const starts = [];
+  const changed = [];
   for (const [i, file] of entries.entries()) {
-    const head = oidOf(i, 0);
+    const head = ids[i * 2];
     let current = null;
     if (file.sha256 !== null) {
       // The very bytes of HEAD need not be read again.
       current = head !== null && digests.get(head).raw === file.sha256 ? digests.get(head).lf : sha256(lf(await read(file)));
     }
     if (i % 50 === 49) await breathe();
-    if (current === digest(head) && !mine.has(file.path)) continue;
-    const from = digest(oidOf(i, 1));
-    if (current === from) continue;
-    // Already on a shared branch: theirs no longer. (A branch without the file says nothing
-    // about a deletion: it may simply be older than the file.)
-    if (current !== null && shared.tips.some((_, t) => digest(oidOf(i, 2 + t)) === current)) continue;
-    own.push({ path: file.path, start: from });
-    starts.push(oidOf(i, 1));
+    const committed = mine.has(file.path);
+    if (current === digest(head) && !committed) continue;
+    const oid = committed ? ids[i * 2 + 1] : head;
+    if (current === digest(oid)) continue;
+    changed.push({ file, current, oid, at: committed ? madeAt.start : madeAt.head });
+  }
+
+  // Already on a shared branch: theirs no longer. Only what would be listed is looked up in every
+  // branch. (A branch without the file says nothing about a deletion: it may be older than the file.)
+  const kept = changed.filter((c) => c.current !== null);
+  const onTips = await ask(kept.flatMap((c) => shared.tips.map((tip) => `${tip}:${c.file.path}`)));
+  const landed = new Set(kept.filter((c, i) => shared.tips.some((_, t) => digest(onTips[i * shared.tips.length + t]) === c.current)));
+
+  const own = [];
+  const starts = [];
+  for (const c of changed) {
+    if (landed.has(c)) continue;
+    own.push({ path: c.file.path, start: digest(c.oid), saved: c.current, file: c.file.sha256, at: c.at });
+    starts.push(c.oid);
   }
 
   // A Go import names a module path, which only go.mod resolves.
@@ -189,5 +220,5 @@ export async function ownChanges({ worktree, baseCommit, files, read, cache = {}
     // The same gate as a saved file: a refused start leaves its path uncompared.
     if (bytes.length <= MAX_BYTES && !findCredentials(bytes).some((f) => f.block)) blobs.set(entry.start, bytes);
   }
-  return { files: own, blobs, startedAt };
+  return { files: own, blobs };
 }
