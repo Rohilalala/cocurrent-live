@@ -91,6 +91,9 @@ interface Snapshot {
   readonly epochId: string;
   readonly baseCommit: string;
   readonly files: SnapshotFile[];
+  /** Files it went without (Snapshot `unsupported`), and how many of them it does not name. */
+  readonly unsent: readonly string[];
+  readonly unnamed: number;
   readonly blobsDir: string;
 }
 
@@ -105,7 +108,11 @@ async function snapshotOf(
     manifest_hash: string;
     epoch_id: string;
     base_commit: string;
-    manifest: { files: SnapshotFile[] };
+    manifest: {
+      files: SnapshotFile[];
+      unsupported?: { path: string }[];
+      unsupportedMore?: number;
+    };
     blobs_dir: string;
   }>(
     `SELECT sequence::text, manifest_hash, epoch_id, base_commit, manifest, blobs_dir
@@ -124,8 +131,26 @@ async function snapshotOf(
     epochId: row.epoch_id,
     baseCommit: row.base_commit,
     files: row.manifest.files,
+    unsent: row.manifest.unsupported?.map((u) => u.path) ?? [],
+    unnamed: row.manifest.unsupportedMore ?? 0,
     blobsDir: row.blobs_dir,
   };
+}
+
+/**
+ * What of `scope` a snapshot went without: its content there is unknown, never unchanged. Files it
+ * does not even name may lie anywhere, so then all of the scope is.
+ */
+function unsentIn(snapshot: Snapshot, scope: readonly string[]): string[] {
+  if (snapshot.unnamed > 0) return [...scope];
+  const entries = snapshot.unsent.map((path) => ({
+    path,
+    operation: "upsert" as const,
+    sha256: "",
+    size: 0,
+    mode: "100644" as const,
+  }));
+  return scopeEntries(entries, scope).map((e) => e.path);
 }
 
 /** In-scope checkpoint upserts whose blob is missing from the room store or fails its digest. */
@@ -206,6 +231,10 @@ export async function readiness(
       missingPaths: [],
       differingPaths: scopeEntries(checkpoint.files, scope).map((e) => e.path),
     };
+  }
+  const unknown = [...new Set([...unsentIn(offerer, scope), ...unsentIn(mine, scope)])];
+  if (unknown.length > 0) {
+    return { availability: "available_not_ready", missingPaths: [], differingPaths: unknown };
   }
   if (
     mine.epochId !== row.checkpoint_epoch_id ||
@@ -503,6 +532,14 @@ async function offer(
   const scope = [
     ...new Set(claims.rows.filter((c) => c.kind === "path").map((c) => c.value)),
   ].toSorted();
+  const unsent = unsentIn(checkpoint, scope);
+  if (unsent.length > 0) {
+    throw new CollabRefusal(
+      "CHECKPOINT_BLOBS_MISSING",
+      "these files of what you would hand over could not be sent; make them sendable and save",
+      unsent.slice(0, 64),
+    );
+  }
   const missing = await missingBlobs(checkpoint, scope);
   if (missing.length > 0) {
     throw new CollabRefusal(

@@ -249,6 +249,8 @@ export interface SelectionSource {
       readonly attemptId: string;
       readonly status: string;
       readonly checks?: DemoRunnerResult["checks"];
+      /** The runner's list of saved files it did not look at (apps/runner check-file.ts). */
+      readonly leftOut?: unknown;
     },
   ): Promise<void>;
   /** The approved graph and profile a job pins (re-hashed), and the attempt's exclusions. */
@@ -1142,6 +1144,7 @@ export class DemoRuntime {
           attemptId: result.attemptId,
           status: result.status,
           checks: result.checks,
+          leftOut: (result as { leftOut?: unknown }).leftOut,
         });
         await client.query(
           `INSERT INTO attempt_results

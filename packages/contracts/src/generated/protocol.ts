@@ -731,6 +731,40 @@ export interface Snapshot {
   specRevision: number;
   intentRevision: number;
   manifestHash: string;
+  /**
+   * Saved files this capture could not send, so that they are never read as unchanged: for each the path and why, never any content. Absent when there are none. Sent only to a server that answered partialSaves.
+   *
+   * @minItems 1
+   * @maxItems 1000
+   */
+  unsupported?: [
+    {
+      path: string;
+      reason:
+        | "baseline_symlink"
+        | "binary"
+        | "credential_content"
+        | "file_too_large"
+        | "submodule"
+        | "symlink"
+        | "unreadable";
+    },
+    ...{
+      path: string;
+      reason:
+        | "baseline_symlink"
+        | "binary"
+        | "credential_content"
+        | "file_too_large"
+        | "submodule"
+        | "symlink"
+        | "unreadable";
+    }[],
+  ];
+  /**
+   * How many further saved files could not be sent and are not named: unsupported names at most 1000.
+   */
+  unsupportedMore?: number;
   files: {
     path: string;
     operation: "upsert" | "delete";

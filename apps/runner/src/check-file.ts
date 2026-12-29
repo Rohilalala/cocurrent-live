@@ -136,7 +136,12 @@ export class LayoutError extends Error {
 
 /** Saved paths, at most 20 of them named, each with the sessions that saved it. */
 export interface PathList {
-  readonly paths: readonly { readonly path: string; readonly sessions: readonly string[] }[];
+  readonly paths: readonly {
+    readonly path: string;
+    readonly sessions: readonly string[];
+    /** Why the companion could not send it (Snapshot `unsupported`); absent for any other. */
+    readonly why?: string;
+  }[];
   /** How many there are, named or not. */
   readonly count: number;
 }
@@ -200,28 +205,39 @@ export function fateOf(check: CheckFile, guarded: readonly string[]): (name: str
 export interface Saved {
   readonly path: string;
   readonly sessionId: string;
+  /** Set for a file the save went without: its version was not sent. */
+  readonly why?: string;
 }
 
 /** Paths named in a list. */
 const NAMED = 20;
 
 /** What to say of the saved work: the paths left out and the ones replaced, as `fate` decided. */
-export function unchecked(fate: (name: string) => Fate, saved: Iterable<Saved>): Unchecked {
+export function unchecked(
+  fate: (name: string) => Fate, saved: Iterable<Saved>, unnamed = 0,
+): Unchecked {
   const found = { 'left out': new Map<string, Set<string>>(), replaced: new Map<string, Set<string>>() };
-  for (const { path, sessionId } of saved) {
+  const reasons = new Map<string, string>();
+  for (const { path, sessionId, why } of saved) {
     const fated = fate(bytes(path));
     // The build empties its folder, so a file saved there was replaced by the check's own output.
-    const where = fated === 'built' ? 'replaced' : fated;
+    // A file that was not sent cannot have been taken.
+    const where = fated === 'built' ? 'replaced' : fated === 'taken' && why !== undefined ? 'left out' : fated;
     if (where !== 'left out' && where !== 'replaced') continue;
     found[where].set(path, (found[where].get(path) ?? new Set()).add(sessionId));
+    if (why !== undefined) reasons.set(path, why);
   }
-  const list = (named: Map<string, Set<string>>): PathList => ({
-    paths: [...named.keys()].toSorted(comparePathsByCodePoint).slice(0, NAMED)
-      .map((path) => ({ path, sessions: [...named.get(path) as Set<string>].toSorted() })),
-    count: named.size,
+  const list = (named: Map<string, Set<string>>, more = 0): PathList => ({
+    // What could not be sent comes first: it is what somebody can act on.
+    paths: [...named.keys()].toSorted(comparePathsByCodePoint)
+      .toSorted((a, b) => Number(reasons.has(b)) - Number(reasons.has(a))).slice(0, NAMED)
+      .map((path) => ({ path, sessions: [...named.get(path) as Set<string>].toSorted(),
+        ...(reasons.has(path) && { why: reasons.get(path) as string }) })),
+    count: named.size + more,
   });
   return {
-    ...(found['left out'].size > 0 && { leftOut: list(found['left out']) }),
+    // Files a save does not even name cannot be said to need no check.
+    ...((found['left out'].size > 0 || unnamed > 0) && { leftOut: list(found['left out'], unnamed) }),
     ...(found.replaced.size > 0 && { replaced: list(found.replaced) }),
   };
 }
@@ -234,9 +250,11 @@ const HASH_BATCH = 256;
  * `fateOf` takes, then the protected files. With it, what is to be said of the `saved` paths.
  */
 export async function layOut(
-  { store, tree, check, guarded, saved, indexFile, signal }: {
+  { store, tree, check, guarded, saved, unsent = [], unnamed = 0, indexFile, signal }: {
     store: string; tree: string; check: CheckFile; indexFile: string; signal?: AbortSignal;
     guarded: readonly { path: string; source: string }[]; saved: readonly Saved[];
+    /** Files the saves went without, and how many of them no save names. */
+    unsent?: readonly Saved[]; unnamed?: number;
   },
 ): Promise<{ tree: string; notChecked: Unchecked }> {
   // Names are compared by their bytes, so none is renamed on the way.
@@ -289,7 +307,7 @@ export async function layOut(
   if (differs !== undefined) {
     throw new LayoutError(`${differs.path} did not come out as it was to be checked; the operator needs to look at the server`);
   }
-  return { tree: laid, notChecked: unchecked(fate, saved) };
+  return { tree: laid, notChecked: unchecked(fate, [...saved, ...unsent], unnamed) };
 }
 
 /** Folders looked at between yields. */

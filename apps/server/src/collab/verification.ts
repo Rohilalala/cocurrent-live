@@ -42,6 +42,7 @@ import type { DeviceActor } from "../pilot/auth.js";
 import { ServiceScheduler, type ServiceState } from "../service.js";
 import { UNREACHABLE, type RoomChecks } from "./checks.js";
 import { appendEvent } from "./events.js";
+import { sayLeftOut, type LeftOut } from "./left-out.js";
 import { runLedgered } from "./ledger.js";
 import {
   CollabRefusal,
@@ -123,6 +124,8 @@ interface ParticipantFacts {
     readonly baseCommit: string;
     /** captureDigest of the snapshot; null for a row admitted before migration 0020. */
     readonly digest: string | null;
+    /** It went without a saved file (Snapshot `unsupported`). */
+    readonly partial: boolean;
   } | null;
   /** Every scope this contributor handed away, as recorded (history; never rewritten). */
   readonly transfers: readonly TransferFact[];
@@ -225,6 +228,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     spec_revision: number | null;
     s_intent: number | null;
     s_digest: string | null;
+    f_partial: boolean | null;
   }>(
     `SELECT p.id, p.member_id, p.state, p.last_heartbeat_at, p.capture_blocked, p.capture_head,
             (SELECT e.seq FROM collab_events e
@@ -235,6 +239,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
             c.transfers, c.withdrawals,
             f.epoch_id AS f_epoch, f.base_commit AS f_base, f.capture_digest AS f_digest,
+            f.manifest ? 'unsupported' AS f_partial,
             s.sequence::text, s.manifest_hash, s.epoch_id, s.base_commit, s.spec_revision,
             s.intent_revision AS s_intent, s.capture_digest AS s_digest
        FROM collab_participants p
@@ -275,6 +280,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             epochId: String(r.f_epoch),
             baseCommit: String(r.f_base),
             digest: r.f_digest,
+            partial: r.f_partial === true,
           },
     transfers: r.transfers ?? [],
     withdrawn: (r.withdrawals ?? []).flatMap((w) => w.paths),
@@ -392,9 +398,11 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
   // stays recorded); completeness rests on that later participation's own fresh capture, through
   // the ordinary checks below. Nothing else, and no other member, clears it.
   // A participation with no join event has no order: it fails closed (never supersedes, never is).
+  // The same for one that left or was released while a file of theirs could not be sent: nothing
+  // can send it from that participation any more. A finished one passed its check as it is.
   const superseded = (p: ParticipantFacts) =>
     p.retained !== null &&
-    blocked(p) &&
+    (blocked(p) || (p.state === "left" && p.retained.partial)) &&
     p.joinedSeq !== null &&
     facts.some(
       (q) =>
@@ -513,7 +521,7 @@ async function viewOf(
   // out while a transfer holds it away from this contributor, or its own withdrawal covers it
   // (review 20). Recording paths, not patterns, is what lets the runner rebuild this same view
   // later without consulting any transfer state.
-  const removed = manifest.files
+  const removed = [...manifest.files, ...(manifest.unsupported ?? [])]
     .map((f) => f.path)
     .filter((path) => ledger.excluded(p.sessionId, path) || coversPath(p.withdrawn, path));
   if (removed.length === 0) return raw;
@@ -752,6 +760,7 @@ export class RoomSelectionSource implements SelectionSource {
       readonly attemptId: string;
       readonly status: string;
       readonly checks?: readonly { readonly checkId: string; readonly result: string }[];
+      readonly leftOut?: unknown;
     },
   ): Promise<void> {
     await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [this.room.id]);
@@ -762,6 +771,7 @@ export class RoomSelectionSource implements SelectionSource {
     );
     const now = await selectRoom(client, await freshRoom(client, this.room.id));
     const of = taken.rows[0]?.selection_digest === now.digest ? "this room" : "earlier work";
+    await this.sayUnchecked(client, result);
     // The same word `status` says: a pass that left someone out is `incomplete`.
     const status = candidateStatus(result.status, taken.rows[0]?.excluded ?? []);
     // Sessions hear of a broken check once: again only when what fails is different, and once more
@@ -804,6 +814,40 @@ export class RoomSelectionSource implements SelectionSource {
       ).slice(0, 240),
       payload: { attemptId: result.attemptId, status, failing, news },
     });
+  }
+
+  /**
+   * A picture or other binary file is only worth a word once a check went without it: tell whoever
+   * saved it, once per file.
+   */
+  private async sayUnchecked(client: PoolClient, result: object): Promise<void> {
+    const left = (result as { leftOut?: Unchecked }).leftOut?.paths ?? [];
+    const perSession = new Map<string, LeftOut[]>();
+    for (const { path, sessions, why } of left) {
+      if (why !== "binary") continue;
+      for (const session of sessions) {
+        perSession.set(session, [...(perSession.get(session) ?? []), { path, reason: why }]);
+      }
+    }
+    for (const [session, files] of perSession) {
+      const participant = session.slice(3);
+      const told = await client.query<{ path: string }>(
+        `SELECT DISTINCT jsonb_array_elements_text(payload->'leftOut') AS path FROM collab_events
+          WHERE room_id = $1 AND audience_participant_ids = ARRAY[$2]::uuid[]
+            AND payload ? 'leftOut'`,
+        [this.room.id, participant],
+      );
+      const known = new Set(told.rows.map((r) => r.path));
+      const room = await freshRoom(client, this.room.id);
+      await sayLeftOut(
+        client,
+        this.room.id,
+        participant,
+        toSeq(room.revision),
+        files.filter((f) => !known.has(f.path)),
+        true,
+      );
+    }
   }
 
   /**
@@ -1515,6 +1559,17 @@ interface Refused {
   readonly leftOut?: string;
 }
 
+/** Why the companion could not send a file, in words. */
+const NOT_SENT: Readonly<Record<string, string>> = {
+  binary: "binary",
+  file_too_large: "too large",
+  credential_content: "holds a password or key",
+  unreadable: "cannot be read",
+  symlink: "a link",
+  baseline_symlink: "a link",
+  submodule: "a submodule",
+};
+
 /** How that detail starts; operations.ts keeps it from a connector that is not to have it. */
 export const LEFT_OUT = "LEFT_OUT: ";
 
@@ -1545,7 +1600,13 @@ function cannotFinish(
   }
   if (last.status !== "passed") {
     const left = last.result?.["leftOut"] as Unchecked | undefined;
-    const named = left?.paths.slice(0, 3).map((entry) => entry.path) ?? [];
+    const named =
+      left?.paths
+        .slice(0, 3)
+        .map(({ path, why }) =>
+          why === undefined ? path : `${path} (${NOT_SENT[why] ?? "could not be sent"})`,
+        ) ?? [];
+    const unsent = left?.paths.some((entry) => entry.why !== undefined) === true;
     const more = (left?.count ?? 0) - named.length;
     return {
       message: "the latest check has not passed",
@@ -1553,7 +1614,9 @@ function cannotFinish(
       ...(left !== undefined && {
         leftOut:
           `${LEFT_OUT}the check did not look at ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}. ` +
-          "Whoever saved a file can withdraw it, or whoever maintains the check can have the check take it; " +
+          (unsent
+            ? "Whoever saved a file that could not be sent can make it sendable or withdraw it, or whoever maintains the check can list it under `ignored`; "
+            : "Whoever saved a file can withdraw it, or whoever maintains the check can have the check take it; ") +
           "status names whose they are",
       }),
     };
@@ -1598,7 +1661,12 @@ const NOT_PASSED: Record<string, string> = {
 
 /** The runner's lists of what it did not take from the saved work (apps/runner check-file.ts). */
 interface Unchecked {
-  readonly paths: readonly { readonly path: string; readonly sessions: readonly string[] }[];
+  readonly paths: readonly {
+    readonly path: string;
+    readonly sessions: readonly string[];
+    /** Why the companion could not send it; absent for a file the check does not take. */
+    readonly why?: string;
+  }[];
   readonly count: number;
 }
 

@@ -67,7 +67,7 @@ export function createTransport({ origin, credential, fetchImpl = fetch }) {
     latest: (roomId) => request('GET', `${room(roomId)}/snapshots/latest`, undefined, { withinMs: PIN_TIMEOUT_MS }),
     // The feature asks the answer to carry the captureOrder the server holds.
     heartbeat: (beat, { withinMs }) =>
-      request('POST', '/participants/heartbeat', beat, { extra: { 'cocurrent-features': 'capture-order' }, withinMs }),
+      request('POST', '/participants/heartbeat', beat, { extra: { 'cocurrent-features': 'capture-order, partial-saves' }, withinMs }),
     events: (roomId, after, limit) => request('GET', `${room(roomId)}/events?after=${after}&limit=${limit}`, undefined, { kind: 'events' }),
     receipt: (roomId, throughSeq) => request('POST', `${room(roomId)}/receipts`, { throughSeq }, { kind: 'receipt' }),
   };

@@ -183,6 +183,11 @@ export async function runCompanion({
   // the overlay is known, and nothing is uploaded until the server has acknowledged it.
   let head = CAPTURE_UNDETERMINED;
   let ackedHead = null;
+  // Whether the server takes a save that goes without some files and names them. Not until it has
+  // said so: an older one would be sent nothing it could take for the whole save.
+  let partial = false;
+  // What the last capture left out, to log it once.
+  let saidLeftOut = '';
   // What the newest heartbeat carried, its captureOrder, and the order of the first of the
   // unbroken run of heartbeats that carried that head.
   let sentHead = null;
@@ -427,6 +432,7 @@ export async function runCompanion({
     log('heartbeat', { observedAt: answer.body.data.observedAt });
     const recovered = failed;
     failed = false;
+    partial = answer.body.data.partialSaves === true;
     const { captureIgnored, captureOrder: heldOrder, captureBlocked: held } = answer.body.data;
     if (captureIgnored) {
       // Overtaken by a later one of ours is normal. The newest one ignored, or a number above all
@@ -563,10 +569,21 @@ export async function runCompanion({
         binding.intentRevision = latest.intentRevision;
         return store.reserve(latest.sequence ?? 0);
       },
-      onOverlay: (overlay) => {
+      partial: () => partial,
+      onOverlay: (overlay, leftOut) => {
         head = overlay === null ? CAPTURE_UNDETERMINED
-          : captureDigest({ epochId: binding.epochId, baseCommit: overlay.baseCommit, files: overlay.files });
+          : captureDigest({ epochId: binding.epochId, baseCommit: overlay.baseCommit, files: overlay.files, ...leftOut });
         announce();
+        // For whoever reads this computer's log: which file, and for a credential where. No value.
+        const said = JSON.stringify(leftOut?.unsupported ?? []);
+        if (said === saidLeftOut) return;
+        saidLeftOut = said;
+        if (leftOut?.unsupported === undefined) return;
+        log('left_out', {
+          count: leftOut.unsupported.length + (leftOut.unsupportedMore ?? 0),
+          files: overlay.unsupported.slice(0, 20).map(({ path: file, reason, signature, line }) =>
+            ({ path: file, reason, ...(signature && { signature, line }) })),
+        });
       },
       // Returns once the manifest is durable: the upload runs beside the next capture.
       onSnapshot: ({ manifest }) => {

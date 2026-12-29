@@ -24,14 +24,16 @@ const byPath = (a: { path: string }, b: { path: string }) =>
 /**
  * The content identity of a capture: its baseline (epoch and commit) and its overlay entries
  * (path, blob sha-256, mode, deletion), never its sequence, revisions, session or hash. Two
- * captures of the same saved source have the same digest. `unsupported` lists source the wire
- * cannot carry: such a capture was never sendable, so its digest equals no admitted snapshot's.
+ * captures of the same saved source have the same digest. `unsupported` lists saved files
+ * that could not be sent: a manifest names them too, or, for a server that does not take that, is
+ * never sent, so the digest equals no admitted snapshot's.
  */
 export function captureDigest(capture: {
   readonly epochId: string;
   readonly baseCommit: string;
   readonly files: readonly CaptureEntry[];
   readonly unsupported?: readonly { readonly path: string; readonly reason: string }[];
+  readonly unsupportedMore?: number;
 }): string {
   const files = capture.files
     .map(({ path, operation, sha256, mode }) => ({ path, operation, sha256, mode }))
@@ -44,5 +46,6 @@ export function captureDigest(capture: {
     baseCommit: capture.baseCommit,
     files,
     ...(unsupported.length > 0 && { unsupported }),
+    ...(capture.unsupportedMore !== undefined && { unsupportedMore: capture.unsupportedMore }),
   });
 }

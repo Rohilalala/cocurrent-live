@@ -22,7 +22,7 @@ import { createPrivateStore, importBaselineInterruptible, assemble, writeSnapsho
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { isSafeInventoryPath, unlistedEntries, verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
-import { LayoutError, layOut, makeFolders, readCheckFile, type CheckFile, type PathList, type Unchecked } from './check-file.ts';
+import { LayoutError, layOut, makeFolders, readCheckFile, type CheckFile, type PathList, type Unchecked, unchecked } from './check-file.ts';
 
 export type DemoStatus =
   | 'passed' | 'failed' | 'conflict' | 'setup_required' | 'incomplete' | 'cancelled';
@@ -859,6 +859,9 @@ function clashesOf(conflicts: readonly string[], snapshots: readonly DemoSnapsho
 const LEFT_OUT_REASON = 'its commands passed, but they did not look at every saved file: whoever saved a file '
   + 'named here can withdraw it, or whoever maintains the check can have the check take it';
 
+const UNSENT_REASON = 'its commands passed, but without every saved file: whoever saved one named here that '
+  + 'could not be sent can make it sendable or withdraw it, or whoever maintains the check can list it under `ignored`';
+
 /** Why a check that ran did not pass, in words. */
 function whyNotPassed(outcome: ContainerOutcome, limits: Record<string, unknown>): string {
   if (outcome.termination === NO_NODE) return NO_NODE_REASON;
@@ -1105,6 +1108,15 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
 
   let materialized;
   let notChecked: Unchecked = {};
+  // What the saves went without: the check saw an older version of it, or none.
+  let unnamed = 0;
+  const unsent = snapshots.flatMap(({ manifest }) => {
+    const { sessionId, unsupported = [], unsupportedMore = 0 } = manifest as {
+      sessionId: string; unsupported?: { path: string; reason: string }[]; unsupportedMore?: number;
+    };
+    unnamed += unsupportedMore;
+    return unsupported.map(({ path, reason }) => ({ path, sessionId, why: reason }));
+  });
   try {
     // The project as the check sees it: with a check.json, laid out with the protected files.
     let tree = assembled.tree;
@@ -1116,9 +1128,13 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
           const { sessionId, files } = manifest as { sessionId: string; files: { path: string }[] };
           return files.map(({ path }) => ({ path, sessionId }));
         }),
+        unsent, unnamed,
       }));
-      notChecked = shownUnchecked(notChecked);
+    } else {
+      // Every file is taken as saved, so only what was not sent is unchecked.
+      notChecked = unchecked(() => 'taken', unsent, unnamed);
     }
+    notChecked = shownUnchecked(notChecked);
     materialized = await materializeTreeInterruptible({
       store, tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
       limits: TREE_LIMITS,
@@ -1211,7 +1227,9 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     checks: [{ checkId: String(command.checkId), result: passed ? 'passed' : 'failed', exitCode: outcome.exitCode }],
     logs,
     ...(passed ? cleanup : notPassed()),
-    ...(passed && notChecked.leftOut !== undefined && { reason: LEFT_OUT_REASON }),
+    ...(passed && notChecked.leftOut !== undefined && {
+      reason: notChecked.leftOut.paths.some((entry) => entry.why !== undefined) ? UNSENT_REASON : LEFT_OUT_REASON,
+    }),
     assembledTree: assembled.tree,
   };
 }

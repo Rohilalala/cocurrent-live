@@ -193,6 +193,29 @@ export class IneligibleOverlayError extends Error {
   }
 }
 
+/** Refusals about one file's own bytes: it is there and cannot be read. */
+const UNREADABLE = new Set(['io_error', 'permission_denied', 'read_error']);
+/** The most saved files a manifest names as left out (specs/protocol.schema.json Snapshot). */
+export const MAX_NAMED_LEFT_OUT = 1000;
+
+/**
+ * The files of `overlay` a save can go without, as the manifest and the capture digest name them:
+ * `{ unsupported?, unsupportedMore? }`. Null when something leaves the rest unknown too (a
+ * symlinked folder, a file changing under the read): then nothing may be sent.
+ */
+export function leftOutOf(overlay) {
+  if (!overlay.refusals.every((r) => UNREADABLE.has(r.reason))) return null;
+  const all = [
+    ...overlay.unsupported.map(({ path: p, reason }) => ({ path: p, reason })),
+    ...overlay.refusals.map(({ path: p }) => ({ path: p, reason: 'unreadable' })),
+  ];
+  if (all.length === 0) return {};
+  // A credential is named first, so that its owner is told however many there are.
+  const named = all.toSorted((a, b) => (b.reason === 'credential_content') - (a.reason === 'credential_content'))
+    .slice(0, MAX_NAMED_LEFT_OUT).toSorted((a, b) => compareCodePoints(a.path, b.path));
+  return { unsupported: named, ...(all.length > named.length && { unsupportedMore: all.length - named.length }) };
+}
+
 /**
  * Unicode code-point ordering, matching Python's string comparison and the
  * shared canonicalizer. JavaScript's default string comparison uses UTF-16 code
@@ -319,6 +342,20 @@ function looksBinary(buffer, sniffBytes) {
     if (buffer[i] === 0) return true;
   }
   return false;
+}
+
+/** The first bytes of a file, or none when it cannot be read. */
+function headOf(file, size) {
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const head = Buffer.alloc(size);
+    return head.subarray(0, readSync(fd, head, 0, size, 0));
+  } catch {
+    return Buffer.alloc(0);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Baseline tree of B as a Map<path, {mode, oid}>. */
@@ -689,7 +726,9 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
         remember(file, id, same);
         if (same) continue;
       }
-      limit(relPath, 'file_too_large');
+      // A large picture or film is "binary": making it smaller would not get it sent.
+      limit(relPath, looksBinary(headOf(file, limits.binarySniffBytes), limits.binarySniffBytes)
+        ? 'binary' : 'file_too_large');
       continue;
     }
 
@@ -814,12 +853,13 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
  * the sequence is untouched.
  */
 export function buildSnapshot({
-  projectId, sessionId, epochId, sequence, specRevision, intentRevision, overlay,
+  projectId, sessionId, epochId, sequence, specRevision, intentRevision, overlay, leftOut,
 }) {
   if (!overlay || !Array.isArray(overlay.files)) {
     throw new TypeError('buildSnapshot requires an overlay from captureOverlay');
   }
-  if (!overlay.eligible) {
+  // With `leftOut` (from leftOutOf) the manifest itself says what it goes without.
+  if (!overlay.eligible && leftOut === undefined) {
     throw new IneligibleOverlayError({
       unsupported: overlay.unsupported ?? [],
       refusals: overlay.refusals ?? [],
@@ -835,6 +875,7 @@ export function buildSnapshot({
     specRevision,
     intentRevision,
     files: overlay.files,
+    ...leftOut,
   };
   const manifestHash = sha256Hex(Buffer.from(canonicalJson(body), 'utf8'));
   return { ...body, manifestHash };

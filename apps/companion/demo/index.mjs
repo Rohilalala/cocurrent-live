@@ -39,7 +39,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { buildSnapshot, captureOverlay, readAhead, sha256Hex } from '../proof/lib/capture.mjs';
+import { buildSnapshot, captureOverlay, leftOutOf, readAhead, sha256Hex } from '../proof/lib/capture.mjs';
 import { resolveWorktree } from '../proof/lib/worktree.mjs';
 import { createRealWorktreeWatcher } from '../watcher/index.mjs';
 
@@ -163,6 +163,8 @@ function verifyPublished(blobsDir, manifest) {
  * @param {() => Promise<number>|number} options.nextSequence Server-owned counter.
  * @param {({manifest:object, blobsDir:string}) => Promise<void>|void} options.onSnapshot
  * @param {(overlay:object|null) => Promise<void>|void} [options.onOverlay]
+ * @param {() => boolean} [options.partial] Whether the server takes a manifest that names the
+ *   files it goes without. When not, one such file refuses the whole capture.
  * @param {typeof captureOverlay} [options.overlayOf] Seam for tests only: incoherent bytes
  *   cannot be produced from outside the capture.
  * @param {({binding:object, reason:string, error:Error}) => Promise<void>|void} [options.onError]
@@ -177,6 +179,7 @@ export async function startDemoCapture({
   onOverlay = () => {},
   onError = () => {},
   overlayOf = captureOverlay,
+  partial = () => false,
 }) {
   for (const field of ['projectId', 'sessionId', 'epochId', 'baseCommit', 'worktree']) {
     if (!binding?.[field]) throw new TypeError(`startDemoCapture requires binding.${field}`);
@@ -281,7 +284,9 @@ export async function startDemoCapture({
         throw error;
       }
       const { overlay, bytes } = captured;
-      if (!overlay.eligible) {
+      // What this capture can go without, and say so; null when it has to be whole or not at all.
+      const leftOut = partial() ? leftOutOf(overlay) : null;
+      if (!overlay.eligible && leftOut === null) {
         // Conservative refusal is preserved exactly: unsupported relevant
         // source and undetermined state both block emission, and retrying will
         // not change either, so refuse immediately.
@@ -304,7 +309,7 @@ export async function startDemoCapture({
         (f) => f.operation === 'upsert'
           && (!bytes.has(f.sha256) || bytes.get(f.sha256).length !== f.size),
       );
-      if (missing.length === 0) { coherent = { overlay, bytes }; break; }
+      if (missing.length === 0) { coherent = { overlay, bytes, leftOut: leftOut ?? undefined }; break; }
       lastRefusal = new PublishRefusal(
         'capture_incoherent',
         `bytes missing for ${missing.length} upsert(s) after attempt ${attempt}`,
@@ -320,9 +325,9 @@ export async function startDemoCapture({
       return { published: false, reason: lastRefusal.code };
     }
 
-    const { overlay, bytes } = coherent;
+    const { overlay, bytes, leftOut } = coherent;
     try {
-      await onOverlay(overlay);
+      await onOverlay(overlay, leftOut);
 
       // Blobs first. A manifest may only be handed over once its bytes are on
       // disk, so a consumer that receives it can always resolve every entry.
@@ -348,6 +353,7 @@ export async function startDemoCapture({
         specRevision: binding.specRevision ?? 0,
         intentRevision: binding.intentRevision ?? 0,
         overlay,
+        leftOut,
       });
 
       // Read the blobs back off disk and check them against the manifest that

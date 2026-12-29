@@ -110,6 +110,12 @@ export function contributionView(
   if (removed.length === 0) return manifest;
   const inScope = matcher(removed);
   const { manifestHash: _raw, ...rest } = manifest;
-  const view = { ...rest, files: manifest.files.filter((f) => !inScope(f.path)) };
+  const { unsupported, ...others } = rest;
+  const unsent = unsupported?.filter((u) => !inScope(u.path));
+  const view = {
+    ...others,
+    files: manifest.files.filter((f) => !inScope(f.path)),
+    ...(unsent !== undefined && unsent.length > 0 && { unsupported: unsent }),
+  };
   return { ...view, manifestHash: manifestHash(view) };
 }

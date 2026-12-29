@@ -34,6 +34,15 @@ export interface SnapshotManifest {
   readonly specRevision: number;
   readonly intentRevision: number;
   readonly files: readonly SnapshotFile[];
+  /** Saved files this capture could not send: unknown, never unchanged. */
+  readonly unsupported?: readonly UnsentFile[];
+  /** How many more of them there are than `unsupported` names. */
+  readonly unsupportedMore?: number;
+}
+
+export interface UnsentFile {
+  readonly path: string;
+  readonly reason: string;
 }
 
 export interface SignedSnapshotManifest extends SnapshotManifest {
@@ -222,8 +231,9 @@ export function isTransportExcludedPath(path: string): boolean {
  */
 export function assertCanonicalManifest(manifest: SnapshotManifest): void {
   const paths = manifest.files.map((f) => f.path);
+  const unsent = (manifest.unsupported ?? []).map((u) => u.path);
 
-  for (const p of paths) {
+  for (const p of [...paths, ...unsent]) {
     if (p.length === 0) throw new SnapshotManifestError("empty file path");
     if (p.startsWith("/")) throw new SnapshotManifestError(`absolute path: ${p}`);
     if (p.includes("\0")) throw new SnapshotManifestError("path contains NUL");
@@ -234,17 +244,22 @@ export function assertCanonicalManifest(manifest: SnapshotManifest): void {
   }
 
   const seen = new Set<string>();
-  for (const p of paths) {
+  for (const p of [...paths, ...unsent]) {
     if (seen.has(p)) throw new SnapshotManifestError(`duplicate path: ${p}`);
     seen.add(p);
   }
 
-  const sorted = paths.toSorted(comparePaths);
-  for (const [i, p] of paths.entries()) {
-    if (sorted[i] !== p) {
-      throw new SnapshotManifestError(
-        `files must be ordered by path in code-point order; ${p} is out of place at index ${String(i)}`,
-      );
+  for (const [name, list] of [
+    ["files", paths],
+    ["unsupported", unsent],
+  ] as const) {
+    const sorted = list.toSorted(comparePaths);
+    for (const [i, p] of list.entries()) {
+      if (sorted[i] !== p) {
+        throw new SnapshotManifestError(
+          `${name} must be ordered by path in code-point order; ${p} is out of place at index ${String(i)}`,
+        );
+      }
     }
   }
 

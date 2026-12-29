@@ -22,6 +22,7 @@ import { PilotError, invalid, notFound } from "../pilot/errors.js";
 import { StorageFull, onDisk, type Storage } from "../pilot/storage.js";
 import { databaseBusy } from "../pool.js";
 import { appendEvent, readEventPage } from "./events.js";
+import { sayLeftOut } from "./left-out.js";
 import {
   ROOM_COLUMNS,
   inSnapshot,
@@ -289,6 +290,7 @@ export async function admitSnapshot(
     intentRevision: number;
     manifestHash: string;
     files: { path: string; operation: string; sha256: string | null; size: number; mode: string }[];
+    unsupported?: { path: string; reason: string }[];
   };
   try {
     assertCanonicalManifest(manifest as never);
@@ -299,9 +301,12 @@ export async function admitSnapshot(
   // Deletions are exempt (a rename leaves one) on the client's word: the companion only emits one for a
   // base-commit path, the server holds no base tree to check, and this gate guards against accidents,
   // not a member who deliberately leaks (who can already split a value across fields).
-  const held = credentialInPaths(
-    m.files.filter((f) => f.operation !== "delete").map((f) => f.path),
-  );
+  // A file the save goes without is named to teammates too.
+  const unsent = m.unsupported?.map((u) => u.path) ?? [];
+  const held = credentialInPaths([
+    ...m.files.filter((f) => f.operation !== "delete").map((f) => f.path),
+    ...unsent,
+  ]);
   if (held !== undefined) {
     throw refuse(
       "INVALID_INPUT",
@@ -311,7 +316,9 @@ export async function admitSnapshot(
     );
   }
   // Re-checked here, not trusted from the companion: a participant can post a manifest directly.
-  const excluded = m.files.map((f) => f.path).filter((p) => isTransportExcludedPath(p));
+  const excluded = [...m.files.map((f) => f.path), ...unsent].filter((p) =>
+    isTransportExcludedPath(p),
+  );
   if (excluded.length > 0) {
     throw refuse(
       "INVALID_INPUT",
@@ -428,6 +435,13 @@ export async function admitSnapshot(
         blobs.slice(0, 5).map((b) => b.code),
       );
     }
+    // Newly left out against the save before: a file that stays so is not said again.
+    const before = await db.query<{ unsupported: { path: string; reason: string }[] | null }>(
+      `SELECT manifest->'unsupported' AS unsupported FROM session_snapshots
+        WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
+      [room.project_id, sessionId],
+    );
+    const already = new Set(before.rows[0]?.unsupported?.map((u) => `${u.reason} ${u.path}`));
     settle = take();
     await db.query(
       `INSERT INTO session_snapshots
@@ -465,6 +479,15 @@ export async function admitSnapshot(
       summary: "A participant's saved source was admitted",
       payload: { participantId: sessionId, sequence: m.sequence, manifestHash: derived },
     });
+    await sayLeftOut(
+      db,
+      room.id,
+      participant.id,
+      toSeq(room.revision),
+      (m.unsupported ?? []).filter(
+        (u) => u.reason !== "binary" && !already.has(`${u.reason} ${u.path}`),
+      ),
+    );
     return {
       admission: {
         status: "accepted",
@@ -780,10 +803,10 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       if (!announcement) deps.verification?.poke(room.id, "heartbeat");
       // Only a companion that says it reads them: whether its head and block were ignored, and the
       // number it must then get past.
-      const announced = String(req.headers["cocurrent-features"] ?? "")
+      const features = String(req.headers["cocurrent-features"] ?? "")
         .split(",")
-        .map((f) => f.trim())
-        .includes("capture-order");
+        .map((f) => f.trim());
+      const announced = features.includes("capture-order");
       return reply.code(200).send({
         ok: true,
         data: {
@@ -798,6 +821,9 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           ...(announced &&
             row.capture_order !== null && { captureOrder: Number(row.capture_order) }),
           ...(announced && !row.current && { captureIgnored: true }),
+          // A save may name files it goes without (Snapshot `unsupported`). An older server
+          // says nothing, and is then sent no such save.
+          ...(features.includes("partial-saves") && { partialSaves: true }),
         },
       });
     });

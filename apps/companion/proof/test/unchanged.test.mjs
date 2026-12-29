@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { buildSnapshot, captureOverlay, readAhead } from '../lib/capture.mjs';
+import { buildSnapshot, captureOverlay, leftOutOf, readAhead } from '../lib/capture.mjs';
 
 const PICTURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]);
 const LARGE = 'x'.repeat(2 * 1024 * 1024);
@@ -80,6 +80,13 @@ describe('a file the starting commit holds is not part of the save', () => {
     });
   });
 
+  test('a large file is "binary" when making it smaller would not get it sent', async () => {
+    await withRepo(({ root, put, baseCommit }) => {
+      put('assets/film.mov', Buffer.alloc(2 * 1024 * 1024));
+      assert.deepEqual(listed(captureOverlay({ root, baseCommit })), ['assets/film.mov binary']);
+    });
+  });
+
   test('a picture that a merge brought in is changed against the starting commit', async () => {
     await withRepo(({ root, git, put, baseCommit }) => {
       git('checkout', '-q', '-b', 'upstream');
@@ -142,5 +149,28 @@ describe('a file that has not been touched is not read again', () => {
       assert.ok(turns >= 2, `other work ran ${turns} times`);
       assert.deepEqual(opened(() => captureOverlay({ root, baseCommit })).paths, []);
     });
+  });
+});
+
+const partOf = (unsupported, refusals = []) => ({ unsupported, refusals });
+
+describe('what a save can go without', () => {
+  test('binary, large, credential and unreadable files are named, without their content', () => {
+    assert.deepEqual(leftOutOf(partOf(
+      [{ path: 'b', reason: 'credential_content', signature: 'github', line: 1 }],
+      [{ path: 'a', reason: 'permission_denied' }])),
+    { unsupported: [{ path: 'a', reason: 'unreadable' }, { path: 'b', reason: 'credential_content' }] });
+    assert.deepEqual(leftOutOf(partOf([])), {});
+  });
+  test('nothing may be sent while something else leaves the rest unknown', () => {
+    assert.equal(leftOutOf(partOf([], [{ path: 'a', reason: 'changed_during_capture' }])), null);
+    assert.equal(leftOutOf(partOf([], [{ path: 'src', reason: 'ancestor_symlink' }])), null);
+  });
+  test('at most 1000 are named, a credential first, and the rest counted', () => {
+    const many = Array.from({ length: 1005 }, (_, i) => ({ path: `a${String(i).padStart(4, '0')}`, reason: 'binary' }));
+    const left = leftOutOf(partOf([...many, { path: 'zzz', reason: 'credential_content' }]));
+    assert.equal(left.unsupported.length, 1000);
+    assert.equal(left.unsupportedMore, 6);
+    assert.equal(left.unsupported.at(-1).path, 'zzz');
   });
 });
