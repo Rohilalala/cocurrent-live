@@ -204,7 +204,7 @@ describe("after the yes", () => {
     expect((await run(who, tree, ["logout"])).text).toContain(`Disconnect it in ${who.repo}`);
     expect((await run(who, tree, ["status"])).text).toContain("project:");
     // The settings made by the join count as installed.
-    expect((await run(who, who.repo, ["doctor"])).text).toMatch(/OK\s+claude install/);
+    expect((await run(who, who.repo, ["doctor"])).text).toMatch(/claude install\s+OK/);
 
     const clone = path.join(who.home, "clone");
     git(who.home, "clone", "-q", who.repo, clone);
