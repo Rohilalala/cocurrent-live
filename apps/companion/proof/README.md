@@ -45,6 +45,7 @@ network, no native client. It is not product end-to-end evidence.
 | Changing only `sequence`, `sessionId`, `projectId`, `epochId`, `specRevision` or `intentRevision` changes the hash | `test/consistency.test.mjs` |
 | Saved working-tree bytes are captured, never the index, even when staged and saved content differ | `test/consistency.test.mjs` |
 | A file the starting commit holds, untouched (binary, oversize, link, submodule, Git LFS), is neither sent nor listed; a changed one blocks emission | `test/unchanged.test.mjs`, `test/consistency.test.mjs` |
+| A submodule is changed only when another commit is checked out in it; edits inside it at the same commit belong to that repository and are not watched. No program a repository configures is run | `test/submodule.test.mjs` |
 | A mid-scan change to a later path, a mid-scan delete, a mid-scan rename and a mid-scan chmod all behave as documented | `test/consistency.test.mjs` |
 | A burst of saves coalesces into one capture after the 300ms quiet period | `lib/scheduler.mjs` |
 | Continuous events still capture at the 2s maximum delay, measured from the burst's FIRST event | `lib/scheduler.mjs` |
