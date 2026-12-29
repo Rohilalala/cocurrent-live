@@ -13,10 +13,8 @@
  *  - The credential is a bearer secret. It is written to an owner-only file outside any Git
  *    worktree, is never printed, never logged, never returned from a tool, and never placed
  *    anywhere a model can read it.
- *  - The origin is pinned to an explicit loopback address. Name resolution must not be able to
- *    move the target, so the `localhost` hostname is refused along with every non-loopback host:
- *    the demo reaches a private server through an SSH/Tailscale forward, and a credential must
- *    never be offered to whatever else might answer on a resolvable name.
+ *  - The origin is pinned when the person connects the folder: https, where the certificate says
+ *    who answers, or plain http to a literal loopback address (an SSH forward).
  */
 
 import { createHash } from "node:crypto";
@@ -41,42 +39,61 @@ export class PilotRefusal extends Error {
 
 const LOOPBACK_V4 = /^127(?:\.\d{1,3}){3}$/;
 
+/** Host names as they may be shown to a person and to an agent: nothing but a name or address. */
+const PLAIN_HOST = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?|\[[0-9a-f:.]+\])$/;
+
+const badOrigin = (why: string): PilotRefusal =>
+  new PilotRefusal("INVALID_ORIGIN", `the server address ${why}`);
+
+/** Whether Node would send a plain http request for `host` to a proxy, which could read it. */
+function proxiedInTheClear(host: string, env: NodeJS.ProcessEnv): boolean {
+  const on =
+    env.NODE_USE_ENV_PROXY === "1" ||
+    [...process.execArgv, env.NODE_OPTIONS ?? ""].some((a) => a.includes("--use-env-proxy"));
+  if (!on || !(env.HTTP_PROXY || env.http_proxy)) return false;
+  const exempt = (env.NO_PROXY ?? env.no_proxy ?? "").split(",").map((entry) => entry.trim());
+  return !exempt.includes("*") && !exempt.includes(host);
+}
+
 /**
- * Validate and canonicalise a base origin.
- *
- * Accepts only `http(s)://` on a literal loopback address. The `localhost` hostname is refused
- * on purpose even though it usually resolves to a loopback address: "usually" is not a security
- * property, and DNS or an `/etc/hosts` entry could point it elsewhere after the binding was
- * written. Embedded credentials (`http://user:pass@host`) are refused so a credential can never
- * be smuggled through the origin. A path, query or fragment is refused so a stored binding
- * cannot silently redirect requests to a different prefix.
+ * The one rule for where a credential may go: `https` to any server, `http` only to a literal
+ * loopback address (an SSH forward or a server on this computer). The `localhost` name is refused
+ * for http: what it resolves to is not under our control. No user name, path, query or fragment,
+ * so an address cannot smuggle a credential or redirect requests to another prefix.
  */
-export function canonicalLoopbackOrigin(raw: string): string {
+export function canonicalServerOrigin(raw: string): string {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw new PilotRefusal("INVALID_ORIGIN", "the server origin is not a valid URL");
+    throw badOrigin("is not a valid URL");
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new PilotRefusal("INVALID_ORIGIN", "the server origin must be http or https");
-  }
-  if (url.username !== "" || url.password !== "") {
-    throw new PilotRefusal("INVALID_ORIGIN", "the server origin must not embed credentials");
-  }
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  const isLoopback = LOOPBACK_V4.test(host) || host === "::1";
-  if (!isLoopback) {
-    throw new PilotRefusal(
-      "INVALID_ORIGIN",
-      "the server origin must be a literal loopback address (127.0.0.1 or ::1); " +
-        "the localhost hostname is refused so name resolution cannot move the target",
-    );
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw badOrigin("must start https://");
+  if (url.username !== "" || url.password !== "") throw badOrigin("must not hold a user or password");
+  if (!PLAIN_HOST.test(url.hostname) || url.hostname.length > 253) {
+    throw badOrigin("has a host name with characters no server name has");
   }
   if ((url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "") {
-    throw new PilotRefusal("INVALID_ORIGIN", "the server origin must not carry a path or query");
+    throw badOrigin("must not carry a path or query");
   }
-  return url.port === "" ? `${url.protocol}//${url.host}` : `${url.protocol}//${url.host}`;
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (url.protocol === "https:") {
+    if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
+      throw badOrigin(
+        "cannot be used while NODE_TLS_REJECT_UNAUTHORIZED=0 switches certificate checks off; unset it",
+      );
+    }
+  } else {
+    if (!LOOPBACK_V4.test(host) && host !== "::1") {
+      throw badOrigin("must be https:// (plain http is for loopback only: 127.0.0.1 or ::1)");
+    }
+    if (proxiedInTheClear(host, process.env)) {
+      throw badOrigin(
+        `would go through your proxy unencrypted; add ${host} to NO_PROXY, or use https`,
+      );
+    }
+  }
+  return `${url.protocol}//${url.host}`;
 }
 
 /* ------------------------------------------------------------------ storage */

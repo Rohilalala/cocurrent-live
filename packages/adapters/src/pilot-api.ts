@@ -12,7 +12,7 @@
 
 import "@cocurrent/contracts/socket-guard";
 import { createHash } from "node:crypto";
-import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
+import { PilotRefusal, canonicalServerOrigin } from "./pilot-client.js";
 import {
   validateDef,
   type AckRecord,
@@ -92,6 +92,18 @@ async function readCappedBytes(response: Response, maxBytes: number): Promise<Bu
  * (review 26: the timer used to stop when the headers arrived, and a stalled body then kept the
  * call pending with no deadline at all). Our own refusals, such as the byte cap, pass through.
  */
+/** What Node calls a certificate it refuses, in words. */
+const CERTIFICATE_FAULTS: Readonly<Record<string, string>> = {
+  CERT_HAS_EXPIRED: "out of date",
+  CERT_NOT_YET_VALID: "not valid yet (is this computer's clock right?)",
+  ERR_TLS_CERT_ALTNAME_INVALID: "not trusted: it was made for another name",
+  DEPTH_ZERO_SELF_SIGNED_CERT: "not trusted by this computer (self-signed)",
+  SELF_SIGNED_CERT_IN_CHAIN: "not trusted by this computer",
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "not trusted by this computer",
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "not trusted by this computer",
+  UNABLE_TO_GET_ISSUER_CERT: "not trusted by this computer",
+};
+
 export function transportRefusal(
   cause: unknown,
   deadline: AbortSignal,
@@ -99,6 +111,14 @@ export function transportRefusal(
   unreachable: string,
 ): PilotRefusal {
   if (cause instanceof PilotRefusal) return cause;
+  const tls = (cause as { cause?: { code?: unknown } }).cause?.code;
+  const certificate = typeof tls === "string" ? CERTIFICATE_FAULTS[tls] : undefined;
+  if (certificate !== undefined) {
+    return new PilotRefusal(
+      "BAD_CERTIFICATE",
+      `the server's certificate is ${certificate}, so nothing was sent. Ask whoever runs the server`,
+    );
+  }
   return deadline.aborted
     ? new PilotRefusal("TIMEOUT", timeout)
     : new PilotRefusal("UNREACHABLE", unreachable);
@@ -116,7 +136,7 @@ export async function pilotRequest<T>(
   routePath: string,
   body?: unknown,
 ): Promise<T> {
-  const origin = canonicalLoopbackOrigin(options.origin);
+  const origin = canonicalServerOrigin(options.origin);
   if (!routePath.startsWith("/pilot/v1/")) {
     throw new PilotRefusal("INVALID_ROUTE", "refusing a request outside the /pilot/v1 surface");
   }
@@ -151,7 +171,7 @@ export async function pilotRequest<T>(
       cause,
       controller.signal,
       `the server did not answer within ${timeoutMs}ms`,
-      "the Cocurrent server could not be reached on the bound loopback origin",
+      "the Cocurrent server could not be reached",
     );
   } finally {
     clearTimeout(timer);
@@ -341,7 +361,7 @@ export async function fetchAuthorizedFileText(
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(fileId)) {
     throw new PilotRefusal("INVALID_INPUT", "the file id is not a usable identifier");
   }
-  const origin = canonicalLoopbackOrigin(options.origin);
+  const origin = canonicalServerOrigin(options.origin);
   const target = new URL(
     `${origin}/pilot/v1/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/download`,
   );
@@ -498,7 +518,7 @@ export async function fetchCheckpointBlob(
   handoffId: string,
   file: CheckpointFile,
 ): Promise<Buffer> {
-  const origin = canonicalLoopbackOrigin(options.origin);
+  const origin = canonicalServerOrigin(options.origin);
   // Review 28: the digest names the route, so it is checked before any URL exists. The listing is
   // only statically typed: `../../context/current` once sent this device's credential to another
   // route, and the final digest check came too late to stop that request.

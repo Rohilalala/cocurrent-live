@@ -20,7 +20,7 @@ import {
   validateOperationInput,
   validateOperationResult,
 } from "@cocurrent/contracts";
-import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
+import { PilotRefusal, canonicalServerOrigin } from "./pilot-client.js";
 import {
   PILOT_MAX_RESPONSE_BYTES,
   PILOT_REQUEST_TIMEOUT_MS,
@@ -93,7 +93,7 @@ async function attempt(options: PilotHttpOptions, url: URL, body: string): Promi
     if (cause instanceof PilotRefusal) throw cause;
     throw new PilotRefusal(
       controller.signal.aborted ? "TIMEOUT" : "UNREACHABLE",
-      "the Cocurrent server did not answer on the bound loopback origin",
+      "the Cocurrent server did not answer",
     );
   } finally {
     clearTimeout(timer);
@@ -127,7 +127,7 @@ export async function callOperation(
       describeIssues(input.issues),
     );
   }
-  const origin = canonicalLoopbackOrigin(options.origin);
+  const origin = canonicalServerOrigin(options.origin);
   const url = new URL(`${origin}/pilot/v1/operations/${encodeURIComponent(operation)}`);
   const body = JSON.stringify(request);
 

@@ -211,6 +211,12 @@ export const PROTECTION_BACK = "Cocurrent is protecting this session again.";
  * the bound origin go in: a server's own message never reaches a conversation through this line.
  */
 export function protectionOff(code: string, origin: string): { reason: string; line: string } {
+  if (code === "BAD_CERTIFICATE") {
+    return {
+      reason: "certificate",
+      line: `Cocurrent is NOT protecting this session (${code}): the certificate of ${origin} is not trusted, so nothing is sent. Work goes on. Ask whoever runs the server`,
+    };
+  }
   const [reason, why, action] =
     code === "UNREACHABLE" || code === "TIMEOUT"
       ? [

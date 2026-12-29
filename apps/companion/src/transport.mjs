@@ -45,6 +45,8 @@ export function createTransport({ origin, credential, fetchImpl = fetch }) {
           ...extra,
         },
         ...(body === undefined ? {} : { body: raw ? new Uint8Array(body) : JSON.stringify(body) }),
+        // The body is this person's source: it goes to the address they accepted and no other.
+        redirect: 'error',
         signal,
       });
     } catch (cause) {

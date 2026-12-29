@@ -20,7 +20,7 @@ import {
   PilotRefusal,
   bindingForWorkspace,
   bindingsDamaged,
-  canonicalLoopbackOrigin,
+  canonicalServerOrigin,
   canonicalRoot,
   pilotHome,
   readBindings,
@@ -172,7 +172,7 @@ async function commandPair(argv: readonly string[]): Promise<number> {
     );
     return EXIT_ERROR;
   }
-  const origin = canonicalLoopbackOrigin(originRaw);
+  const origin = canonicalServerOrigin(originRaw);
 
   const existing = bindingForWorkspace(workspace);
   if (existing !== null && existing.workspaceRoot === workspace) {
