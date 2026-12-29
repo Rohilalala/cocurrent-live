@@ -207,6 +207,8 @@ export async function createDevicePairing(
   return created;
 }
 
+const DEVICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function readDevicePairing(
   options: PilotHttpOptions,
   pairingId: string,
@@ -214,11 +216,17 @@ export async function readDevicePairing(
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(pairingId)) {
     throw new PilotRefusal("INVALID_INPUT", "the pairing id is not a usable identifier");
   }
-  return pilotRequest<PilotDevicePairingStatus>(
+  const status = await pilotRequest<PilotDevicePairingStatus>(
     options,
     "GET",
     `/pilot/v1/device-pairings/${encodeURIComponent(pairingId)}`,
   );
+  // The id names the credential file on this computer, so it may hold no path.
+  const { deviceId } = status;
+  if (deviceId !== null && deviceId !== undefined && !DEVICE_ID.test(String(deviceId))) {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the server named an unusable device id");
+  }
+  return status;
 }
 
 /* ------------------------------------------------------------------ context */

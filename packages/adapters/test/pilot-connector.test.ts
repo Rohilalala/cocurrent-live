@@ -178,7 +178,7 @@ beforeAll(async () => {
               projectId: "p1",
               projectName: "Proj",
               expiresAt: new Date(Date.now() + 600_000).toISOString(),
-              deviceId: state.pairingApproved ? "dev-1" : null,
+              deviceId: state.pairingApproved ? "11111111-1111-4111-8111-111111111111" : null,
               deviceCredential: claimedNow ? state.credential : null,
             },
           });
@@ -562,7 +562,7 @@ describe("pairing", () => {
     expect(result.stdout).not.toContain("poll-secret");
     expect(result.stderr).not.toContain(state.credential);
 
-    const credentialFile = path.join(home, "credentials", "dev-1.cred");
+    const credentialFile = path.join(home, "credentials", "11111111-1111-4111-8111-111111111111.cred");
     expect(fs.readFileSync(credentialFile, "utf8")).toBe(state.credential);
     expect(fs.statSync(credentialFile).mode & 0o077).toBe(0);
   });

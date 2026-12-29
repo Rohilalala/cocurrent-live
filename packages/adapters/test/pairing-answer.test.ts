@@ -26,3 +26,23 @@ describe("a pairing answer", () => {
     await expect(createDevicePairing(answer, "d", "p1")).resolves.toBeDefined();
   });
 });
+
+describe("a claimed pairing", () => {
+  const claimed = (deviceId: unknown) => answering({ state: "claimed", deviceId });
+
+  // The id becomes the credential's file name.
+  it.each(["../../../.ssh/authorized_keys", "a/b", "", 7, "dev-1"])(
+    "refuses the device id %s",
+    async (deviceId) => {
+      await expect(readDevicePairing(claimed(deviceId), "p")).rejects.toMatchObject({
+        code: "MALFORMED_RESPONSE",
+      });
+    },
+  );
+
+  it("accepts a UUID, and no id yet", async () => {
+    const id = "3f2b8c1a-9d4e-4f6a-8b2c-1a2b3c4d5e6f";
+    await expect(readDevicePairing(claimed(id), "p")).resolves.toMatchObject({ deviceId: id });
+    await expect(readDevicePairing(claimed(null), "p")).resolves.toBeDefined();
+  });
+});
