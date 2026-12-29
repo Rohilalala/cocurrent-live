@@ -75,7 +75,7 @@ promotion pull request and archive them with the private release records.
 
 ## 1. Candidate on `uat`
 
-- [ ] Every PR for the release is merged into `uat` by review; CI is green on the `uat` tip.
+- [ ] Every PR for the release is merged into `uat` by review, each containing `uat` and green. The merge itself is not tested; CI on the `uat` → `staging` pull request covers the tip.
 - [ ] Note the candidate SHA. From a **fresh clone** at that SHA:
       `corepack pnpm install --frozen-lockfile && corepack pnpm build && corepack pnpm typecheck && corepack pnpm lint && corepack pnpm test`.
 - [ ] `git diff a31d8bb <sha> -- apps/server/migrations` (or the previous production tag) lists
