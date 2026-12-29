@@ -341,92 +341,123 @@ const LFS_POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n(?:ext-[
 /** A hash that, fed `size` bytes, gives Git's id for them in this repository (`like` is one of its ids). */
 const blobHasher = (like, size) => createHash(like.length === 40 ? 'sha1' : 'sha256').update(`blob ${size}\0`);
 
-/** A file over the size limit, compared in pieces: whether it is still what `base` holds. */
-function largeFileIsBase(root, relPath, base, size, lfs) {
+// What was already found out about a file as committed, so it is not read again while it is the
+// same file. Git's caution for coarse clocks: one changed in the last two seconds is always read.
+const known = new Map();
+const RECENT_NS = 2_000_000_000n;
+/** The file and the committed version a verdict is about, or null while it is too fresh to remember. */
+function identity(base, stat) {
+  const latest = stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs;
+  return BigInt(Date.now()) * 1_000_000n - latest < RECENT_NS ? null
+    : `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${base.oid}:${base.mode}`;
+}
+function recall(file, id) {
+  const found = known.get(file);
+  return id !== null && found?.id === id ? found.same : undefined;
+}
+function remember(file, id, same) {
+  if (id !== null) known.set(file, { id, same });
+}
+const modeOf = (stat) => ((stat.mode & 0o111n) !== 0n ? '100755' : '100644');
+
+/** Whether bytes of `size`, hashed to `id` and `sha256`, are what `base` holds. */
+const isBase = (base, size, id, sha256, lfs) => id === base.oid
+  || (lfs !== undefined && lfs.size === size && lfs.sha256 === sha256());
+
+/**
+ * A file compared in pieces with what `base` holds: a generator, so whoever reads ahead can let
+ * other work run between them. Unknown (unreadable, changing) is not unchanged.
+ */
+function* holdsBase(file, base, size, lfs) {
   let fd;
   try {
-    fd = openSync(path.join(root, relPath), constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
     const id = blobHasher(base.oid, size);
     const content = createHash('sha256');
-    const piece = Buffer.allocUnsafe(64 * 1024);
+    const piece = Buffer.allocUnsafe(256 * 1024);
     let read = 0;
     for (let n = readSync(fd, piece); n > 0; n = readSync(fd, piece)) {
       id.update(piece.subarray(0, n));
-      content.update(piece.subarray(0, n));
+      if (lfs !== undefined) content.update(piece.subarray(0, n));
       read += n;
+      yield;
     }
-    return read === size && (id.digest('hex') === base.oid
-      || (lfs !== undefined && lfs.size === size && lfs.sha256 === content.digest('hex')));
+    return read === size && isBase(base, size, id.digest('hex'), () => content.digest('hex'), lfs);
   } catch {
-    return false; // unknown is not unchanged
+    return false;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
 }
-
-/**
- * Digests of baseline blobs already read by this process. An object id names its content, so an
- * entry never goes stale; without it every capture reads the whole baseline back out of Git.
- * Working files are not cached: every one is read every time.
- */
-const blobDigests = new Map();
-
-/**
- * Digest every baseline blob the capture may need, in a bounded number of
- * batched spawns instead of one spawn per path.
- *
- * Sizes come first from `--batch-check`, whose output is tiny, because they
- * settle two things without reading any content. An object larger than the
- * per-file limit can never equal a working file that passed the same limit, so
- * its content is never fetched; it is recorded with a null digest, which
- * compares unequal and is therefore reported as a change. Identical content at
- * several paths shares one object id and is read once.
- *
- * @returns {Map<string, {sha256: string|null, size: number}>} keyed by object id
- */
-function digestBaselineBlobs(root, oids, limits) {
-  const digests = new Map();
-  const unread = [];
-  for (const oid of oids) {
-    const known = blobDigests.get(oid);
-    if (known === undefined) unread.push(oid);
-    else digests.set(oid, known);
+const now = (steps) => {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
   }
-  if (unread.length === 0) return digests;
+};
 
-  const sizes = gitBatchCheck(root, unread);
-  const wanted = new Map();
-  for (const [oid, record] of sizes) {
-    if (record.type !== 'blob') continue;
-    if (record.size > limits.maxFileBytes) {
-      digests.set(oid, { sha256: null, size: record.size });
+/** How long reading ahead works before it lets other work run. */
+const SLICE_MS = 10;
+
+/**
+ * Before the first capture: read what is committed and untouched, a little at a time, so that the
+ * capture itself (synchronous) has little left to read and a heartbeat is not held up. It only
+ * fills the memory above; the capture decides everything again.
+ */
+export async function readAhead({ root, baseCommit }) {
+  const resolved = gitText(root, ['rev-parse', `${baseCommit}^{commit}`]);
+  const baseline = readBaselineTree(root, resolved);
+  const pointers = lfsPointers(root, [...baseline.values()]);
+  let since = performance.now();
+  const breathe = async () => {
+    if (performance.now() - since < SLICE_MS) return;
+    await new Promise((resume) => setImmediate(resume));
+    since = performance.now();
+  };
+  for (const [relPath, base] of baseline) {
+    await breathe();
+    if (base.type !== 'blob' || base.mode === '120000' || !isSafeRepoPath(relPath) || isExcluded(relPath)) continue;
+    const file = path.join(root, relPath);
+    let stat;
+    try {
+      stat = lstatSync(file, { bigint: true });
+    } catch {
       continue;
     }
-    wanted.set(oid, record.size);
+    const id = stat.isFile() ? identity(base, stat) : null;
+    if (id === null || modeOf(stat) !== base.mode || recall(file, id) !== undefined) continue;
+    const steps = holdsBase(file, base, Number(stat.size), pointers.get(base.oid));
+    let step = steps.next();
+    while (!step.done) {
+      await breathe();
+      step = steps.next();
+    }
+    // A small changed file is read by the capture anyway, for its bytes.
+    if (step.value || stat.size > BigInt(DEFAULT_LIMITS.maxFileBytes)) remember(file, id, step.value);
   }
-  // Digest as each object arrives and keep only the digest, so peak memory is
-  // one chunk rather than every baseline blob at once.
-  gitBatchBlobs(root, wanted, (oid, bytes) => {
-    const lfs = bytes.length <= 1024 ? LFS_POINTER.exec(bytes.toString('latin1')) : null;
-    const read = { sha256: sha256Hex(bytes), size: bytes.length, ...(lfs && { lfs: { sha256: lfs[1], size: Number(lfs[2]) } }) };
-    digests.set(oid, read);
-    blobDigests.set(oid, read);
-  });
-  return digests;
 }
 
-/**
- * One baseline blob's digest, from the prefetched batch.
- *
- * The single-object read remains as a fallback for an object the batch did not
- * return, so a batch that is incomplete for any reason degrades to the previous
- * behaviour rather than silently reporting a file as changed.
- */
-function baselineBlobDigest(root, oid, digests) {
-  const cached = digests?.get(oid);
-  if (cached !== undefined) return cached;
-  const bytes = gitBuffer(root, ['cat-file', 'blob', oid]);
-  return { sha256: sha256Hex(bytes), size: bytes.length };
+/** A pointer is this small; nothing larger is read out of Git. */
+const MAX_POINTER_BYTES = 1024;
+/** By object id, which names the content, so an entry never goes stale: a pointer's aim, or null. */
+const pointerCache = new Map();
+
+/** Which of the committed blobs are Git LFS pointers, and what each names. */
+function lfsPointers(root, entries) {
+  const unread = [...new Set(entries.filter((e) => e.type === 'blob').map((e) => e.oid))]
+    .filter((oid) => !pointerCache.has(oid));
+  if (unread.length > 0) {
+    const wanted = new Map();
+    for (const [oid, record] of gitBatchCheck(root, unread)) {
+      if (record.type === 'blob' && record.size <= MAX_POINTER_BYTES) wanted.set(oid, record.size);
+      else pointerCache.set(oid, null);
+    }
+    gitBatchBlobs(root, wanted, (oid, bytes) => {
+      const lfs = LFS_POINTER.exec(bytes.toString('latin1'));
+      pointerCache.set(oid, lfs && { sha256: lfs[1], size: Number(lfs[2]) });
+    });
+  }
+  return new Map(entries.flatMap((e) => (pointerCache.get(e.oid) ? [[e.oid, pointerCache.get(e.oid)]] : [])));
 }
 
 /** lstat one ancestor directory. Never follows a symlink. */
@@ -558,15 +589,9 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
 
   const candidates = new Set([...baseline.keys(), ...tracked, ...others]);
 
-  // Prefetch every baseline blob digest the loop below can ask for, so the walk
-  // costs a bounded number of spawns rather than one per shared path.
-  const neededOids = new Set();
-  for (const relPath of candidates) {
-    if (!isSafeRepoPath(relPath) || isExcluded(relPath)) continue;
-    const base = baseline.get(relPath);
-    if (base && base.type === 'blob') neededOids.add(base.oid);
-  }
-  const baselineDigests = digestBaselineBlobs(root, neededOids, limits);
+  // One batched look for the LFS pointers among the committed files, before the walk.
+  const pointers = lfsPointers(root, [...baseline].filter(([p]) => isSafeRepoPath(p) && !isExcluded(p))
+    .map(([, entry]) => entry));
 
   const files = [];
   const excluded = [];
@@ -605,7 +630,7 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
     let leaf = null;
     if (ancestors.kind === 'ok') {
       try {
-        leaf = lstatSync(path.join(root, relPath));
+        leaf = lstatSync(path.join(root, relPath), { bigint: true });
       } catch (error) {
         // R2: only ENOENT is verified absence. Everything else is unknown and
         // must never be published as a deletion.
@@ -652,10 +677,18 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
       refuse(relPath, 'not_a_regular_file');
       continue;
     }
-    if (leaf.size > limits.maxFileBytes) {
-      const mode = (leaf.mode & 0o111) !== 0 ? '100755' : '100644';
-      if (base?.type === 'blob' && base.mode === mode
-          && largeFileIsBase(root, relPath, base, leaf.size, baselineDigests.get(base.oid)?.lfs)) continue;
+    const file = path.join(root, relPath);
+    const size = Number(leaf.size);
+    const committed = base?.type === 'blob' && base.mode === modeOf(leaf) ? base : null;
+    const id = committed && identity(committed, leaf);
+    const before = committed ? recall(file, id) : undefined;
+    if (before === true) continue;
+    if (size > limits.maxFileBytes) {
+      if (committed && before === undefined) {
+        const same = now(holdsBase(file, committed, size, pointers.get(committed.oid)));
+        remember(file, id, same);
+        if (same) continue;
+      }
       limit(relPath, 'file_too_large');
       continue;
     }
@@ -684,11 +717,11 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
 
     // R3: compare against B BEFORE charging the overlay budget. An unchanged
     // file contributes zero changed bytes no matter how large it is.
-    if (base && base.type === 'blob') {
-      const baseBlob = baselineBlobDigest(root, base.oid, baselineDigests);
-      const same = baseBlob.sha256 === digest
-        || (baseBlob.lfs?.sha256 === digest && baseBlob.lfs.size === read.bytes.length);
-      if (same && base.mode === mode) continue; // saved bytes and mode equal B: nothing to report
+    if (committed && mode === committed.mode && isBase(committed, read.bytes.length,
+      blobHasher(committed.oid, read.bytes.length).update(read.bytes).digest('hex'),
+      () => digest, pointers.get(committed.oid))) {
+      remember(file, id, true);
+      continue; // saved bytes and mode equal B: nothing to report
     }
     if (looksBinary(read.bytes, limits.binarySniffBytes)) {
       limit(relPath, 'binary');

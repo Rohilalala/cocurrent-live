@@ -39,7 +39,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { buildSnapshot, captureOverlay, sha256Hex } from '../proof/lib/capture.mjs';
+import { buildSnapshot, captureOverlay, readAhead, sha256Hex } from '../proof/lib/capture.mjs';
 import { resolveWorktree } from '../proof/lib/worktree.mjs';
 import { createRealWorktreeWatcher } from '../watcher/index.mjs';
 
@@ -269,6 +269,9 @@ export async function startDemoCapture({
 
     let coherent = null;
     let lastRefusal = null;
+    // What is committed and untouched is read in pieces first, so the capture does not hold up a
+    // heartbeat. A fault here is the capture's to report.
+    await readAhead({ root: worktree, baseCommit: binding.baseCommit }).catch(() => {});
     for (let attempt = 1; attempt <= MAX_COHERENCE_ATTEMPTS; attempt += 1) {
       let captured;
       try {
