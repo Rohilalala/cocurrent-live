@@ -8,6 +8,7 @@
 //   { "candidate": ["src"],
 //     "ignored": ["README.md", "docs"],
 //     "writable": ["node_modules/.vite-temp"],
+//     "runnable": [],
 //     "commands": [ { "name": "test", "run": ["node", "..."], PROOF } ] }
 // `candidate` names the only paths taken from the saved work. Nothing else the participants hold is
 // ever seen, and no package.json or node_modules of theirs. Each must hold something.
@@ -16,8 +17,12 @@
 // keeps a pass from being one: the run is `incomplete` and names it.
 // `writable` (may be left out) names folders for caches and scratch, outside every candidate and
 // protected path. They are empty before every command.
+// `runnable` (may be left out) names folders of `produces` whose programs may be run, for a language
+// that builds one (Go, Rust, C). No other folder can run a program.
 // PROOF is what shows the command really ran, exactly one of:
-//   "minPassed": 12         it writes a Jest or Vitest JSON report to the path given as {report}
+//   "minPassed": 12         it writes a Jest or Vitest JSON report, or JUnit XML, to the path given
+//                           as {report}: a file, or a folder of `.xml` files. Failed, erroring and
+//                           skipped tests are not passes
 //   "produces": ["dist"]    folders it writes into: each is emptied before it runs, must then hold
 //                           at least one file, and stays for the later commands. It may lie inside
 //                           a candidate path (generated code), not in or around a protected one.
@@ -49,7 +54,7 @@
 // process and compares its answers.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** Bytes kept of a failed command's output: the end, where failures are. */
@@ -154,6 +159,94 @@ function run([program, ...args]) {
 const holdsFile = (folder) => readdirSync(folder, { withFileTypes: true })
   .some((found) => found.isFile() || (found.isDirectory() && holdsFile(join(folder, found.name))));
 
+// -- JUnit: the XML report most test tools write. check-junit.test.mjs runs this part by itself.
+const NAME = String.raw`[^\s<>/="'&]+`;
+const TAG = new RegExp(String.raw`<(/?)(${NAME})((?:\s+${NAME}\s*=\s*(?:"[^<"]*"|'[^<']*'))*)\s*(/?)>`, 'y');
+const ENTITY = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/;
+const BAD = /^(?:flaky|rerun)?(?:failure|error)$/i;
+
+/**
+ * The test cases of one report that passed and that failed. It reads no more XML than such reports
+ * hold, and throws on anything else: a DOCTYPE, an entity of its own, a report that is cut off.
+ */
+function readJunit(content) {
+  const text = content.replace(/^\ufeff/, '');
+  const open = [];
+  let roots = 0;
+  let passed = 0;
+  let failed = 0;
+  let claimed = false; // a suite says so in its own counts
+  let test; // the open test case: 'passed', 'skipped' or 'failed'
+  const wrong = (what) => { throw new Error(what); };
+  const past = (end, from) => {
+    const at = text.indexOf(end, from);
+    return at < 0 ? wrong('it is cut off') : at + end.length;
+  };
+  const closed = (name) => {
+    if (name !== 'testcase') return;
+    if (test === 'passed') passed += 1;
+    else if (test === 'failed') failed += 1;
+    test = undefined;
+  };
+  for (let at = 0; at < text.length;) {
+    if (text[at] !== '<') {
+      const end = text.indexOf('<', at) < 0 ? text.length : text.indexOf('<', at);
+      const words = text.slice(at, end);
+      if ((open.length === 0 && words.trim() !== '') || ENTITY.test(words)) wrong('it is not XML');
+      at = end;
+    } else if (text.startsWith('<!--', at)) at = past('-->', at + 4);
+    else if (open.length > 0 && text.startsWith('<![CDATA[', at)) at = past(']]>', at + 9);
+    else if (text.startsWith('<?', at)) at = past('?>', at + 2);
+    else {
+      TAG.lastIndex = at;
+      // A DOCTYPE, an ENTITY and a broken tag all end here.
+      const [whole, closing, name, attributes, empty] = TAG.exec(text) ?? wrong('it is not XML, or has a DOCTYPE');
+      at += whole.length;
+      if (closing) {
+        if (attributes || empty || open.pop() !== name) wrong('it is not XML');
+        closed(name);
+        continue;
+      }
+      if (ENTITY.test(attributes)) wrong('it has an entity of its own');
+      const parent = open.at(-1);
+      const said = Object.fromEntries([...attributes.matchAll(new RegExp(String.raw`(${NAME})\s*=\s*["']([^"']*)`, 'g'))]
+        .map((found) => [found[1], found[2]]));
+      if (parent === undefined && (roots++ > 0 || !/^testsuites?$/.test(name))) wrong('it is not a JUnit report');
+      if (name === 'testsuite' || name === 'testsuites') {
+        claimed ||= Number(said.errors ?? 0) !== 0 || Number(said.failures ?? 0) !== 0;
+      } else if (name === 'testcase') {
+        if (parent !== 'testsuite') wrong('it is not a JUnit report');
+        // GoogleTest says so of a test it did not run, without a <skipped> element.
+        test = [said.status, said.result].some((s) => /^(?:notrun|skipped|disabled|suppressed)$/.test(s))
+          ? 'skipped' : 'passed';
+      } else if (BAD.test(name)) {
+        if (test === undefined) failed += 1;
+        else test = 'failed';
+      } else if (name === 'skipped' && parent === 'testcase' && test === 'passed') test = 'skipped';
+      if (empty) closed(name);
+      else open.push(name);
+    }
+  }
+  if (roots !== 1 || open.length > 0) wrong('it is cut off');
+  return { passed, failed: failed || Number(claimed) };
+}
+// -- end of JUnit
+
+/** A report as Jest and Vitest write it, or JUnit XML: one file, or a folder of `.xml` files. */
+function counted(report) {
+  if (!statSync(report).isDirectory()) {
+    const content = readFileSync(report, 'utf8');
+    if (content.trimStart().startsWith('<')) return { success: true, ...readJunit(content) };
+    const { success, numPassedTests, numFailedTests, numFailedTestSuites } = JSON.parse(content);
+    return { success: success === true && !numFailedTestSuites, passed: numPassedTests, failed: numFailedTests };
+  }
+  const files = readdirSync(report).filter((name) => name.endsWith('.xml'));
+  if (files.length === 0) throw new Error('no report in the folder');
+  return files.map((name) => readJunit(readFileSync(join(report, name), 'utf8'))).reduce(
+    (all, one) => ({ success: true, passed: all.passed + one.passed, failed: all.failed + one.failed }),
+    { success: true, passed: 0, failed: 0 });
+}
+
 /** Why a command that ended with 0 still does not count, or null. */
 function unproven(command, report) {
   if (command.produces) {
@@ -162,18 +255,19 @@ function unproven(command, report) {
   }
   if (!command.minPassed) return null;
   try {
-    const { success, numPassedTests, numFailedTests, numFailedTestSuites } = JSON.parse(readFileSync(report, 'utf8'));
-    return success === true && numFailedTests === 0 && !numFailedTestSuites && numPassedTests >= command.minPassed
-      ? null : `reported ${numPassedTests} passed and ${numFailedTests} failed; ${command.minPassed} must pass`;
-  } catch {
-    return 'ended with 0 without writing its test report';
+    const { success, passed, failed } = counted(report);
+    return success && failed === 0 && passed >= command.minPassed
+      ? null : `reported ${passed} passed and ${failed} failed; ${command.minPassed} must pass`;
+  } catch (error) {
+    return error.code === 'ENOENT' ? 'ended with 0 without writing its test report'
+      : `ended with 0 and left a test report that cannot be read (${error.message.slice(0, 200)})`;
   }
 }
 
 async function main() {
   for (const command of check.commands) {
     clear(command);
-    const report = `/tmp/report-${randomUUID()}.json`;
+    const report = `/tmp/report-${randomUUID()}`;
     const { ended, tail } = await run(command.run.map((arg) => arg.replace('{report}', report)));
     const why = ended !== 0 ? `ended with ${ended}` : unproven(command, report);
     if (why !== null) {
