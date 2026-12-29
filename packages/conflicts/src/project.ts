@@ -351,6 +351,18 @@ export class Workspace {
     return hit === undefined ? undefined : this.rel(hit);
   }
 
+  /** Whether `rel` passes on names (`export * from`) from somewhere that cannot be read. */
+  hidesNames(files: Files, rel: string, seen: Set<string> = new Set()): boolean {
+    if (!SOURCE.test(rel) || seen.has(rel)) return false;
+    seen.add(rel);
+    const sf = ts.createSourceFile(rel, this.read(files, rel) ?? "", ts.ScriptTarget.Latest);
+    return sf.statements.some((s) => {
+      if (!ts.isExportDeclaration(s) || s.exportClause || !s.moduleSpecifier || !ts.isStringLiteral(s.moduleSpecifier)) return false;
+      const from = this.target(rel, s.moduleSpecifier.text, files);
+      return from === undefined || this.read(files, from) === null || this.hidesNames(files, from, seen);
+    });
+  }
+
   /**
    * Whether `user` takes `name` from `module`: a named, default or namespace import, a require, or a
    * re-export, directly or through files that pass the name on. A mention in a comment, a property

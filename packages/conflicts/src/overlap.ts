@@ -47,14 +47,12 @@ function scriptKind(fileName: string): ts.ScriptKind {
 }
 
 /**
- * Declaration name → hash of its comment-free printed text. Formatting and comments do not
- * change a hash; any change to the code does. Class members are tracked individually.
+ * Declaration name → its comment-free printed text. Class members are tracked individually.
  */
-export function symbolHashes(fileName: string, text: string): Map<string, string> {
+export function declarations(fileName: string, text: string): Map<string, string> {
   const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKind(fileName));
   const out = new Map<string, string>();
-  const put = (name: string, node: ts.Node) =>
-    out.set(name, hash(printer.printNode(ts.EmitHint.Unspecified, node, sf)));
+  const put = (name: string, node: ts.Node) => out.set(name, printer.printNode(ts.EmitHint.Unspecified, node, sf));
   for (const st of sf.statements) {
     if (ts.isFunctionDeclaration(st) && st.name) put(st.name.text, st);
     else if (ts.isClassDeclaration(st) && st.name) {
@@ -75,6 +73,11 @@ export function symbolHashes(fileName: string, text: string): Map<string, string
     } else if (ts.isExportAssignment(st)) put("default", st);
   }
   return out;
+}
+
+/** Declaration name → hash of that text: formatting and comments do not change it, any code does. */
+export function symbolHashes(fileName: string, text: string): Map<string, string> {
+  return new Map([...declarations(fileName, text)].map(([name, printed]) => [name, hash(printed)]));
 }
 
 /** Symbols both sessions changed (or both added) differently relative to base. */

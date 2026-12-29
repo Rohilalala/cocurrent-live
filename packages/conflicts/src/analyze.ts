@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { adapterFor } from "./languages.js";
-import { mergeText, sameSymbolEdits } from "./overlap.js";
+import { declarations, mergeText, sameSymbolEdits } from "./overlap.js";
 import { diagnosticKey, parses, SOURCE, type Files, type Workspace } from "./project.js";
 
 export interface Overlay {
@@ -54,13 +54,21 @@ export function finding(f: Omit<Finding, "id">): Finding {
   return { id: `cf_${createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 16)}`, ...f };
 }
 
-/** Removed, renamed and changed exports between two surfaces (name → signature). */
-function exportChanges(before: Map<string, string>, after: Map<string, string>): { name: string; change: string; gone?: boolean; renamedTo?: string }[] {
+/**
+ * Removed, renamed and changed exports between two surfaces (name → signature). Renamed only when
+ * exactly one new name has the same body (`sameBody`, by default the same signature).
+ */
+function exportChanges(
+  before: Map<string, string>,
+  after: Map<string, string>,
+  sameBody: (was: string, is: string) => boolean = (was, is) => before.get(was) === after.get(is),
+): { name: string; change: string; gone?: boolean; renamedTo?: string }[] {
   const out: { name: string; change: string; gone?: boolean; renamedTo?: string }[] = [];
   for (const [name, sig] of before) {
     const now = after.get(name);
     if (now === sig) continue;
-    const renamedTo = now === undefined ? [...after].find(([n, s]) => s === sig && !before.has(n))?.[0] : undefined;
+    const same = now === undefined ? [...after.keys()].filter((n) => !before.has(n) && sameBody(name, n)) : [];
+    const renamedTo = same.length === 1 ? same[0] : undefined;
     if (now !== undefined) out.push({ name, change: `changed ${name}: ${sig} → ${now}` });
     else if (renamedTo) out.push({ name, change: `renamed ${name} to ${renamedTo}`, gone: true, renamedTo });
     else out.push({ name, change: `removed export ${name}`, gone: true });
@@ -70,6 +78,14 @@ function exportChanges(before: Map<string, string>, after: Map<string, string>):
 
 const changed = (o: Overlay) => new Set(o.files.keys());
 const liveSources = (o: Overlay) => [...o.files].filter(([r, t]) => t !== null && SOURCE.test(r)).map(([r]) => r);
+
+/** Whether two declarations differ in nothing but the name they declare (and call themselves by). */
+function sameDeclaration(rel: string, before: string, after: string): (was: string, is: string) => boolean {
+  const old = declarations(rel, before);
+  const now = declarations(rel, after);
+  const unnamed = (text: string | undefined, name: string) => text?.replace(new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$&")}(?![\\w$])`, "g"), "_");
+  return (was, is) => old.has(was) && unnamed(old.get(was), was) === unnamed(now.get(is), is);
+}
 
 /**
  * Deterministic conflict analysis of two sessions' in-progress work against one baseline.
@@ -134,7 +150,13 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
       if (users.length === 0) continue;
       const before = ws.exportSurface("base", EMPTY, rel);
       const after = x.files.get(rel) === null ? new Map<string, string>() : ws.exportSurface(`s:${x.session}`, x.files, rel);
-      for (const { name, ...change } of exportChanges(before, after)) {
+      // Names passed on from somewhere that cannot be read may still be there.
+      const hidden = ws.hidesNames(x.files, rel);
+      const theirs = !y.files.has(rel) ? undefined : y.files.get(rel) === null ? new Map<string, string>() : ws.exportSurface(`s:${y.session}`, y.files, rel);
+      const same = sameDeclaration(rel, ws.readBase(rel)!, x.files.get(rel) ?? "");
+      for (const { name, ...change } of exportChanges(before, after, same)) {
+        // Gone from their own copy too: not something one does to the other.
+        if ((change.gone && hidden) || theirs?.has(name) === false || broken(y, rel)) continue;
         for (const user of users) {
           if (broken(y, user) || !ws.usesExport(y.files, user, rel, name)) continue;
           out.push(finding({ layer: "L1", kind: "api_break", severity: "warning", sessions,
@@ -152,7 +174,10 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
       const adapter = adapterFor(rel);
       const before = adapter && !broken(x, rel) ? ws.readBase(rel) : null;
       if (!adapter || before === null) continue;
-      const changes = exportChanges(adapter.exports(rel, before), after === null ? new Map() : adapter.exports(rel, after));
+      let changes = exportChanges(adapter.exports(rel, before), after === null ? new Map() : adapter.exports(rel, after));
+      const own = y.files.get(rel);
+      const theirs = own === undefined ? undefined : own === null ? new Map<string, string>() : adapter.exports(rel, own);
+      changes = broken(y, rel) ? [] : changes.filter((c) => theirs?.has(c.name) !== false);
       if (changes.length === 0) continue;
       for (const [user, text] of y.files) {
         if (text === null || adapterFor(user) !== adapter || broken(y, user)) continue;

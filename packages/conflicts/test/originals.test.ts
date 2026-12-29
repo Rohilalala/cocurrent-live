@@ -124,3 +124,35 @@ describe("Python and Go", () => {
     expect(broken(run(originals, goGone, { "p/p.go": 'package p\n\nimport "ex/u"\n\n// GetUser is gone\nvar X = db.GetUser(u.Other)\n' }))).toEqual([]);
   });
 });
+
+describe("names that are not really gone", () => {
+  const caller = page(`import { getUser } from "./user";\ngetUser("1");\n`);
+
+  it("moved behind an `export *` that cannot be followed: no removal is concluded", () => {
+    expect(broken(run(O, { "src/user.ts": `export * from "./user-impl";\n` }, caller))).toEqual([]);
+    expect(broken(run(O, { "src/user.ts": `export * from "some-package";\n` }, caller))).toEqual([]);
+  });
+
+  it("moved behind an `export *` that can be followed and lacks it: still removed", () => {
+    expect(broken(run(O, { "src/user.ts": `export * from "./impl";\n`, "src/impl.ts": "export const x = 1;\n" }, caller))).toEqual(["getUser@src/page.ts"]);
+  });
+
+  it("the other side removed it from their own copy too: not a clash between them", () => {
+    const both = USER.replace("getUser", "loadUser");
+    expect(broken(run(O, { "src/user.ts": RENAMED }, { "src/user.ts": both, ...caller }))).toEqual([]);
+    expect(broken(run(O, { "src/user.ts": RENAMED }, { "src/user.ts": null, ...caller }))).toEqual([]);
+  });
+
+  const renamedTo = (after: string) => run(O, { "src/user.ts": after }, caller).findings.find((f) => f.cause.gone)?.cause.renamedTo;
+  it("is called renamed only when exactly one new name has the same body", () => {
+    expect(renamedTo(RENAMED)).toBe("fetchUser");
+    expect(renamedTo(USER.replace("function getUser(id: string) {\n  return { id };", "function fetchUser(id: string) {\n  return { id: id.trim() };"))).toBeUndefined();
+    expect(renamedTo(`${RENAMED}\nexport function loadUser(id: string) {\n  return { id };\n}\n`)).toBeUndefined();
+  });
+
+  it("a recursive function keeps its new name", () => {
+    const fact = "export function fact(n: number): number {\n  return n ? n * fact(n - 1) : 1;\n}\n";
+    const r = run({ "src/user.ts": fact }, { "src/user.ts": fact.replaceAll("fact", "factorial") }, page(`import { fact } from "./user";\nfact(1);\n`));
+    expect(r.findings.find((f) => f.cause.gone)?.cause.renamedTo).toBe("factorial");
+  });
+});
