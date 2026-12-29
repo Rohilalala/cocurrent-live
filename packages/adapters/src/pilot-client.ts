@@ -25,6 +25,8 @@ import path from "node:path";
 
 import { serverOrigin } from "@cocurrent/contracts/server-origin";
 
+import { gitFolder } from "./git-folder.js";
+
 /* ------------------------------------------------------------------ origins */
 
 /** Refusal raised by this module. Never carries a credential or a secret. */
@@ -223,6 +225,13 @@ export interface PilotBinding {
   readonly deviceName: string;
   readonly credentialFile: string;
   readonly pairedAt: string;
+  /**
+   * The Git directory of the clone `join` was answered in. Its worktrees share the answer, and a
+   * different clone does not, wherever it lies. Absent for a folder paired with `pair`.
+   */
+  readonly commonDir?: string;
+  /** Set only on an answer: this folder is a worktree using the connection made there. */
+  readonly inheritedFrom?: string;
 }
 
 function bindingsFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -294,14 +303,25 @@ export function bindingForWorkspace(
   env: NodeJS.ProcessEnv = process.env,
 ): PilotBinding | null {
   const root = canonicalRoot(dir);
-  const matches = readBindings(env).filter((binding) => {
+  const bindings = readBindings(env);
+  let here: ReturnType<typeof gitFolder> | undefined;
+  const clone = () => (here === undefined ? (here = gitFolder(root)) : here);
+  const matches = bindings.filter((binding) => {
     const bound = binding.workspaceRoot;
-    return root === bound || root.startsWith(`${bound}${path.sep}`);
+    if (root !== bound && !root.startsWith(`${bound}${path.sep}`)) return false;
+    // Another clone put inside a joined folder has not been accepted.
+    return binding.commonDir === undefined || clone()?.common === binding.commonDir;
   });
-  if (matches.length === 0) return null;
-  return matches.reduce((best, candidate) =>
-    candidate.workspaceRoot.length > best.workspaceRoot.length ? candidate : best,
-  );
+  if (matches.length > 0) {
+    return matches.reduce((best, candidate) =>
+      candidate.workspaceRoot.length > best.workspaceRoot.length ? candidate : best,
+    );
+  }
+  const shared = bindings.find((b) => b.commonDir !== undefined && b.commonDir === clone()?.common);
+  const top = clone()?.top;
+  return shared === undefined || top === undefined
+    ? null
+    : { ...shared, workspaceRoot: top, inheritedFrom: shared.workspaceRoot };
 }
 
 /* -------------------------------------------------------- session-local state */
