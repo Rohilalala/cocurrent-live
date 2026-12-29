@@ -232,6 +232,7 @@ interface Pair {
 interface Participant {
   readonly id: string;
   readonly name: string;
+  readonly state: string;
 }
 
 /** Per file and side: the saved bytes, and whether the file was that person's change. */
@@ -425,7 +426,7 @@ export class CollabConflicts {
   /** Who of the two may still be told or compared: in the room, a member, with a live device. */
   private async eligible(db: Pool | PoolClient, pair: Pair): Promise<Participant[]> {
     const res = await db.query<Participant>(
-      `SELECT p.id, u.display_name AS name
+      `SELECT p.id, u.display_name AS name, p.state
          FROM collab_participants p
          JOIN collab_rooms r ON r.id = p.room_id AND r.state = 'open'
          JOIN pilot_memberships m ON m.id = p.member_id
@@ -544,7 +545,8 @@ export class CollabConflicts {
       if (row === undefined || row.told) return null;
       if (Number(row.left_ms) > 0) return Number(row.left_ms);
       const both = await this.eligible(db, pair);
-      if (both.length < 2) return null;
+      // Work that is finished no longer moves: its list may have expired, and nobody can send one.
+      if (both.length < 2 || both.some((p) => p.state === "finished")) return null;
       const why = WHY[reason] ?? "the comparing service is not working";
       await this.tellBoth(db, pair, both, `cf_${hash([...ids, "cannot"]).slice(0, 16)}`, "cannot_compare", (teammate) =>
         `Cocurrent cannot compare your work with ${quoted(teammate, 40)}'s (${why}). Clashes between you will not be told.`,
@@ -735,6 +737,12 @@ export class CollabConflicts {
           await db.query(
             `UPDATE collab_findings SET unjudged = true, cleared_since = NULL
               WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4`,
+            [...ids, row.key],
+          );
+        } else if (row.announced_at === null && sameBytes(row.sides, now)) {
+          // Held means found by every comparison: this one did not.
+          await db.query(
+            "UPDATE collab_findings SET unjudged = true WHERE room_id = $1 AND participant_a = $2 AND participant_b = $3 AND key = $4",
             [...ids, row.key],
           );
         } else if (!sameBytes(row.sides, now)) {

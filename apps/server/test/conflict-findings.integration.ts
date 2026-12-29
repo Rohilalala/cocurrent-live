@@ -491,6 +491,19 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     expect(await told(r.arjun, r.ws)).toHaveLength(1);
   });
 
+  test("a finding the newest comparison did not find again is not said, whatever the bytes", async () => {
+    const r = await newRoom();
+    const patient = make({ quietMs: 60_000, holdMs: 1_000 });
+    active = patient;
+    await save(r.priya, r.ws, lines(LINES_A));
+    await save(r.arjun, r.ws, lines(LINES_B));
+    comparer = { compare: () => Promise.resolve({ findings: [], unparsed: [], leftOut: [], truncated: false }) };
+    await save(r.arjun, r.ws, { ...lines(LINES_B), "src/x.ts": [null, "export {};\n"] });
+    await sleep(1_500);
+    await patient.idle();
+    expect(await told(r.priya, r.ws)).toEqual([]);
+  });
+
   test("when the finder's answer was cut short, nothing of the pair is cleared", async () => {
     const r = await renamed();
     comparer = { compare: () => Promise.resolve({ findings: [], unparsed: [], leftOut: [], truncated: true }) };
@@ -557,6 +570,17 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     await call(server.origin, r.arjun, "POST", `/rooms/${r.ws}/changes`, { sequence: 1, files: [{ path: "src/user.ts", start: sha(USER) }] });
     for (let i = 0; i < 50 && (await told(r.priya, r.ws)).length === 0; i += 1) await sleep(100);
     expect(await told(r.priya, r.ws)).toEqual([SAME_LINES_PRIYA]);
+  });
+
+  test("nothing is said about not comparing with work that is finished", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(LINES_A));
+    await save(r.arjun, r.ws, lines(USER.replace("return 1;", "return 7;")));
+    await pool.query("UPDATE collab_participants SET state = 'finished', ended_at = now() WHERE room_id = $1 AND device_id = $2", [r.id, r.priya.id]);
+    await pool.query("DELETE FROM collab_changes c USING collab_participants p WHERE p.id = c.participant_id AND p.room_id = $1 AND p.device_id = $2", [r.id, r.priya.id]);
+    active = make({ cannotMs: 0 });
+    await save(r.arjun, r.ws, lines(USER.replace("return 1;", "return 8;")));
+    expect(await told(r.arjun, r.ws)).toEqual([]);
   });
 
   test("three notices for a pair at a time, then one line for the rest", async () => {

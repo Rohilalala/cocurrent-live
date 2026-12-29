@@ -16,6 +16,7 @@ Run `cli.js watch` in a terminal: each analysis prints per-layer timings and new
 - Findings are advisory; nothing here blocks a tool or changes verification.
 - An export change is reported only where the name is imported (`usesExport`, each adapter's `uses`); a comment or another value's member must stay silent, and a changed file that does not parse is listed in `unparsed`, never judged.
 - `module.exports` in a `.js` file has export names only under `module: nodenext`.
+- A removal is concluded only when the name is really gone: not behind an unread `export *` (`hidesNames`), and not when the other side's own copy lacks it too. Renamed only when exactly one new name has the same body.
 - Disk views (`views.ts`) must be returned as real paths: checkers report real paths and macOS `/var` is `/private/var`; mismatched spellings silently disable subtraction.
 - Checker arguments that name repository files are prefixed `./` so a file named like an option is never read as one.
 - Combined checker errors are kept only for files that depend on both sessions' changes; Go also reports imported packages it compiled.
