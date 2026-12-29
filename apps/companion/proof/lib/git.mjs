@@ -18,6 +18,14 @@ function gitEnv(extra) {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
+    // Nothing a repository configures runs, whatever the command: no file monitor, no hook, and no
+    // fetch of a missing object (a partial clone would start its transport).
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: 'core.fsmonitor',
+    GIT_CONFIG_VALUE_0: 'false',
+    GIT_CONFIG_KEY_1: 'core.hooksPath',
+    GIT_CONFIG_VALUE_1: '/dev/null',
+    GIT_NO_LAZY_FETCH: '1',
     ...extra,
   };
 }

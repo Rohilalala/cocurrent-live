@@ -275,7 +275,9 @@ uploaded either, nor are certainly generated folders Git does not know (`__pycac
 A file that cannot be sent (binary, over 1 MB, holding a credential, unreadable, a changed link or
 submodule) no longer stops the save: the rest goes, and the file is named with its reason. A check
 that ran without it reads `incomplete` and lists it, unless `check.json` lists it under `ignored`.
-You are told once in your session. The server then checks everyone's
+You are told once in your session.
+Of a submodule it sees only which commit is checked out: edits inside it that are not committed there
+belong to that other repository and are not watched. The server then checks everyone's
 latest saved work together and reports the result in `cocurrent_status` and on the room page.
 
 ## Reading the states

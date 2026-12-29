@@ -45,7 +45,7 @@
 // this proof only retries the affected file and then refuses. Rescheduling
 // belongs to the future watcher/adapter, and is not implemented here.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { gitBatchBlobs, gitBatchCheck, gitBuffer, gitText, gitTry, splitNul } from './git.mjs';
 
@@ -384,6 +384,24 @@ function headOf(file, size) {
   }
 }
 
+/**
+ * The commit a submodule's folder has checked out: null when nothing is (an empty folder), '' when
+ * it cannot be told. Git is never run inside it (`status` or `diff` would, under the submodule's
+ * own configuration, which can name programs): only `rev-parse HEAD` on its Git folder. So an edit
+ * inside it at the same commit is that repository's and is not seen here.
+ */
+function checkedOut(folder) {
+  try {
+    if (readdirSync(folder).length === 0) return null;
+    const dotGit = path.join(folder, '.git');
+    const gitDir = lstatSync(dotGit).isDirectory() ? dotGit
+      : path.resolve(folder, readFileSync(dotGit, 'utf8').replace(/^gitdir: /, '').trim());
+    return gitText(folder, [`--git-dir=${gitDir}`, 'rev-parse', 'HEAD']);
+  } catch {
+    return '';
+  }
+}
+
 /** Baseline tree of B as a Map<path, {mode, oid}>. */
 function readBaselineTree(root, baseCommit) {
   const out = gitBuffer(root, ['ls-tree', '-r', '-z', '--full-tree', `${baseCommit}^{tree}`]);
@@ -709,10 +727,10 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
 
     // A committed submodule or link cannot be sent; one that is as committed needs no sending.
     if (base && base.mode === '160000') {
-      // Git's own comparison: another commit checked out, or anything edited inside, is a change.
-      const same = gitTry(root, ['--literal-pathspecs', 'diff', '--quiet', '--no-ext-diff',
-        '--ignore-submodules=none', resolvedBase, '--', relPath], { allowed: [0, 1] }).status === 0;
-      if (!same) limit(relPath, 'submodule');
+      const head = leaf === null ? null : leaf.isDirectory() ? checkedOut(path.join(root, relPath)) : '';
+      // With nothing checked out, what the index holds for it is what this save has.
+      const commit = head ?? gitText(root, ['--literal-pathspecs', 'ls-files', '-s', '--', relPath]).split(' ')[1];
+      if (commit !== base.oid) limit(relPath, 'submodule');
       continue;
     }
     if (base && base.mode === '120000') {
