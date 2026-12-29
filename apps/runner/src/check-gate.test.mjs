@@ -780,7 +780,7 @@ describe('what a check that did not pass leaves behind', () => {
       [{}, 'failed', 'the check ended with exit code 1'],
       [{ exitCode: null, termination: 'timeout' }, 'incomplete', 'it ran out of time (the check may take 600 s)'],
       [{ outOfMemory: true }, 'failed', 'it ran out of memory (the check may use 4096 MiB)'],
-      [{ exitCode: null, termination: 'did_not_finish' }, 'incomplete', 'it was stopped before it finished'],
+      [{ exitCode: null, termination: 'killed' }, 'incomplete', 'it was stopped before it finished'],
       [{ exitCode: null, termination: 'cancelled' }, 'cancelled', 'it was stopped before it finished'],
     ]) {
       const result = await resultOf(over);
@@ -877,5 +877,73 @@ describe('what a check that did not pass leaves behind', () => {
     });
     assert.equal(result.status, 'conflict', result.setupReason);
     assert.deepEqual(result.clashes, [{ path: 'lib\\u{202E}', sessions: ['session.a', 'session.b'] }]);
+  });
+});
+
+// The real container runner, with a `docker` of our own first on PATH: no daemon is asked.
+describe('a Docker that drops is not the work\'s result', () => {
+  /** `start` and `inspect` are shell lines; `down` in them makes every later question fail. */
+  async function withDocker({ start, inspect, profile = PROFILE }) {
+    const bin = mkdtempSync(path.join(SCRATCH, 'docker-'));
+    const asked = path.join(bin, 'asked');
+    writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
+echo "$1" >> '${asked}'
+down() { : > '${bin}/down'; }
+[ -e '${bin}/down' ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+case "$1" in
+  info) echo ${profile.limits.platform} ;;
+  image) echo '${profile.limits.platform} {}' ;;
+  create) echo c0ffee ;;
+  start) ${start} ;;
+  inspect) ${inspect} ;;
+  stop|rm) exit 0 ;;
+esac
+`, { mode: 0o755 });
+    const before = process.env.PATH;
+    process.env.PATH = `${bin}:${before}`;
+    try {
+      const { result } = await prepare(BASE, undefined, { profile, options: { profile, containerRunner: undefined } });
+      return { result, asked: readFileSync(asked, 'utf8').split('\n') };
+    } finally {
+      process.env.PATH = before;
+    }
+  }
+
+  for (const [name, docker, said] of [
+    ['the daemon is gone in the middle of a run', { start: 'down; exit 1', inspect: 'exit 1' }, /not answering/],
+    ['a container does not start for Docker\'s own reason',
+      { start: "echo 'Error response from daemon: failed to set up container networking' >&2; exit 1",
+        inspect: "echo 'created 128 false false'" }, /networking/],
+    ['the attach ends while the container still runs', { start: 'exit 1', inspect: "echo 'running 0 true false'" },
+      /running/],
+  ]) {
+    test(`thrown, to be tried again: ${name}`, async () => {
+      await assert.rejects(withDocker(docker), (error) => {
+        assert.match(error.message, /Docker did not run the check to its end/);
+        assert.match(error.message, said);
+        return true;
+      });
+    });
+  }
+
+  test('an image without Node, an exit of the check and its time limit stay results', async () => {
+    const noNode = await withDocker({
+      start: 'echo \'exec: "/usr/local/bin/node": no such file or directory\' >&2; exit 127',
+      inspect: "echo 'created 127 false false'" });
+    assert.equal(noNode.result.status, 'incomplete');
+    assert.match(noNode.result.reason, /no Node/);
+    const ran = await withDocker({ start: 'exit 1', inspect: "echo 'exited 1 false false'" });
+    assert.equal(ran.result.status, 'failed');
+    const slow = { ...PROFILE, limits: { ...PROFILE.limits, timeoutMs: 3_000 } };
+    const late = await withDocker({ start: 'exec sleep 30', inspect: 'exit 1', profile: slow });
+    assert.equal(late.result.status, 'incomplete');
+    assert.match(late.result.reason, /ran out of time/);
+    assert.ok(late.asked.includes('rm'));
+  });
+
+  test('a time limit reached while Docker answers nothing is Docker\'s fault', async () => {
+    const slow = { ...PROFILE, limits: { ...PROFILE.limits, timeoutMs: 3_000 } };
+    await assert.rejects(withDocker({ start: 'down; exec sleep 30', inspect: 'exit 1', profile: slow }),
+      /Docker did not run the check to its end/);
   });
 });

@@ -773,10 +773,17 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   const inspected = await docker(['inspect', '-f',
     '{{.State.Status}} {{.State.ExitCode}} {{.State.Running}} {{.State.OOMKilled}}', containerId], 8000);
   const [state, rawExit, rawRunning, rawOutOfMemory] = inspected.stdout.toString('utf8').trim().split(' ');
-  if (termination === null && state !== 'exited') {
-    // Never started, and Docker names the program: the image holds no Node where it is run from.
-    termination = state === 'created' && attached.stderr.includes('exec: "/usr/local/bin/node"')
-      ? NO_NODE : 'did_not_finish';
+  // Never started, and Docker names the program: the image holds no Node where it is run from.
+  if (termination === null && state === 'created' && attached.stderr.includes('exec: "/usr/local/bin/node"')) {
+    termination = NO_NODE;
+  }
+  // Anything else that did not end by itself, by its limits or by being cancelled is Docker's doing,
+  // as is a time limit reached while Docker answers nothing: no result of this work.
+  if ((termination === null && state !== 'exited')
+      || (termination === 'timeout' && (await docker(['info'])).status !== 0)) {
+    await docker(['rm', '-f', containerId], 15_000);
+    throw new Error(`Docker did not run the check to its end (${inspected.status === 0 ? `the container is ${state}`
+      : 'Docker is not answering'}): ${attached.stderr.toString('utf8').slice(0, 2000)}`);
   }
   const exitCode = termination === null && inspected.status === 0
     ? Number.parseInt(rawExit ?? '', 10) : null;
