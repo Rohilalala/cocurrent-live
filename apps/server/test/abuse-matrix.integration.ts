@@ -34,7 +34,7 @@ import {
  * symlinks, gitlinks, case/normalization aliasing and size limits (apps/runner/src/materialize-*);
  * container network, mounts, credentials, memory and deadline kill (PR #12, CC-006); static-file
  * containment (PR #12); the trusted-harness tampering rows (apps/runner/src/abuse-checks.docker.mjs);
- * request deadlines against the built entry point (abuse-deadline.e2e.ts, about 75 s).
+ * request deadlines against the built entry point (pilot-serve-verification.e2e.ts).
  */
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
