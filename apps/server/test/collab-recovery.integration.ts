@@ -5,7 +5,7 @@ import { signManifest } from "@cocurrent/contracts";
 import { recordSessionOutput } from "../src/collab/delivery.js";
 import { pruneEvents, readEventPage } from "../src/collab/events.js";
 import { withRoomLock } from "../src/collab/rooms.js";
-import { approveCheckProfile, proposeCheckProfile } from "../src/collab/spec.js";
+import { approveConfiguredCheck } from "../src/collab/spec.js";
 import type { DeviceActor } from "../src/pilot/auth.js";
 import { credentialDigest } from "../src/pilot/crypto.js";
 import { createPool } from "../src/pool.js";
@@ -165,15 +165,10 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
     if (address === null || typeof address === "string") throw new Error("no port");
     origin = `http://127.0.0.1:${String(address.port)}`;
     const lead = { kind: "user", userId: fx.ids.approver } as const;
-    const proposed = await proposeCheckProfile(pool, lead, {
-      pilotProjectId: fx.billing,
-      profile: DEMO_PROFILE,
-    });
     profileId = (
-      await approveCheckProfile(pool, lead, {
+      await approveConfiguredCheck(pool, lead, {
         pilotProjectId: fx.billing,
-        profileId: proposed.profileId,
-        expectedDigest: proposed.profileDigest,
+        profile: DEMO_PROFILE as unknown as CheckProfile,
       })
     ).profileId;
   }, 60_000);

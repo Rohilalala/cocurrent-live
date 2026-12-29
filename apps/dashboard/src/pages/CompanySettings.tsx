@@ -1,7 +1,7 @@
-import { CustomerSupportIcon, Settings01Icon } from "@hugeicons/core-free-icons";
+import { CustomerSupportIcon, Folder01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { useCallback } from "react";
 import { api } from "../api.js";
-import { day } from "../format.js";
+import { day, storageSize } from "../format.js";
 import { PageHead } from "../shell/Header.js";
 import type { Company, OperatorAction, ProjectSettings, SettingsView } from "../types.js";
 import { useApi } from "../useApi.js";
@@ -92,9 +92,50 @@ export function CompanySettings({ company }: { company: Company }) {
           key={`history-${load.state === "ready" ? String(load.data.revision) : ""}`}
           url={url}
         />
+        {company.role === "admin" && <Storage companyId={company.id} />}
         {company.role === "admin" && <SupportActions companyId={company.id} />}
       </div>
     </>
+  );
+}
+
+/** How much of the company's storage is used (CC-027), with a warning near and at the limit. */
+function Storage({ companyId }: { companyId: string }) {
+  const load = useApi<{ usedBytes: number; limitBytes: number }>(`/companies/${companyId}/storage`);
+  return (
+    <>
+      <SectionHead icon={Folder01Icon}>Storage</SectionHead>
+      {load.state === "loading" && <Loading />}
+      {load.state === "error" && <ErrorState error={load.error} onRetry={load.reload} />}
+      {load.state === "ready" && <StorageUsed {...load.data} />}
+    </>
+  );
+}
+
+export function StorageUsed({ usedBytes, limitBytes }: { usedBytes: number; limitBytes: number }) {
+  // A save is refused once it no longer fits, a little before the number reaches the limit.
+  const share = usedBytes / limitBytes;
+  return (
+    <section className="card">
+      <p className="empty-row">
+        Storage: {storageSize(usedBytes)} of {storageSize(limitBytes)} used by saved work and
+        uploaded files.
+      </p>
+      {share >= 0.95 ? (
+        <p className="empty-row error-text">
+          Storage is full or almost full. Saves and uploads that don't fit are refused, and rooms
+          leave that work out. Ask whoever runs your Cocurrent server to free space or raise the
+          limit.
+        </p>
+      ) : (
+        share >= 0.8 && (
+          <p className="empty-row error-text">
+            Storage is getting full. Ask whoever runs your Cocurrent server to free space or raise
+            the limit before saves and uploads are refused.
+          </p>
+        )
+      )}
+    </section>
   );
 }
 

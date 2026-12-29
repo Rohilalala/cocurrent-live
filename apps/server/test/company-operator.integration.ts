@@ -51,10 +51,26 @@ describe.skipIf(DATABASE_URL === "")("the operator console", () => {
     const res = await fx.get("operator", "/operator/companies");
     expect(res.status, JSON.stringify(res.json)).toBe(200);
     const north = (res.json.data.companies as Record<string, any>[]).find((c) => c.id === fx.north);
-    expect(north).toMatchObject({ members: 6, projects: 2 });
+    // An aggregate only (D4): what is stored, against the limit.
+    expect(north).toMatchObject({
+      members: 6,
+      projects: 2,
+      storageBytes: 0,
+      storageLimitBytes: 5 * 1024 ** 3,
+    });
     expect(north?.admins).toEqual([expect.objectContaining({ id: fx.ids.admin })]);
     expect(Object.keys(north ?? {}).toSorted()).toEqual(
-      ["admins", "devices", "id", "lastActivityAt", "members", "name", "projects"].toSorted(),
+      [
+        "admins",
+        "devices",
+        "id",
+        "lastActivityAt",
+        "members",
+        "name",
+        "projects",
+        "storageBytes",
+        "storageLimitBytes",
+      ].toSorted(),
     );
     for (const who of ["admin", "pm", "outsider"] as const) {
       expect([who, (await fx.get(who, "/operator/companies")).status]).toEqual([who, 404]);

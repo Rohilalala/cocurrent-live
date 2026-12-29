@@ -49,6 +49,9 @@ const FINAL_REFUSALS = new Set([
 /** A capture that failed through a fault is taken again after this, doubling until the 30 s sweep. */
 const RECAPTURE_MS = 2_000;
 const SWEEP_MS = 30_000;
+/** A save the server has no room for is offered again no sooner than this: each try re-sends
+ * its files. The server names the same time in Retry-After. */
+const STORAGE_RETRY_MS = 30_000;
 // `wireId.participant` (server collab/participants.ts): `pt.` plus the row's UUID.
 const PARTICIPANT_ID = /^pt\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Capture failures that say something about the source: trying again changes nothing by itself. */
@@ -98,6 +101,7 @@ function unchangedFrom(previous, manifest) {
  * @param {string} o.worktree  the bound worktree: the only participant path this process opens
  * @param {string} o.stateDir  private per-binding state, outside the worktree and Git
  * @param {(event: string, fields: object) => void} [o.log]
+ * @param {number} [o.storageRetryMs]  the wait before a save refused for lack of room goes again
  */
 export async function runCompanion({
   origin, credential, roomId, worktree, stateDir,
@@ -106,6 +110,7 @@ export async function runCompanion({
   pageLimit = DEFAULT_CADENCE.pageLimit,
   log = () => {},
   fetchImpl,
+  storageRetryMs = STORAGE_RETRY_MS,
 }) {
   const transport = createTransport({ origin, credential, ...(fetchImpl ? { fetchImpl } : {}) });
 
@@ -202,6 +207,22 @@ export async function runCompanion({
 
   const blobsDirOf = () => path.join(realpathSync(stateDir), 'blobs');
   const isPending = (sequence) => store.pending().some((p) => p.sequence === sequence);
+  // The manifest the server had no room for, until when it waits, and what was last said.
+  let noRoom = null;
+  let noRoomSaid = null;
+  /** An answer that leaves the manifest pending. A full store is said once, in plain words. */
+  function waits(manifest, answer) {
+    if (answer.status !== 507) return;
+    const reason = refusalReason(answer);
+    noRoom = { sequence: manifest.sequence, until: performance.now() + storageRetryMs };
+    if (noRoomSaid === reason) return;
+    noRoomSaid = reason;
+    log('storage_full', {
+      sequence: manifest.sequence,
+      reason,
+      message: `Your latest save has not reached the room: ${answer.body?.error?.message ?? 'the server has no room for it'}. It stays on this computer and is sent by itself once there is room; you do not need to save again.`,
+    });
+  }
 
   /** Upload one prepared manifest; only the server's answer settles it. It gives up, between
    * requests, once a newer capture has superseded it. */
@@ -215,14 +236,16 @@ export async function runCompanion({
           throw new CompanionRefusal('LOCAL_BLOB_CORRUPT', `local blob ${entry.sha256} does not match`);
         }
         const put = await transport.putBlob(roomId, entry.sha256, bytes);
-        if (verdict(put) === 'fault') return;
+        if (verdict(put) === 'fault') return waits(manifest, put);
         if (verdict(put) === 'refused') return refused(manifest, put, RECORDED_BLOB, 'blob_refused');
       }
       if (!isPending(manifest.sequence)) return;
       const answer = await transport.postSnapshot(roomId, manifest);
-      if (verdict(answer) === 'fault') return;
+      if (verdict(answer) === 'fault') return waits(manifest, answer);
       if (verdict(answer) === 'refused') return refused(manifest, answer, RECORDED_SNAPSHOT, 'snapshot_refused');
       store.settle(manifest.sequence, 'accepted', answer.body.data);
+      noRoom = null;
+      noRoomSaid = null;
       block.accepted(manifest.sequence);
       refusedContent = null;
       // The admission cleared any block the server recorded, and the server dropped a reason this
@@ -304,6 +327,8 @@ export async function runCompanion({
         }
         const newest = pending.at(-1);
         if (newest === undefined || newest.sequence <= tried) break;
+        // A newer save is tried at once; the same one waits.
+        if (noRoom?.sequence === newest.sequence && performance.now() < noRoom.until) break;
         tried = newest.sequence;
         // Only the newest state is worth delivering.
         store.supersede(newest.sequence);

@@ -1,3 +1,4 @@
+import type { RoomChecks } from "../collab/checks.js";
 import { notDeleted } from "../pilot/auth.js";
 import type { Pool } from "pg";
 import { ROOM_COLUMNS, inSnapshot, type RoomRow } from "../collab/participants.js";
@@ -24,6 +25,8 @@ const SHOWN = [
   "note.published",
   "note.retired",
   "room.opened",
+  "room.pinned",
+  "check_profile.approved",
   "room.closed",
   "room.participant_released",
   "member.added",
@@ -34,7 +37,11 @@ const SHOWN = [
   "project.created",
 ];
 
-export async function overviewPulse(pool: Pool, access: Access, runnerReady: boolean) {
+export async function overviewPulse(
+  pool: Pool,
+  access: Access,
+  checks: Pick<RoomChecks, "configured"> | undefined,
+) {
   const projectId = access.projectId;
   const userId = access.actor.userId;
   const counts = await pool.query<{ pending: number; requests: number; unread: number }>(
@@ -63,8 +70,8 @@ export async function overviewPulse(pool: Pool, access: Access, runnerReady: boo
     );
     const out = [];
     for (const room of open.rows.slice(0, ROOMS_SHOWN)) {
-      // The verdict the room's own page reads (rooms.ts): the same view and the same runner.
-      const view = await roomVerificationView(db, room, runnerReady);
+      // The verdict the room's own page reads (rooms.ts): the same view and the same checks.
+      const view = await roomVerificationView(db, room, checks);
       out.push({ id: room.id, title: room.title, verification: view.verification.state });
     }
     return { rooms: out, more: open.rows.length > ROOMS_SHOWN };

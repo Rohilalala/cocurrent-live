@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { observeParticipantState } from "../../../companion/proof/lib/preserve.mjs";
 // @ts-expect-error -- plain ESM helper without declarations.
 import { resolveWorktree } from "../../../companion/proof/lib/worktree.mjs";
-import { readCollabRunnerConfig, type CollabRunnerConfig } from "../../src/collab/verification.js";
+import { readChecksFile, type CheckEntry } from "../../src/collab/checks.js";
 import { DEMO_PROFILE, ROOT } from "./m4-fixture.js";
 
 /**
@@ -60,15 +60,21 @@ export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve
 export interface Operator {
   readonly baseline: string;
   readonly base: string;
-  readonly config: CollabRunnerConfig;
+  readonly config: CheckEntry;
+  /** The checks file (one entry, for `pilotProjectId`). */
+  readonly configFile: string;
 }
 
 /**
  * The operator's side: the trusted harness, the baseline repository and the runner configuration
- * (read back through `readCollabRunnerConfig`). `note` makes an unrelated baseline with other
+ * (read back through `readChecksFile`). `note` makes an unrelated baseline with other
  * content, so its commit cannot coincide with the real one.
  */
-export function buildOperator(note = ""): Operator {
+export function buildOperator(
+  note = "",
+  pilotProjectId = "00000000-0000-4000-8000-000000000000",
+  profileId?: string,
+): Operator {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cc-m4-operator-")));
   const trustedRoot = join(root, "trusted");
   const trustedInventory = [];
@@ -104,16 +110,22 @@ export function buildOperator(note = ""): Operator {
   const configFile = join(root, "runner-config.json");
   writeFileSync(
     configFile,
-    JSON.stringify({
-      baselineRepository: baseline,
-      trustedRoot,
-      trustedInventory,
-      privateRoot: join(root, "private"),
-      imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
-      profile: DEMO_PROFILE,
-    }),
+    JSON.stringify([
+      {
+        pilotProjectId,
+        baselineRef: "refs/heads/main",
+        baselineRepository: baseline,
+        trustedRoot,
+        trustedInventory,
+        privateRoot: join(root, "private"),
+        imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
+        // Another profileId is another digest: a check nobody has approved yet.
+      profile: profileId === undefined ? DEMO_PROFILE : { ...DEMO_PROFILE, profileId },
+      },
+    ]),
   );
-  return { baseline, base, config: readCollabRunnerConfig(configFile) };
+  const [config] = readChecksFile(configFile);
+  return { baseline, base, config: config as CheckEntry, configFile };
 }
 
 /** The participant's observed HEAD, refs, private index bytes and files (preserve.mjs). */

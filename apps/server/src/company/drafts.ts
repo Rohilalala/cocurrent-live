@@ -27,6 +27,7 @@ import {
   requireUuid,
   type PilotDeps,
 } from "../pilot/routes.js";
+import { onDisk, type Settle, type Storage } from "../pilot/storage.js";
 import { can, type Access, type Action } from "./access.js";
 import { projectAccess, specError } from "./routes.js";
 import { knowledgeStatus } from "./knowledge.js";
@@ -191,6 +192,27 @@ function requireKinds(access: Access, kinds: readonly string[]): void {
   }
 }
 
+/**
+ * One text of a record goes into agents' context, where more than this is no use; it had no limit,
+ * so one record could put megabytes into every copy of the graph (CC-027).
+ */
+export const MAX_RECORD_FIELD_BYTES = 32 * 1024;
+
+/** `depth`: a record is a node or edge, its `details` or a list; the schema refuses deeper ones. */
+function requireShortTexts(value: unknown, field: string, depth = 3): void {
+  if (typeof value === "string") {
+    if (Buffer.byteLength(value) > MAX_RECORD_FIELD_BYTES) {
+      throw invalid(
+        `a record's ${field} is at most 32 KiB; shorten it, or move the long text to a reference document`,
+      );
+    }
+  } else if (typeof value === "object" && value !== null && depth > 0) {
+    for (const [key, inner] of Object.entries(value)) {
+      requireShortTexts(inner, Array.isArray(value) ? field : key, depth - 1);
+    }
+  }
+}
+
 /** A schema-valid graph within the size bound, or INVALID_INPUT naming what is wrong. */
 export function checkGraph(graph: RequirementsGraph): void {
   const shape = validateRequirementsGraph(graph);
@@ -239,7 +261,11 @@ export function principalOf(access: Access): SpecPrincipal {
     : { kind: "user", userId: a.userId };
 }
 
-export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void {
+export function registerDraftRoutes(
+  app: FastifyInstance,
+  deps: PilotDeps,
+  storage: Storage,
+): void {
   const { pool } = deps;
 
   /**
@@ -405,6 +431,8 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
       ) {
         throw invalid("edges must be this record's outgoing edges");
       }
+      requireShortTexts(node, "text");
+      requireShortTexts(edges, "relation");
       return ok(
         reply,
         await edit(access, req.params.draftId, version, (graph) => {
@@ -475,9 +503,17 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         throw invalid(`a document is at most ${String(MAX_DOCUMENT_BYTES)} bytes`);
       if (!isSafePath(path)) throw invalid("path must be a relative repository path");
       const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
-      return ok(
-        reply,
-        await edit(access, req.params.draftId, version, async (graph, db) => {
+      // Documents are never removed, so they count against the company's storage (CC-027).
+      const take = await storage.admit(access.projectId, onDisk(bytes));
+      let settle: Settle | undefined;
+      let stored = false;
+      try {
+        const view = await edit(access, req.params.draftId, version, async (graph, db) => {
+          const held = await db.query(
+            "SELECT 1 FROM collab_spec_documents WHERE pilot_project_id = $1 AND sha256 = $2",
+            [access.projectId, sha256],
+          );
+          if (held.rowCount === 0) settle = take();
           // Content-addressed and immutable: the same text is the same row.
           await db.query(
             `INSERT INTO collab_spec_documents (pilot_project_id, sha256, content, byte_size, created_by)
@@ -489,8 +525,12 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
             ? graph.sources.map((s) => (s.id === sourceId ? entry : s))
             : [...graph.sources, entry];
           return [];
-        }),
-      );
+        });
+        stored = true;
+        return ok(reply, view);
+      } finally {
+        settle?.(stored);
+      }
     },
   );
 

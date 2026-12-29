@@ -48,6 +48,7 @@ import {
   validateUpload,
   writeStoredFile,
 } from "./files.js";
+import { onDisk, type Storage } from "./storage.js";
 import {
   type PilotDeps,
   bodyObject,
@@ -525,7 +526,11 @@ export async function bumpRevision(
   return next;
 }
 
-export function registerProjectRoutes(app: FastifyInstance, deps: PilotDeps): void {
+export function registerProjectRoutes(
+  app: FastifyInstance,
+  deps: PilotDeps,
+  storage: Storage,
+): void {
   const { pool } = deps;
   registerContextRoutes(app, deps);
   registerSessionRoutes(app, deps);
@@ -654,7 +659,7 @@ export function registerProjectRoutes(app: FastifyInstance, deps: PilotDeps): vo
 
   registerKnowledgeRoutes(app, deps);
   registerNoteRoutes(app, deps);
-  registerFileRoutes(app, deps);
+  registerFileRoutes(app, deps, storage);
   registerProposalRoutes(app, deps);
 }
 
@@ -1661,7 +1666,7 @@ function visibleArgs(projectId: string, actor: ProjectActor): unknown[] {
   return [projectId, actor.userId, actor.isProductAdmin, actor.access.membership?.taskRole ?? ""];
 }
 
-function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
+function registerFileRoutes(app: FastifyInstance, deps: PilotDeps, storage: Storage): void {
   const { pool, config } = deps;
 
   app.get<{ Params: { projectId: string } }>("/projects/:projectId/files", async (req, reply) => {
@@ -1833,25 +1838,33 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
         // Server-generated storage name; nothing from the request influences a
         // path, so traversal is impossible rather than merely filtered.
         const storageName = newStorageName();
-        await writeStoredFile(config.dataDir, storageName, upload.bytes);
-
+        const bytesOnDisk = onDisk(upload.bytes.byteLength);
+        const settle = (await storage.admit(projectId, bytesOnDisk))();
         const fileId = randomUUID();
-        await pool.query(
-          `INSERT INTO pilot_files
-             (id, project_id, filename, media_type, byte_size, sha256, storage_name,
-              visibility, uploader_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'private', $8)`,
-          [
-            fileId,
-            projectId,
-            upload.filename,
-            upload.mediaType,
-            upload.bytes.byteLength,
-            upload.sha256,
-            storageName,
-            actor.userId,
-          ],
-        );
+        // Counted when the row is written: the count reads rows, not this directory.
+        let stored = false;
+        try {
+          await writeStoredFile(config.dataDir, storageName, upload.bytes);
+          await pool.query(
+            `INSERT INTO pilot_files
+               (id, project_id, filename, media_type, byte_size, sha256, storage_name,
+                visibility, uploader_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'private', $8)`,
+            [
+              fileId,
+              projectId,
+              upload.filename,
+              upload.mediaType,
+              upload.bytes.byteLength,
+              upload.sha256,
+              storageName,
+              actor.userId,
+            ],
+          );
+          stored = true;
+        } finally {
+          settle(stored);
+        }
         await recordActivity(pool, {
           projectId,
           action: "file.uploaded",

@@ -131,4 +131,15 @@ describe.skipIf(DATABASE_URL === "")("settings at four levels", () => {
     ).toBe(400);
     expect((await fx.get("engineer", mine)).json.data.effective).toEqual({ theme: "dark" });
   });
+
+  test("company storage: an admin reads used and limit; nobody else does (CC-027)", async () => {
+    const url = `/companies/${fx.north}/storage`;
+    const read = await fx.get("admin", url);
+    expect(read.status, JSON.stringify(read.json)).toBe(200);
+    expect(read.json.data).toEqual({ usedBytes: 0, limitBytes: 5 * 1024 ** 3 });
+    for (const who of ["pm", "engineer", "viewer"] as const) {
+      expect([who, (await fx.get(who, url)).status]).toEqual([who, 403]);
+    }
+    expect((await fx.get("outsider", url)).status).toBe(404);
+  });
 });

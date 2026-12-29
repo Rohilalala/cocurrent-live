@@ -79,7 +79,7 @@ Every table and view the migrations create, in migration order. "Indefinite" mea
 | `collab_project_leads` | Current designated approver per project (ID) | `company/approver.ts` | 8 modules | Row replaced or deleted (`approver.ts:49`, `:137`); history in `collab_lead_appointments` | Keep | No (decides what the lead may read) |
 | `collab_spec_proposals` | Proposed graph JSONB, source manifest, digest, rejection reason (CTX, AUD) | `collab/spec.ts` | `collab/spec.ts`, `company/review.ts`, `company/overview.ts`, `company/threads.ts` | Indefinite; a trigger forbids delete (0009) | P-FND: retained | Pull (`cocurrent_spec_review`) |
 | `collab_spec_revisions` | Approved graph JSONB, approver, approval surface/session (CTX, AUD) | `collab/spec.ts` | `collab/spec.ts`, `company/*` | Indefinite; trigger forbids update and delete | P-FND: retained | Push (active revision), pull (`cocurrent_collections`, `cocurrent_record`) |
-| `collab_check_profiles` | Check commands, limits, approval (VER) | `collab/spec.ts` | `collab/spec.ts`, `collab/verification.ts` | Indefinite; trigger forbids delete | Keep | No |
+| `collab_check_profiles` | Check commands, limits, approval (VER) | `collab/spec.ts` | `collab/spec.ts`, `collab/verification.ts`, `company/checks.ts`, `company/rooms.ts` | Indefinite; trigger forbids delete | Keep | No |
 | `collab_participants` | Device-to-room binding, state, heartbeat (ID, EVT) | `collab/*` | 11 modules | Indefinite; finish/leave is a state | Keep while room exists | Push |
 | `collab_intent_requests` | Every define/change/resume/transfer request JSONB and outcome (CTX, AUD) | `collab/intents.ts`, `collab/handoff.ts` | `collab/intents.ts`, `company/rooms.ts` | Indefinite | P-FND: audit retained | Pull: latest request per participant (`collab/intents.ts:878`) |
 | `collab_intents` | Effective scope: tasks, contracts, planned paths, interfaces, 2,000-char summary (CTX) | `collab/intents.ts`, `collab/handoff.ts` | 6 modules | Indefinite (one row per participant) | Keep while room exists | Push |
@@ -196,17 +196,17 @@ All under `COCURRENT_PILOT_DATA_DIR` (absolute path required, `pilot/config.ts`;
 
 ### 3.1 Uploaded files
 
-`<dataDir>/files/<uuid>.bin`, mode 0600 in a 0700 directory (`pilot/files.ts:113-134`). Plain text, Markdown or JSON, at most 256 KiB each (`PILOT_FILE_LIMITS`). Written by `POST /projects/:id/files`; read by the download route, `cocurrent_pilot_file` and the context builder. **No delete path.** A file row and its bytes live forever. No aggregate quota.
+`<dataDir>/files/<uuid>.bin`, mode 0600 in a 0700 directory (`pilot/files.ts:113-134`). Plain text, Markdown or JSON, at most 256 KiB each (`PILOT_FILE_LIMITS`). Written by `POST /projects/:id/files`; read by the download route, `cocurrent_pilot_file` and the context builder. **No delete path.** A file row and its bytes live forever. They count against the company's storage limit (docs/SECURITY.md "Storage limits").
 
 ### 3.2 Room blob store (CR-06)
 
 `<dataDir>/collab/<room project id>/blobs/<sha256>` (`collab/transport.ts:56`). Written by `PUT /rooms/:roomId/blobs/:sha256` (`transport.ts:347-366`) through `storeBlob` (`transport.ts:108`): exclusive create, 0600, 1 MiB per body (`MAX_BLOB_BYTES`, `transport.ts:41`). Each blob is a saved source file (SRC). It is written **before** any manifest references it. The 20 MiB overlay cap (`MAX_OVERLAY_BYTES`) applies to one snapshot, not to the store. Read by snapshot admission, the runner (through `session_snapshots.blobs_dir`) and the handoff checkpoint route (`collab/handoff.ts:1174`).
 
-Current retention: **collected only by the operator expiry** (§7b): a blob no kept manifest of the room names, once the file is older than the period. A re-upload of a stored blob refreshes its age. Nothing runs by itself, and the store has no per-project, per-device or aggregate quota. This matches CR-06 (engineering-library `05-review/CODE-REVIEW.md`). One correction to CR-06's wording: "existing event pruning" refers to `pruneEvents`, a function only tests call; no running job prunes events either.
+Current retention: **collected only by the operator expiry** (§7b): a blob no kept manifest of the room names, once the file is older than the period. A re-upload of a stored blob refreshes its age. Nothing runs by itself. The store counts against the company's storage limit and the server's disk floor (docs/SECURITY.md "Storage limits"). Retention matches CR-06 (engineering-library `05-review/CODE-REVIEW.md`). One correction to CR-06's wording: "existing event pruning" refers to `pruneEvents`, a function only tests call; no running job prunes events either.
 
 ### 3.3 Runner private area (when a runner is configured)
 
-`<privateRoot>/<attemptId>-<random id>/`, one per run (`collab/verification.ts:1136`), holds `private.git` (a private Git object store with the imported baseline and one commit per admitted snapshot, `apps/runner/src/demo-runner.ts`), `admit-<n>.index` files and `candidate-<attemptId>/`, the materialized candidate tree (up to 2,000 files and 64 MiB). Containers are removed after each run (`docker rm -f`). **The whole run directory is removed when the run ends, however it ends** (`verification.ts:1158`; `test/operability.integration.ts`). That is best effort: a failed removal is ignored, and a process killed mid-run leaves the directory, which nothing collects later. `baselineRepository` and `trustedRoot` are operator inputs, read only.
+`<privateRoot>/<attemptId>-<random id>/`, one per run (`collab/checks.ts` `run`), holds `private.git` (a private Git object store with the imported baseline and one commit per admitted snapshot, `apps/runner/src/demo-runner.ts`), `admit-<n>.index` files and `candidate-<attemptId>/`, the materialized candidate tree (up to 2,000 files and 64 MiB). Containers are removed after each run (`docker rm -f`). **The whole run directory is removed when the run ends, however it ends** (`collab/checks.ts`; `test/operability.integration.ts`). That is best effort: a failed removal is ignored, and a process killed mid-run leaves the directory, which nothing collects later. `baselineRepository` and `trustedRoot` are operator inputs, read only.
 
 `pilot-serve-cli.ts` wires the runner when `COCURRENT_COLLAB_RUNNER_CONFIG` names a config, and must otherwise be told `COCURRENT_COLLAB_VERIFICATION=off`. `infra/compose.product.yaml` and `infra/compose.staging.yaml` set it off, so on those stacks nothing is run and this area does not exist.
 
@@ -322,8 +322,8 @@ Room events, uploads, notes, messages, attempts, jobs and selections are never r
 
 | # | Gap (current code) | Store | Owner decision needed |
 |---|---|---|---|
-| G1 | Room blobs are collected only when an operator runs the expiry, and have no aggregate quota (CR-06) | §3.2 | D1, D3 |
-| G2 | Uploaded files and their rows are never deleted; no quota | §3.1, `pilot_files` | D1, D2 |
+| G1 | Room blobs are collected only when an operator runs the expiry (CR-06; bounded by the company storage limit) | §3.2 | D1, D3 |
+| G2 | Uploaded files and their rows are never deleted (bounded by the company storage limit). Drafts, threads, notes and other written text have no per-company limit; the disk floor stops them (docs/SECURITY.md "Storage limits") | §3.1, `pilot_files` | D1, D2 |
 | G3 | Event pruning exists only as a function; no job calls it, so `collab_events` grows forever | `collab_events` | D1 (event days) |
 | G4 | Expired rows (sessions, device pairings, request ledger, rate-limit buckets) are purged only when an operator runs the expiry | §2.2, §2.3 | D4 (purge cadence; low risk, no customer content) |
 | G5 | A runner run directory left by a failed removal or a killed process is never collected | §3.3 | D3 |

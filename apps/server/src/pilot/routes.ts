@@ -40,6 +40,7 @@ import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js"
 import { registerProjectRoutes } from "./project-routes.js";
 import { RETRY_AFTER_SECONDS, capHeavyRequests } from "./inflight.js";
 import { databaseBusy } from "../pool.js";
+import { STORAGE_RETRY_AFTER_SECONDS, createStorage, serverFull, type Storage } from "./storage.js";
 import { registerCollabOperations } from "../collab/operations.js";
 import type { JoinPolicy } from "../collab/participants.js";
 import { registerCollabDelivery } from "../collab/delivery.js";
@@ -56,11 +57,46 @@ import { registerDraftRoutes } from "../company/drafts.js";
 import { registerKnowledgeImport } from "../company/knowledge.js";
 import { registerReviewRoutes } from "../company/review.js";
 import { registerRoomRoutes } from "../company/rooms.js";
+import { registerCheckRoutes } from "../company/checks.js";
 import { registerShareRoutes } from "../company/sharing.js";
 import { registerThreadRoutes } from "../company/threads.js";
 import { registerCompanyRoutes } from "../company/routes.js";
 import type { CollabVerification } from "../collab/verification.js";
 import { rollback } from "../pool.js";
+
+/**
+ * The writes still taken with the disk below its floor (storage.ts). Refusal is the default: a new
+ * route waits until it is listed here. Listed is only what frees space, keeps people in control, or
+ * keeps running work honest a few bytes at a time. Blob and snapshot posts check for themselves,
+ * since what is already stored must still pass.
+ */
+const KEPT_BELOW_FLOOR = new Set(
+  [
+    "POST /auth/login",
+    "POST /auth/logout",
+    "POST /participants/heartbeat",
+    "POST /rooms/:roomId/receipts",
+    "POST /operations/:operation",
+    "PUT /rooms/:roomId/blobs/:sha256",
+    "POST /rooms/:roomId/snapshots",
+    "POST /devices/:id/revoke",
+    "PATCH /companies/:companyId/members/:userId",
+    "DELETE /companies/:companyId/members/:userId",
+    "PATCH /projects/:projectId/members/:memberId",
+    "DELETE /projects/:projectId/members/:memberId",
+    "DELETE /companies/:companyId/teams/:teamId",
+    "DELETE /companies/:companyId/teams/:teamId/managers/:userId",
+    "DELETE /projects/:projectId/drafts/:draftId/records/:recordId",
+    "POST /projects/:projectId/rooms/:roomId/close",
+    "POST /projects/:projectId/rooms/:roomId/participants/:participantId/release",
+    "POST /operator/companies/:companyId/admins",
+    "POST /operator/users/:userId/password",
+    "POST /operator/users/:userId/sign-out",
+    "POST /operator/users/:userId/revoke-devices",
+    "POST /operator/users/:userId/disable",
+    "POST /operator/users/:userId/enable",
+  ].map((route) => route.replace(" ", " /pilot/v1")),
+);
 
 export interface PilotDeps {
   readonly pool: Pool;
@@ -74,6 +110,8 @@ export interface PilotDeps {
     /** Room verification (M4). Absent: every room reports setup_required. */
     readonly verification?: CollabVerification;
   };
+  /** What each company stores (storage.ts). pilot-serve-cli hands one in for /metrics. */
+  readonly storage?: Storage;
   /** Large requests in flight by member (inflight.ts); a test hands one in to read the counts. */
   readonly heavyHeld?: Map<string, number>;
 }
@@ -137,6 +175,9 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
           err = new PilotError("RATE_LIMITED", busy, ["SERVER_BUSY"], 503) as never;
         }
         if (err instanceof PilotError) {
+          if (err.status === 507) {
+            void reply.header("retry-after", String(STORAGE_RETRY_AFTER_SECONDS));
+          }
           return reply.code(err.status).send({
             ok: false,
             error: {
@@ -193,6 +234,22 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
         }),
       );
 
+      const storage =
+        deps.storage ??
+        createStorage({
+          pool: deps.pool,
+          dataDir: deps.config.dataDir,
+          limitBytes: deps.config.companyStorageBytes,
+        });
+
+      // CC-027: below the disk floor, before any body is read. Reads and unknown routes pass.
+      scope.addHook("onRequest", async (req) => {
+        const { method, routeOptions } = req;
+        if (method === "GET" || method === "HEAD" || routeOptions.url === undefined) return;
+        if (KEPT_BELOW_FLOOR.has(`${method} ${routeOptions.url}`)) return;
+        if (await storage.belowFloor()) throw serverFull();
+      });
+
       // CC-024: one member's large requests are bounded, before their bodies are read.
       capHeavyRequests(scope, deps.pool, deps.heavyHeld);
 
@@ -202,19 +259,20 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerAuthRoutes(scope, deps);
       registerAdminRoutes(scope, deps);
       registerPairingRoutes(scope, deps);
-      registerProjectRoutes(scope, deps);
+      registerProjectRoutes(scope, deps, storage);
       registerCompanyRoutes(scope, deps);
-      registerDraftRoutes(scope, deps);
+      registerDraftRoutes(scope, deps, storage);
       registerApproverRoutes(scope, deps);
       registerMemberRoutes(scope, deps);
       registerTeamRoutes(scope, deps);
-      registerSettingsRoutes(scope, deps);
-      registerOperatorRoutes(scope, deps);
+      registerSettingsRoutes(scope, deps, storage);
+      registerOperatorRoutes(scope, deps, storage);
       registerKnowledgeImport(scope, deps);
       registerReviewRoutes(scope, deps);
       registerThreadRoutes(scope, deps);
       registerShareRoutes(scope, deps);
       registerRoomRoutes(scope, deps);
+      registerCheckRoutes(scope, deps);
       registerCollabOperations(scope, {
         pool: deps.pool,
         // Room joins follow the project's settings (company dashboard D9, closing HD-B).
@@ -225,6 +283,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerCollabTransport(scope, {
         pool: deps.pool,
         blobRoot: join(deps.config.dataDir, "collab"),
+        storage,
         verification: deps.collab?.verification,
       });
       registerCheckpointRoutes(scope, deps.pool);

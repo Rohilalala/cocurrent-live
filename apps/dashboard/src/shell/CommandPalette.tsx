@@ -1,4 +1,5 @@
 import {
+  CheckmarkBadge01Icon,
   Comment01Icon,
   ComputerIcon,
   DashboardSpeed02Icon,
@@ -131,6 +132,12 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
           label: "Rooms",
           icon: UserMultiple02Icon,
           to: { name: "rooms", projectId },
+        },
+        {
+          group: "Pages",
+          label: "Checks",
+          icon: CheckmarkBadge01Icon,
+          to: { name: "checks", projectId },
         },
         {
           group: "Pages",
