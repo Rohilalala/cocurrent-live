@@ -350,6 +350,108 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     );
   });
 
+  test("SEAM-1b: a check that stays broken is one notice, and passing again is one more", async () => {
+    const room = await roomFor();
+    const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+    await beat(room, p1);
+    let cursor = 0;
+    const notices = async () => {
+      const d = (
+        await call(server.origin, p1.device, "GET", `/collab/context?afterSeq=${String(cursor)}`)
+      ).json.data as Record<string, any>;
+      cursor = d.page.nextCursor as number;
+      return (d.page.items as { type: string; summary: string }[])
+        .filter((e) => e.type === "candidate.updated")
+        .map((e) => e.summary);
+    };
+    const runtime = await runtimeOf(room, verifier());
+    let n = 0;
+    const check = async (status: "passed" | "failed") => {
+      n += 1;
+      await save(p1, room, [["src/producer.ts", `producer ${String(n)}\n`]]);
+      await beat(room, p1);
+      await runtime.recordResult(await resultFor(await prepare(runtime), status));
+      return notices();
+    };
+    const failed = "A verification result was recorded for this room: failed";
+    expect(await check("passed")).toEqual([]);
+    expect(await check("failed")).toEqual([failed]);
+    expect(await check("failed")).toEqual([]);
+    expect(await check("failed")).toEqual([]);
+    expect(await check("passed")).toEqual(["The check that failed passes again for this room"]);
+    expect(await check("passed")).toEqual([]);
+    expect(await check("failed")).toEqual([failed]);
+    // What fails is different: someone's work is now left out as well.
+    await party(room, "frontend", "task.ui", ["src/consumer.ts"]);
+    expect(await check("failed")).toEqual([failed]);
+  });
+
+  test("SEAM-1b: a teammate's ordinary doings give a session nothing; one that touches its work is one addressed notice", async () => {
+    const room = await roomFor();
+    const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+    await beat(room, p1);
+    const read = async (query: string) =>
+      (await call(server.origin, p1.device, "GET", `/collab/context?${query}`)).json.data as Record<
+        string,
+        any
+      >;
+    const start = await read("afterSeq=0&state=full");
+    let cursor = start.page.nextCursor as number;
+    const news = async () => {
+      const d = await read(`afterSeq=${String(cursor)}`);
+      cursor = d.page.nextCursor as number;
+      return [
+        d.bundleHash === start.bundleHash,
+        (d.page.items as { type: string; addressed: boolean; summary: string }[]).map(
+          (e) => `${e.type}${e.addressed ? " (to you)" : ""}: ${e.summary}`,
+        ),
+      ];
+    };
+    const p2 = await party(room, "frontend", "task.ui", ["src/consumer.ts"]);
+    expect(await news()).toEqual([true, []]);
+    expect(
+      (await op(p2, "change", { intent: intentFor("task.ui", ["src/ui.ts"], 1) })).status,
+    ).toBe(200);
+    expect((await op(p2, "plan", { action: "upsert", title: "a step of mine" })).status).toBe(200);
+    expect((await op(p2, "pause", { reason: "lunch" })).status).toBe(200);
+    expect(await news()).toEqual([true, []]);
+    expect((await op(p2, "project.leave", {})).status).toBe(200);
+    expect(await news()).toEqual([true, []]);
+
+    // Another session takes up the same task: that is p1's business, once.
+    const p3 = await party(room, "backend", "task.api", ["src/other.ts"]);
+    const touched =
+      "intent.changed (to you): A teammate declared work that touches yours (same task, requirement or interface): call status";
+    expect(await news()).toEqual([true, [touched]]);
+    const again = await op(p3, "change", {
+      intent: intentFor("task.api", ["src/other.ts", "src/more.ts"], 1),
+    });
+    expect(again.json.data?.requestOutcome, JSON.stringify(again.json)).toBe("admitted");
+    expect(await news()).toEqual([true, []]);
+  });
+
+  test("SEAM-1b: a delivery says beside itself when nobody watches the session's saves", async () => {
+    const room = await roomFor();
+    const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+    const unwatched = async () =>
+      (
+        await fetch(`${server.origin}/pilot/v1/collab/context?afterSeq=0`, {
+          headers: { authorization: `Bearer ${p1.device.secret}` },
+        })
+      ).headers.get("x-cocurrent-unwatched");
+    expect(await unwatched()).toBeNull(); // just joined
+    await pool.query(
+      "UPDATE collab_participants SET joined_at = now() - interval '100 seconds' WHERE id = $1",
+      [p1.pt.slice(3)],
+    );
+    expect(await unwatched()).toBe("1"); // no companion ever came
+    await save(p1, room, [["src/producer.ts", "producer 1\n"]]);
+    await beat(room, p1);
+    expect(await unwatched()).toBeNull();
+    await goAbsent(p1);
+    expect(await unwatched()).toBe("1");
+  });
+
   test("VV-10 (a): a check held across a newer save is stored as history when released and never becomes current", async () => {
     const room = await roomFor();
     const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);

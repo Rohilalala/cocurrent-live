@@ -1080,6 +1080,11 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     for (let n = 1; n <= 15; n += 1) {
       expect((await note("sweepmany", `Many ${String(n)}`, loadBody(100 + n))).status).toBe(201);
     }
+    // LABELLED FIXTURE: the parties share a task, so each was told of the ones that declared after
+    // it. Those notices would differ by join order; this sweep compares notes only.
+    await pool.query(
+      "DELETE FROM collab_events WHERE type = 'intent.changed' AND audience = 'participants'",
+    );
     const running: Record<string, string> = {};
     for (const role of roles) {
       running[role] = `sw-run-${role}-${randomUUID()}`;
