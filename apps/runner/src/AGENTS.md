@@ -38,6 +38,9 @@ carries the reason a group could not be established as gone. Synthetic child pro
   test for the guard runs it under `docker run --init`; do not break that guard in a test on a host.
 - With a `check.json` the project is mounted read-only; only `writable` and `produces` folders are
   tmpfs. A disk that folds case or `ſ` can take two names for one: ask the disk, not a folding table.
+- A result is stored for good. What Docker does wrong (gone, a start it refuses, a time limit while it
+  answers nothing) is THROWN, never returned; the thrown words hold no `docker start` output unless
+  the container never started (that output is also what the project printed).
 - A refusal's reason reaches customers: never pass Git's, Node's or Docker's words into it
   (`refuse(status, reason, detail)`; `detail` is for the log). `refusal-reasons.test.mjs` checks.
 - A returned refusal is stored as the run's result. A fault of the server (Git, the disk, Docker) is
