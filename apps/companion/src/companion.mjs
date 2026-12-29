@@ -231,8 +231,8 @@ export async function runCompanion({
 
   /**
    * Which of the manifest's files are this person's own change, and what each started from, sent
-   * before the manifest so that the comparison its admission starts has both. Nothing here holds up
-   * a save: whatever fails leaves a file, or this save, uncompared and the manifest goes anyway.
+   * beside the manifest: whichever arrives second starts the comparison. Nothing here holds up a
+   * save, and whatever fails leaves a file, or this save, uncompared.
    * What did not get through for now (a fault, 429, 507) is told again after the next acknowledged
    * heartbeat; what the server refuses for what it is (400, 413) waits for a change.
    */
@@ -243,8 +243,11 @@ export async function runCompanion({
   const changesCache = {};
   let untold = null;
   let telling = null;
+  /** One telling at a time, in order; a superseded one stops by itself. */
   function tellChanges(manifest) {
-    return (telling ??= tell(manifest).finally(() => { telling = null; }));
+    const run = (telling ?? Promise.resolve()).then(() => tell(manifest)).finally(() => { if (telling === run) telling = null; });
+    telling = run;
+    return run;
   }
   async function tell(manifest) {
     if (!comparing || dead) return;
@@ -299,9 +302,7 @@ export async function runCompanion({
         if (verdict(put) === 'refused') return refused(manifest, put, RECORDED_BLOB, 'blob_refused');
       }
       if (!isPending(manifest.sequence)) return;
-      await telling;
-      await tellChanges(manifest);
-      if (!isPending(manifest.sequence)) return;
+      void tellChanges(manifest);
       const answer = await transport.postSnapshot(roomId, manifest);
       if (verdict(answer) === 'fault') return waits(manifest, answer);
       if (verdict(answer) === 'refused') return refused(manifest, answer, RECORDED_SNAPSHOT, 'snapshot_refused');
@@ -504,7 +505,7 @@ export async function runCompanion({
     if (order < runStart) return;
     const before = ackedHead;
     ackedHead = reported;
-    if (untold !== null) void tellChanges(untold);
+    if (untold !== null && telling === null) void tellChanges(untold);
     // The head is acknowledged, or contact is back: send what is pending now.
     if (reported === head && (before !== reported || recovered)) void upload();
     if (reported !== head || order < judgedOrder) return;

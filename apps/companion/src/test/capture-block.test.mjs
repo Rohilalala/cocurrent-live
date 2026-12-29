@@ -1791,6 +1791,8 @@ test('nothing about comparing holds up a save, and a starting version is sent on
       writeFileSync(path.join(c.root, tracked), `changed ${String(n)}\n`);
       await waitFor(() => c.server.admissions.length > admitted, `save ${String(n)}`);
     }
+    await waitFor(() => originals.length >= 1, 'the starting version');
+    await new Promise((r) => setTimeout(r, 500));
     assert.equal(originals.length, 1);
   } finally { await c.companion.stop(); }
 });
@@ -1850,6 +1852,7 @@ test('a starting version the list dropped is sent again when it is named again',
     await save('edited\n', 'edited');
     await save(original, 'undone');
     await save('edited again\n', 'edited again');
+    await waitFor(() => originals.length >= 2, 'sent again');
     assert.equal(originals.length, 2);
   } finally { await c.companion.stop(); }
 });
@@ -1877,8 +1880,11 @@ test('a newer capture stops the telling of an older one', async () => {
     const before = preparedCount();
     writeFileSync(path.join(c.root, tracked), 'edited more\n');
     await waitFor(() => preparedCount() > before, 'a newer capture');
+    // Neither save waited for the telling that hangs.
+    await waitFor(() => c.server.admissions.length === 3, 'both are saved');
     release();
-    await waitFor(() => c.server.admissions.length === 2, 'the newer one is saved');
+    await waitFor(() => told.length >= 2, 'the newer one is told');
+    await new Promise((r) => setTimeout(r, 500));
     assert.equal(told.length, 2, String(told));
   } finally { release(); await c.companion.stop(); }
 });
