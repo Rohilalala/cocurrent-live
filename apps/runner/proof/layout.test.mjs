@@ -253,6 +253,21 @@ describe('milestone 2 case 3: renames, expressed as existing delete/upsert entri
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
+  test('a rename by one and an edit by another is a conflict, never an edit moved elsewhere', () => {
+    const s = scenario();
+    try {
+      const store = runner(s.scratch, s.baseCommit, s.a);
+      const edited = Buffer.from(`${LEGACY}// edited\n`);
+      const result = assemble(store, [
+        admit(store, s.scratch, 'session.a', s.baseCommit, renameTo('src/renamed.ts'), blobsOf(legacy)),
+        admit(store, s.scratch, 'session.b', s.baseCommit, [up('src/legacy.ts', edited)], blobsOf(edited)),
+      ]);
+      assert.equal(result.status, 'conflict');
+      assert.equal(result.tree, undefined);
+      assert.deepEqual(result.conflicts, ['src/legacy.ts', 'src/renamed.ts']);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
   test('an identical rename by both participants deduplicates into one clean tree', () => {
     const s = scenario();
     try {
@@ -287,6 +302,27 @@ describe('milestone 2 case 3: renames, expressed as existing delete/upsert entri
       // more specific; commit SHAs inside the text are not stable.
       assert.ok(result.messages.some((m) => /rename\/rename/i.test(m.message)),
         `expected a rename/rename conflict, got ${JSON.stringify(result.messages)}`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a file added to a folder that another renamed stays where it was saved', () => {
+    const s = scenario();
+    try {
+      const store = runner(s.scratch, s.baseCommit, s.a);
+      const added = Buffer.from('export const added = 1;\n');
+      // Everything under src/ moves to lib/.
+      const rest = pathsOf(store, s.baseCommit).filter((p) => p.startsWith('src/'));
+      const contents = rest.map((p) => readAssembled(store, s.baseCommit, p));
+      const moved = [...rest.map((p, i) => up(p.replace('src/', 'lib/'), contents[i])), ...rest.map((p) => del(p))]
+        .toSorted((a, b) => comparePathsByCodePoint(a.path, b.path));
+      const result = assemble(store, [
+        admit(store, s.scratch, 'session.a', s.baseCommit, moved, blobsOf(...contents)),
+        admit(store, s.scratch, 'session.b', s.baseCommit, [up('src/added.ts', added)], blobsOf(added)),
+      ]);
+      assert.equal(result.status, 'assembled', JSON.stringify(result.messages));
+      const paths = pathsOf(store, result.tree);
+      assert.deepEqual(paths.filter((p) => p.startsWith('src/')), ['src/added.ts']);
+      assert.ok(!paths.includes('lib/added.ts'));
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 

@@ -76,7 +76,7 @@ restart.
 | `baselineRef` | the branch rooms may start from, as a full name: `refs/heads/main`. |
 | `baselineRepository` | absolute path to a Git repository holding that branch and every room's starting commit. Must exist at startup. The server only reads it; keeping it up to date (fetching) is the operator's job. |
 | `trustedRoot` | absolute path to the operator's trusted harness directory. Must exist at startup. |
-| `trustedInventory` | non-empty list of `{ path, sha256 }` for the trusted files; re-verified on every run and whenever the Checks page shows them. |
+| `trustedInventory` | non-empty list of `{ path, sha256 }` for every file in `trustedRoot`; re-verified on every run and whenever the Checks page shows them. Anything unlisted there blocks approval and refuses the run. |
 | `privateRoot` | absolute path to the runner's private work area (one subdirectory per attempt). |
 | `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
 | `profile` | the check profile this operator is prepared to run. No two entries may hash to one digest (give each its own `profileId`). |
@@ -99,7 +99,129 @@ project's own entry, and only while it hashes to the digest the room was set up 
 entry and rooms already set up report `setup_required` (open new ones after approving).
 
 The host needs a Docker daemon the server's user can reach, and the image
-present locally (`--pull never`). Joins always follow the project's room
+present locally (`--pull never`).
+
+**On the host that runs checks set `kernel.yama.ptrace_scope` to 1** (Ubuntu's
+default; some distributions ship 0 or no Yama). Without it a check that judges
+from outside can still be tampered with by the code it checks
+([SECURITY.md](SECURITY.md#abuse-matrix-cc-024)).
+
+The runner runs a check only in the shape and within the ceilings given in
+[VERIFICATION.md](VERIFICATION.md#check-profile); the project may hold 50,000
+files, 25 MiB each, 1 GiB together. Size `memoryBytes` to include the scratch
+the check really uses (`tmpfsBytes` is memory), and the Docker host to include
+`memoryBytes`. `privateRoot` needs room for two copies of the project per run.
+With a `check.json` the project is mounted, not copied into memory: what counts
+towards `memoryBytes` is what the commands use and what they write into the
+`writable` and `produces` folders and `/tmp`, each of which holds at most
+`tmpfsBytes`.
+
+A check for a customer's project:
+
+1. An image from a digest-pinned Node 24 image with the dependencies installed
+   at `/node_modules`, built where the network is, with no `VOLUME`. Its digest
+   (`docker image inspect --format '{{.ID}}'` on a containerd image store; a
+   registry digest otherwise) is `runnerImageDigest` and the end of `imageRef`.
+2. A trusted folder: `apps/runner/src/check-harness.mjs` copied as
+   `run-check.mjs`, a `check.json` naming the participants' paths and the
+   commands, and under `protected/` the tests, their configuration and
+   `package.json`.
+3. `trustedInventory` lists every file of that folder. Before each run the
+   runner refuses the check if the folder holds anything else but folders (a
+   `.DS_Store` counts), because the approver approves only the listed files.
+
+`candidate` names what is taken from the saved work, and each path in it must
+hold something, or the run is `setup_required`. **A pass accounts for everything
+that was saved.** Every path a participant saved, changed or deleted has to be
+taken (under `candidate`), replaced by your file at the same path in
+`protected/`, inside a `produces` folder, or named in `ignored`, a list at the
+top of `check.json` of files and folders (no patterns) that need no check, such
+as `["README.md", "docs"]`. It may not be or hold a candidate path; inside one it
+may only name a `package.json` or `node_modules`, which are never taken. If
+anything else is left, the check still runs: a failure stays a failure, and a
+pass becomes `incomplete`, which covers no acceptance. The result names them in
+`leftOut`, and the saved files yours replaced in `replaced`, each
+`{ "paths": [{ "path", "sessions" }], "count" }` with at most 20 paths.
+
+**Never let a tool look for tests in a candidate path.** A test it finds there
+is loaded into the process that judges and can write the verdict (with the Jest
+command below without `--roots`, a saved `src/zz.test.js` passes broken work).
+Name yours: Jest `--roots "<rootDir>/test"`, Vitest `--dir test`, `node --test`
+with files or a glob pattern (Node 24 does not take a folder).
+
+The harness, `check.json` and `protected/` belong at the top of the trusted
+folder; anywhere else the check is refused.
+
+The project is **read-only** while the check runs. A command writes only to
+`/tmp` (emptied before every command) and to the folders `check.json` names:
+
+- `produces` (per command): folders the command builds into. Each is emptied
+  before it, must hold a file afterwards and stays for the later commands. It
+  may lie inside a candidate path (generated code).
+- `writable` (once, at the top): folders for caches and scratch, emptied before
+  every command, outside every candidate and protected path.
+
+At most 32 folders in all, none inside another, none in, around or at a
+protected file, and nothing in `node_modules` but a `.name` cache. None of them
+can execute a binary (`noexec`): a tool that compiles an executable or a native
+addon and runs it from the project cannot, and neither can a tool that insists
+on writing beside its sources. A failed command whose output names a read-only
+error says so; some tools report another error, such as `ENOENT` on `mkdir`.
+What holds and what does not is in
+[SECURITY.md](SECURITY.md#what-holds-in-the-starting-harnesss-check-and-what-does-not).
+
+`check.json` files that ran, each with its tests under `protected/test/`,
+`package.json` (and the tool's configuration) under `protected/`, and the tool
+installed in the image at `/node_modules`:
+
+Vitest 5.0.3. It writes its bundled configuration into `node_modules/.vite-temp`,
+so that folder has to be writable:
+
+```json
+{ "candidate": ["src"],
+  "writable": ["node_modules/.vite-temp"],
+  "commands": [ { "name": "test", "minPassed": 2,
+    "run": ["node", "/node_modules/vitest/vitest.mjs", "run", "--dir", "test",
+      "--reporter=json", "--outputFile={report}"] } ] }
+```
+
+Jest 30 (its cache is in `/tmp`):
+
+```json
+{ "candidate": ["src"],
+  "commands": [ { "name": "test", "minPassed": 2,
+    "run": ["node", "/node_modules/jest/bin/jest.js", "--ci", "--roots", "<rootDir>/test",
+      "--json", "--outputFile={report}"] } ] }
+```
+
+A judge of its own that starts the candidate's server as a child process and
+calls it over `127.0.0.1` (`node --test`, nothing installed). Copy
+`apps/runner/src/check-reporter.mjs` into `protected/`: `node --test` ends with 0
+when it ran no test, so count them.
+
+```json
+{ "candidate": ["src"],
+  "commands": [ { "name": "test", "minPassed": 2,
+    "run": ["node", "--test", "--test-reporter=./check-reporter.mjs",
+      "--test-reporter-destination={report}", "test/server.test.mjs"] } ] }
+```
+
+Other tools, tried:
+
+| Tool | What it needs |
+|---|---|
+| `tsc --noEmit` | Nothing. With `incremental` it cannot write its file: turn that off, or name a folder for it. |
+| `tsc` build | `produces: ["dist"]`. |
+| tsx | Nothing. |
+| Vitest snapshots | The snapshot files under `protected/`. |
+| Vitest coverage | `--coverage.reportsDirectory=/tmp/cov`. |
+| Jest with ts-jest | Nothing. |
+| Jest with `@swc/jest` | Cannot work: it runs a native file that it copies itself. |
+| Vite build | `produces: ["dist"]` and `writable: ["node_modules/.vite-temp"]`. |
+| ESLint | `--config eslint.config.js`, or a saved configuration in `src` wins. |
+| npm workspace | A link in the image, `/node_modules/@shop/lib -> /candidate/packages/lib`, and every `package.json` under `protected/`. |
+
+Joins always follow the project's room
 settings (`settingsJoinPolicy`, company dashboard D9): project members whose
 role is in `rooms.join` (PM and engineer by default; viewers never). There is
 no variable that changes who may join.

@@ -4,9 +4,17 @@ on:
   pull_request:
     branches: [staging, production]
 
+# Reads two branch names from the event; it needs no token at all.
+permissions: {}
+
+concurrency:
+  group: promotion-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   source-branch:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Only the allowed branch may be promoted
         env:

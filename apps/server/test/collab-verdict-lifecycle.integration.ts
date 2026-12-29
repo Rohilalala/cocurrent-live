@@ -398,6 +398,52 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
     );
   });
 
+  test("a run that passed over only part of the saved work covers nothing, clears nothing and cannot finish", async () => {
+    const room = await roomFor();
+    const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+    const p2 = await party(room, "frontend", "task.ui", ["src/consumer.ts"]);
+    await save(p1, room, [["src/producer.ts", "producer missing email\n"]]);
+    await save(p2, room, [["src/consumer.ts", "consumer 1\n"]]);
+    await beat(room, p1, p2);
+    const runtime = await runtimeOf(room, verifier());
+    const broken = await prepare(runtime);
+    await runtime.recordResult(await resultFor(broken, "failed"));
+
+    await save(p1, room, [["app/producer.ts", "producer moved\n"]]);
+    await beat(room, p1, p2);
+    const partial = await prepare(runtime);
+    // What apps/runner returns then: the check passed, the candidate is incomplete, no session
+    // was excluded.
+    const result = {
+      ...(await resultFor(partial, "passed")),
+      status: "incomplete",
+      leftOut: { paths: [{ path: "app/producer.ts", sessions: [p1.pt] }], count: 1 },
+    };
+    expect(await runtime.recordResult(result)).toMatchObject({ ok: true, historical: false });
+
+    const v = await view(room);
+    expect(v.verification.state).toBe("incomplete");
+    expect(v.verification.candidate).toMatchObject({
+      attemptId: partial,
+      status: "incomplete",
+      coverageLimited: false,
+      excluded: [],
+      checks: [{ checkId: "check.email", result: "passed", exitCode: 0 }],
+      coveredAcceptanceIds: [],
+      observedPassedAcceptanceIds: [],
+    });
+    expect(v.coverage).toEqual([]);
+    expect(v.verification.failures).toEqual([
+      expect.objectContaining({ attemptId: broken, cleared: false, clearedBy: null }),
+    ]);
+    // ponytail: analysis calls a gap it is not told the name of a contradiction, and says so.
+    expect(v.findings.map((f) => f.summary).join()).toMatch(/INCOMPLETE_WITHOUT_EXCLUDED_SESSIONS/);
+    expect((await op(p1, "status", {})).status).toBe(200);
+    const finish = await op(p1, "finish", { candidateId: partial });
+    expect(finish.status).toBe(409);
+    expect(JSON.stringify(finish.json.error.details)).toMatch(/NOT_PASSED: incomplete/);
+  });
+
   test("VV-11: an offline or missing required contributor stays visible; a partial pass is incomplete, clears nothing and cannot finish", async () => {
     const room = await roomFor();
     const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);

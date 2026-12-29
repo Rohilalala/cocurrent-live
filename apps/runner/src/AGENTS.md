@@ -7,6 +7,10 @@ preparation flow; and `execution-driver.ts`, the bounded driver boundary whose p
 deliberately unavailable. Both are PREPARATORY work for later runner integration,
 separate from the private-assembly proof in `apps/runner/proof/`.
 
+Since then `demo-runner.ts` (the runner), `check-harness.mjs` (the trusted harness an operator
+copies; it runs inside the container as PID 1), `check-file.ts` (the harness's `check.json`: what
+may be run, and the project laid out for it) and their tests.
+
 # Ownership
 Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP.md before editing.
 
@@ -30,6 +34,12 @@ carries the reason a group could not be established as gone. Synthetic child pro
 `synthetic-children.mjs`; each test materialises them into its own fresh scratch directory.
 
 # Landmines
+- `check-harness.mjs` kills every other process (`kill -1`): never run it outside a container. Its
+  test for the guard runs it under `docker run --init`; do not break that guard in a test on a host.
+- With a `check.json` the project is mounted read-only; only `writable` and `produces` folders are
+  tmpfs. A disk that folds case or `ſ` can take two names for one: ask the disk, not a folding table.
+- A refusal's reason reaches customers: never pass Git's, Node's or Docker's words into it
+  (`refuse(status, reason, detail)`; `detail` is for the log). `refusal-reasons.test.mjs` checks.
 - This is NOT a sandbox and NOT candidate isolation. Bounding a host process proves nothing about
   container isolation. It may later launch the Docker CLI, but killing a Docker CLI is not
   cancellation of a container. Never present it as either.
@@ -158,4 +168,4 @@ tree's raw blob bytes and modes into a NEW private directory.
   separately against repository-authored synthetic control programs.
 
 # Last updated
-2026-09-06
+2026-12-27
