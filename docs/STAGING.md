@@ -138,7 +138,7 @@ files.
    one the service writes. Both are mounted under the same path as on the host.
    `sudo install -d /srv/cocurrent/checks && sudo install -d -o 1000 -g 1000 /srv/cocurrent/work`
    and `echo '[]' | sudo tee /srv/cocurrent/checks/checks.json`. uid 1000 must be able to read
-   everything under `checks`.
+   everything under `checks`, and must **own** each starting repository (step 4).
 3. **Inputs** of every `docker compose` command from here on:
 
    ```sh
@@ -155,14 +155,36 @@ files.
      `/node_modules` and no `VOLUME`, built where the network is. Load it on this host
      (`docker pull <name>@sha256:…`, or `docker save … | ssh host docker load`); the service never
      pulls.
-   - *Starting repository*: `git clone --mirror <url> /srv/cocurrent/checks/<project>.git`. Keep it
-     current yourself (`git -C … fetch --prune`, for example from a timer): rooms can only start from
-     commits it holds, and a room's starting commit must stay in it.
+   - *Starting repository*, **owned by uid 1000**, the user the service runs as. Git refuses one that
+     belongs to anybody else ("dubious ownership"), which the Checks page reports as a repository it
+     cannot read:
+
+     ```sh
+     sudo git clone --mirror <url> /srv/cocurrent/checks/<project>.git
+     sudo chown -R 1000:1000 /srv/cocurrent/checks/<project>.git
+     ```
+
+     Keep it current yourself, for example from a timer, and fetch **as uid 1000** too, so that what
+     is fetched stays readable and Git does not refuse you in turn:
+     `sudo setpriv --reuid=1000 --regid=1000 --clear-groups env HOME=/tmp git -C /srv/cocurrent/checks/<project>.git fetch --prune`.
+     A private `<url>` needs its credential where uid 1000 can use it (set `HOME` to the folder that
+     holds it). Rooms can only start from commits the repository holds, and a room's starting commit
+     must stay in it.
    - *Harness folder*: the starting harness is in the image
      (`docker run --rm --entrypoint cat <pilot image> apps/runner/src/check-harness.mjs > run-check.mjs`);
      its header says what `check.json` and `protected/` hold.
-   - *Entry* in `checks.json` ([CONFIGURATION.md](CONFIGURATION.md) "Room verification"). Write a new
-     file and rename it over the old one; no restart.
+   - *Entry* in `checks.json`. This prints it, with the digests of the harness folder and the image
+     (`<acceptance id>` is one from the approved context; repeat `--accept` for more):
+
+     ```sh
+     $c run --rm --no-deps -T checks node apps/server/dist/checks-entry-cli.js \
+       --project <project id> --repository "$COCURRENT_CHECKS_DIR/<project>.git" \
+       --trusted "$COCURRENT_CHECKS_DIR/<project>-harness" --work "$COCURRENT_CHECKS_WORK_DIR" \
+       --image <name>@sha256:… --accept <acceptance id>
+     ```
+
+     Put the printed object into the list in `checks.json`. Write a new file and rename it over the
+     old one; no restart. The fields are in [CONFIGURATION.md](CONFIGURATION.md) "Room verification".
    - The project's approver then approves it on the Checks page.
 5. **Change a check**: change the files and the entry. A different `profileId`, limit, image or
    trusted file is a different digest: the approver approves it again, and new rooms use it; rooms

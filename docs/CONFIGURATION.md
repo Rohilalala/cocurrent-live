@@ -93,6 +93,19 @@ restart (write it beside and rename it, so that half a file is never read).
 | `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
 | `profile` | the check profile this operator is prepared to run. No two entries may hash to one digest (give each its own `profileId`). |
 
+`node apps/server/dist/checks-entry-cli.js` prints one entry, with `trustedInventory`,
+`profile.fixtureDigest` and `profile.runnerImageDigest` computed. It needs `--project <id>`,
+`--repository <dir>`, `--work <dir>` (`privateRoot`), `--trusted <dir>`, `--image <name@sha256:…>` and
+at least one `--accept <acceptance id>`. Optional: `--ref` (`refs/heads/main`), `--harness`
+(`run-check.mjs`), `--profile-id` (`profile.<project id>`), `--platform` (this machine's). It prints
+limits of 120 s, 1 GiB, 1 CPU, 256 processes, 64 KiB of output and 256 MiB of scratch: edit them as
+the project needs, which changes the check's digest but not `fixtureDigest`. Run it again after any
+change to the trusted folder. It exits 2 with the reason for what the service would refuse, a link in
+the trusted folder included. It reads nothing inside the repository or the image.
+
+The repository must be **owned by the user the service runs as** (uid 1000 in Compose), or Git
+refuses to read it ([STAGING.md](STAGING.md) "Turn checks on").
+
 The service exits 2 at start with every reason for: a file that is not such a list, two entries for
 one project or with one digest, a branch that is not a full name, a relative or missing directory,
 an empty or malformed inventory (a path that is not plain, such as `./x`, or one listed twice), a
@@ -103,8 +116,9 @@ taken: the one before it stays in use, the Checks page says so in a note that bl
 service's log says why. What
 goes wrong while it runs is a problem of that entry, shown on the Checks page and refusing approval:
 a listed file that is missing, changed, unreadable, reached through a link or holds what looks like a
-credential, an unlisted file, a starting repository that is gone, an image that is not loaded, is for
-another platform or declares a volume.
+credential, an unlisted file, a starting repository that is gone, or whose `baselineRef` Git cannot
+read, a work folder the service cannot write, an image that is not loaded, is for another platform or
+declares a volume.
 
 The harness folder may hold **only what is listed**: anything else in it blocks approval.
 
@@ -274,6 +288,17 @@ next start every pinned open room is resumed, pending work included.
 A room whose project has no approved check reports `setup_required`. The product Compose stack
 (`infra/compose.product.yaml`) sets `COCURRENT_COLLAB_VERIFICATION=off`; adding
 `infra/compose.checks.yaml` turns checks on ([STAGING.md](STAGING.md)).
+
+**A fault of the server is never a result.** When Git cannot read the starting repository or the
+room's starting commit, a saved file cannot be read for any reason but its being absent or a link,
+Git or the disk fails while the project is prepared or written out, the work folder cannot be written,
+or Docker does not answer or has no space, the run records nothing: the service logs `a run failed`
+with the reason, the work stays pending, and it is tried again with a short back-off, then on the next
+save or restart. A fault of the setup or of the saved work (a check that does not match its approval,
+changed trusted files, a saved change the admission rules refuse, a project the runner cannot lay
+out, an image that is not loaded or that Docker will not create a container from) is recorded as
+`setup_required`. An image without Node at `/usr/local/bin/node` is recorded as `incomplete`, and the
+result says so.
 
 While the service does not answer (10 s grace), nothing is confirmed: no pass is shown as current,
 nothing is approved or set up, and no room opens for a project that has an approved check. A run is

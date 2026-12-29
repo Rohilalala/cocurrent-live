@@ -68,6 +68,14 @@ is the same as root on its host, and the operator's checks file, harness folders
 repositories. It has no network, no database setting and no secret; it reads the uploaded files
 read-only. The web server, the one process people's requests reach, has none of the former.
 
+As `infra/compose.checks.yaml` runs it: uid and gid 1000, with the group of `/var/run/docker.sock`
+added (`COCURRENT_DOCKER_GID`; 0, the root group, on Docker Desktop), which is what lets it use the
+socket; every capability dropped, no new privileges, a read-only root filesystem, no network, and at
+most 1 GiB of memory, 2 CPUs and 256 processes. Mounted **read-write**: the work folder, at its host
+path, and the volume holding its Unix socket, which the web server mounts too. Mounted read-only: the
+checks folder and the uploaded files. `/tmp` is its own, in memory. The Docker socket is mounted, and
+whoever controls this process controls the host: the settings above do not contain that.
+
 The service believes nothing the web server says beyond which project and which job: it takes that
 project's own entry, runs its own copy of the profile only when the job names exactly its digest,
 reads saved files only from `<data dir>/collab/<room>/blobs` after resolving links (regular files
@@ -76,8 +84,13 @@ runs more at once than its own setting. **A broken-into web server can at most h
 check run on files that are already there** (`apps/server/test/checks-service.test.ts` plays one).
 It can still: choose which saved files and which commit of the starting repository go into such a
 run, keep the service busy, and report whatever results it likes to people, since the database is
-its own. It cannot: run another program, image or harness, mount another folder, read the operator's
-files beyond the harness text the Checks page shows, or reach Docker.
+its own. It cannot: run another program, image or harness, mount another folder, or reach Docker.
+
+**It can read the source of the starting repositories, piece by piece, through check output.** It
+chooses the starting commit (any one a configured repository holds) and the saved files, and code
+among those files that the check loads can print what else is in the project; the output comes back
+with the result. Treat a taken-over web server as having read every configured starting repository.
+It cannot read them, or anything else of the operator's, except through such a run.
 
 A run lasts as long as its connection: a web server that goes away or gives a run up takes the
 container and folder with it. A service that restarts first removes the containers and run folders
