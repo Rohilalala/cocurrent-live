@@ -2,6 +2,7 @@ import { Add01Icon, UserMultiple02Icon } from "@hugeicons/core-free-icons";
 import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { day, plural } from "../format.js";
+import { StartingCommit } from "./Checks.js";
 import { navigate } from "../router.js";
 import { PageHead } from "../shell/Header.js";
 import type { RoomSummary } from "../types.js";
@@ -77,16 +78,21 @@ export function Rooms({ projectId }: { projectId: string }) {
 
 export function NewRoom({ projectId, onClose }: { projectId: string; onClose: () => void }) {
   const [title, setTitle] = useState("");
+  // Unchosen, the server takes the branch's newest commit, which is what the dialog preselects.
+  const [commit, setCommit] = useState<string>();
   const create = useAction(
     useCallback(
-      (t: string) =>
-        api<{ id: string }>(`/projects/${projectId}/rooms`, { method: "POST", body: { title: t } }),
+      (body: { title: string; baseCommit?: string }) =>
+        api<{ id: string }>(`/projects/${projectId}/rooms`, { method: "POST", body }),
       [projectId],
     ),
   );
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const made = await create.run(title.trim());
+    const made = await create.run({
+      title: title.trim(),
+      ...(commit === undefined ? {} : { baseCommit: commit }),
+    });
     if (made !== undefined) navigate({ name: "room", projectId, roomId: made.id });
   };
   return (
@@ -106,6 +112,7 @@ export function NewRoom({ projectId, onClose }: { projectId: string; onClose: ()
             onChange={(e) => setTitle(e.target.value)}
           />
         </div>
+        <StartingCommit projectId={projectId} chosen={commit} onChange={setCommit} />
         <FormError error={create.error} />
         <div className="modal-actions">
           <button className="btn-line caps" type="button" onClick={onClose}>

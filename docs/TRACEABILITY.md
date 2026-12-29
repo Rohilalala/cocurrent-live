@@ -10,7 +10,7 @@ Living record for ticket CC-041. Updated 2026-12-25 from `git log --first-parent
 | CC-002 Customer validation | — | NOT_STARTED | — | Needs people: five interviews, three observed sessions |
 | CC-003 Clean-clone gates, CI | #15 | READY_FOR_REVIEW | Clean Linux clone red → green; CI green on GitHub | — |
 | CC-004 Credential exclusion | #13 | READY_FOR_REVIEW | No-read instrumentation, admission/checkpoint refusals, integration 473. Content check for listed provider credentials added by #37, #45 | Not a general secret detector (`docs/SECURITY.md`) |
-| CC-005 Production verification | #24 | READY_FOR_REVIEW | Shipped entry point e2e: fail, pass, stale, incomplete | Room pins and profile approval have no operator route |
+| CC-005 Production verification | #24 | READY_FOR_REVIEW | Shipped entry point e2e: fail, pass, stale, incomplete | Check approval and room pins are product routes (CC-012), used by the shipped-entry e2e; no CI runs that e2e |
 | CC-006 Static + runner isolation | #12 | READY_FOR_REVIEW | 10 static tests, 4 container probes | Hard links inside web root |
 | CC-007 Honest doctor | #14 | READY_FOR_REVIEW | 8 tests red → green | Operator qualification of client versions |
 | CC-008 Input contracts | #16 | READY_FOR_REVIEW | MCP + HTTP refusal with unchanged table hash | Demo MCP server |
@@ -33,7 +33,7 @@ Living record for ticket CC-041. Updated 2026-12-25 from `git log --first-parent
 | CC-041 Traceability | #27 | READY_FOR_REVIEW | This file | Kept current at every merge |
 | Review gap G09 docs | #25 | READY_FOR_REVIEW | Six stale statements corrected | `/devices/pair` link (code) |
 
-Not started (no pull request merged into `uat`): CC-012, CC-017, CC-020, CC-022, CC-026, CC-028–030, CC-032–034, CC-037–038, CC-040, CC-042–052 (hosting, spend, people or later milestones).
+Not started (no pull request merged into `uat`): CC-017, CC-020, CC-022, CC-026, CC-028–030, CC-032–034, CC-037–038, CC-040, CC-042–052 (hosting, spend, people or later milestones). CC-012 is under way: the runner, check approval and room pins are in; the two-client acceptance is not run.
 
 Merged without a ticket number: live conflict engine (#11, #28), device hygiene (#29), capture-blocked signal (#42), companion and connector fixes (#52, #57, #62) and smaller corrections (#30, #33, #35, #38, #44, #49, #50, #54, #58, #59).
 
@@ -47,7 +47,7 @@ Merged without a ticket number: live conflict engine (#11, #28), device hygiene 
 | R04 Approved context before coding | #16, #38 | Native delivery proof (CC-012, CC-017) |
 | R05 Atomic scope conflicts | #19, #21 | Beta defect repair (CC-034) |
 | R06 Saved-file capture | #13, #23, #37, #42, #45, #52 | Real watcher fixtures on partner repositories |
-| R07 Verification in production path | #24; CC-012 runner: any safely shaped check on a project of up to 50,000 files and 1 GiB, with a starting harness, not only the demo check | A command that builds the check file for an operator; operator route for room pins; a provisioned staging environment (CC-013) |
+| R07 Verification in production path | #24; CC-012: any safely shaped check on a project of up to 50,000 files and 1 GiB, with a starting harness, not only the demo check; the approver approves it and a room gets its check and starting commit in the dashboard | A command that builds the check file for an operator; a provisioned staging environment (CC-013) |
 | R08 Verdict binding | #19, #24, #42 | Load on the target host (CC-023) |
 | R09 Isolation | #12, #13, #23; CC-012 runner: the same container for any check, abuse cases against the starting harness | Separate worker (D07); `kernel.yama.ptrace_scope` 1 on the host that runs checks; candidate code loaded into the judging process can still change that verdict |
 | R10 Replay and failure | #19, #21, #66 | Game day (CC-037) |

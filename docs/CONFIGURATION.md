@@ -66,16 +66,37 @@ touching the database) unless exactly one of these is set:
 | `COCURRENT_COLLAB_RUNNER_CONFIG` | absolute path to the operator's trusted runner config (below). Room verification on. |
 | `COCURRENT_COLLAB_VERIFICATION` | exactly `off`: serve without room verification. Every room reports `setup_required` and `/readyz` answers 503. Any other value, or both variables at once, exits 2. |
 
-The runner config is JSON, read by `readCollabRunnerConfig`:
+The file is a JSON **list, one entry per project**, read by `readChecksFile` at start-up. An
+empty list is accepted: a project's id exists only once the project does. A change needs a
+restart.
 
 | field | meaning |
 |---|---|
-| `baselineRepository` | absolute path to a Git repository holding every pinned room's baseline commit. Must exist at startup. |
+| `pilotProjectId` | the project's id (the UUID in its dashboard address). One entry per project. |
+| `baselineRef` | the branch rooms may start from, as a full name: `refs/heads/main`. |
+| `baselineRepository` | absolute path to a Git repository holding that branch and every room's starting commit. Must exist at startup. The server only reads it; keeping it up to date (fetching) is the operator's job. |
 | `trustedRoot` | absolute path to the operator's trusted harness directory. Must exist at startup. |
-| `trustedInventory` | non-empty list of `{ path, sha256 }` for every file in `trustedRoot`; re-verified on every run, and anything unlisted there refuses it. |
+| `trustedInventory` | non-empty list of `{ path, sha256 }` for every file in `trustedRoot`; re-verified on every run and whenever the Checks page shows them. Anything unlisted there blocks approval and refuses the run. |
 | `privateRoot` | absolute path to the runner's private work area (one subdirectory per attempt). |
 | `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
-| `profile` | the check profile this operator is prepared to run. A room runs its APPROVED profile from the database; if this one does not hash to it, or the baseline commit is absent, the attempt is recorded `setup_required` and never run. |
+| `profile` | the check profile this operator is prepared to run. No two entries may hash to one digest (give each its own `profileId`). |
+
+Start-up exits 2 with the reason for: a file that is not such a list, two entries for one project
+or with one digest, a branch that is not a full name, a relative or missing directory, an image
+without a digest, an empty or malformed inventory (a path that is not plain, such as `./x`, or one
+listed twice), a profile that does not match the schema, an image that is not the one the profile
+names, or a file list that is not the profile's `fixtureDigest`.
+
+The harness folder may hold **only what is listed**: anything else in it blocks approval.
+
+**Nothing is verified until the project's approver approves the check** on the dashboard's Checks
+page (with their password, bound to the digest shown). The page shows the harness files' text;
+they are **readable by every member of the project**, so keep secrets out of them. Approval is
+refused while a listed file is missing, changed, unreadable, reached through a link or holds what
+looks like a credential. A binary file or one too large to show is approved by name and hash. A room is given its check and starting
+commit when it is opened, or once later from its page; both are permanent. A run uses the
+project's own entry, and only while it hashes to the digest the room was set up with: change the
+entry and rooms already set up report `setup_required` (open new ones after approving).
 
 The host needs a Docker daemon the server's user can reach, and the image
 present locally (`--pull never`).
@@ -220,11 +241,7 @@ On SIGTERM or SIGINT the process reports not ready, aborts an in-flight run
 without recording it (its dispatch stays pending), closes and exits 0. On the
 next start every pinned open room is resumed, pending work included.
 
-Not yet a deployable operator path (CC-005): pinning a room's epoch, baseline
-commit and approved check profile (no production code writes those columns),
-and proposing or approving a check profile (`proposeCheckProfile` and
-`approveCheckProfile` exist in `collab/spec.ts` with no route). A room without
-pins reports `setup_required`. The product Compose stack
+A room whose project has no approved check reports `setup_required`. The product Compose stack
 (`infra/compose.product.yaml`) sets `COCURRENT_COLLAB_VERIFICATION=off`: its
 image contains no container runtime, and the separate runner worker is D07.
 

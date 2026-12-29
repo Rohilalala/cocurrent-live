@@ -2,7 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { OWNERSHIP_LOCK_NAMESPACE, projectLockKey } from "../src/ownership.js";
@@ -35,18 +35,17 @@ import {
  * edit makes that pass non-current; a participant with nothing saved makes the room incomplete.
  * A SIGTERM between the failure and the repair proves the drain and the restart.
  *
- * Product routes do: the PM's sign-in and room creation, joins (the production join policy),
- * intents, heartbeats, blob and snapshot uploads, status, the dashboard room view and /readyz.
- * LABELLED FIXTURES, because no deployable operator path exists yet (see docs/CONFIGURATION.md):
- * accounts, memberships and devices, the designated lead row, the approval of spec revision 1 and
- * of the check profile (through the real M2 domain functions, as `seedM4` does), and the room's
- * pins (epoch, baseline commit, approved profile), which only SQL can set today.
+ * Product routes do: the approver's sign-in, room creation, the approval of the check the server
+ * is configured with, the room's pins (CC-012), joins (the production join policy), intents,
+ * heartbeats, blob and snapshot uploads, status, the dashboard room view and /readyz.
+ * LABELLED FIXTURES: accounts, memberships and devices, the designated lead row and the approval of
+ * spec revision 1 (as `seedM4` does). `seedM4` also approves the demo profile; this server is
+ * configured with another one, which nobody has approved until the test does.
  */
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
 const SERVE = join(ROOT, "apps/server/dist/pilot-serve-cli.js");
 const PASSWORD = "correct horse battery staple";
-const EPOCH = "epoch.cc005";
 
 const checks = (v: Record<string, any>) => v.candidate.checks;
 
@@ -125,7 +124,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
   const env = () => ({
     COCURRENT_PILOT_DATA_DIR: dataDir,
     COCURRENT_OPERATOR_PORT: String(operatorPort),
-    COCURRENT_COLLAB_RUNNER_CONFIG: join(dirname(operator.baseline), "runner-config.json"),
+    COCURRENT_COLLAB_RUNNER_CONFIG: operator.configFile,
   });
 
   beforeAll(async () => {
@@ -133,7 +132,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     if (created === null) throw new Error("no database");
     pool = created;
     fx = await seedM4(pool);
-    operator = buildOperator();
+    operator = buildOperator("", fx.project, "profile.cc012");
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc005-data-")));
     port = await freePort();
     operatorPort = await freePort();
@@ -256,7 +255,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       "verification",
     ]);
 
-    // The PM signs in and opens the room through the dashboard's route.
+    // The approver (a PM here) signs in and opens a room before anyone has approved the check.
     // LABELLED FIXTURE: the lead's membership becomes a PM one (accounts are fixture-made).
     await pool.query(
       "UPDATE pilot_memberships SET authority = 'pm' WHERE project_id = $1 AND user_id = $2",
@@ -288,13 +287,24 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     };
     const opened = await browser("POST", `/projects/${fx.project}/rooms`, { title: "CC-005" });
     expect(opened.status, JSON.stringify(opened.json)).toBe(201);
+    expect(opened.json.data.checks).toEqual({ pinned: null, reason: "changed" });
     const room = { id: opened.json.data.id as string, ws: opened.json.data.roomId as string };
-    // LABELLED FIXTURE: no route pins a room's epoch, baseline and approved profile yet.
-    await pool.query(
-      "UPDATE collab_rooms SET epoch_id = $2, base_commit = $3, profile_id = $4 WHERE id = $1",
-      [room.id, EPOCH, operator.base, fx.profileId],
-    );
-    const pins = { epochId: EPOCH, baseCommit: operator.base };
+
+    // The approver reads the check, approves exactly that digest, and gives the room its commit.
+    const check = await browser("GET", `/projects/${fx.project}/checks`);
+    expect(check.json.data.check.problems).toEqual([]);
+    const digest = check.json.data.check.digest as string;
+    expect(digest).not.toBe(fx.profileDigest);
+    const approved = await browser("POST", `/projects/${fx.project}/checks/approve`, {
+      expectedDigest: digest,
+      password: PASSWORD,
+    });
+    expect(approved.status, JSON.stringify(approved.json)).toBe(200);
+    const pinned = await browser("POST", `/projects/${fx.project}/rooms/${room.id}/pins`, {
+      baseCommit: operator.base,
+    });
+    expect(pinned.status, JSON.stringify(pinned.json)).toBe(200);
+    let epochId = "";
 
     // Two engineers join under the production join policy (project room settings) and declare.
     const sessions = new Map<Device, string>();
@@ -302,6 +312,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       const joined = await operation(origin, who, "project.join", { projectId: room.ws });
       expect(joined.status, JSON.stringify(joined.json)).toBe(200);
       sessions.set(who, joined.json.data.binding.sessionId as string);
+      epochId = joined.json.data.binding.epochId as string;
       const defined = await operation(origin, who, "define", { intent: intentFor(task, paths) });
       expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
     };
@@ -316,7 +327,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
         await call(origin, who, "POST", "/participants/heartbeat", {
           projectId: room.ws,
           sessionId,
-          epochId: EPOCH,
+          epochId,
           specRevision: 1,
           intentRevision: 1,
           lastSnapshotSequence: 0,
@@ -335,6 +346,8 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       }
       throw new Error(`${label}: timed out; last ${JSON.stringify(last).slice(0, 1500)}`);
     };
+    const pins = { epochId, baseCommit: operator.base };
+    expect(epochId).toMatch(/^epoch\./);
     const save = async (who: Device, path: string, content: string) => {
       const { posted } = await saveSnapshot(origin, who, room.ws, pins, [[path, content]]);
       expect(posted.status, JSON.stringify(posted.json)).toBe(200);
@@ -351,8 +364,11 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     expect(checks(failed)).toEqual([
       { checkId: "check.email", result: "failed", exitCode: 1, termination: null },
     ]);
-    expect([failed.candidate.epochId, failed.candidate.baseCommit]).toEqual([EPOCH, operator.base]);
-    expect(failed.candidate.checkProfileDigest).toBe(fx.profileDigest);
+    expect([failed.candidate.epochId, failed.candidate.baseCommit]).toEqual([
+      epochId,
+      operator.base,
+    ]);
+    expect(failed.candidate.checkProfileDigest).toBe(digest);
     evidence.push({ step: "failed", candidate: failed.candidate });
 
     // The dashboard's room view shows the same verdict (it must not report a missing runner).
@@ -478,5 +494,11 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     expect(runs.rows.map((r) => r.status)).toContain("failed");
     expect(runs.rows.map((r) => r.status)).toContain("passed");
     expect(runs.rows.map((r) => r.status)).not.toContain("setup_required");
+
+    // 6. Approved, then a file appears in the harness folder: the next run is refused and names it.
+    writeFileSync(join(operator.config.trustedRoot, "assert.mjs"), "export default 1;\n");
+    await save(producer, "src/producer.ts", `${PRODUCER_OK}// after a file was added\n`);
+    const unlisted = await until("an unlisted harness file", (v) => v.state === "setup_required");
+    expect(unlisted.candidate.setupReason).toContain("assert.mjs");
   });
 });

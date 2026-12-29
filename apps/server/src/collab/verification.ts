@@ -1,8 +1,3 @@
-import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
 import type { Pool, PoolClient } from "pg";
 import {
   canonicalHash,
@@ -44,6 +39,7 @@ import {
 import { acquireProjectOwnership, type ProjectOwnership } from "../ownership.js";
 import type { DeviceActor } from "../pilot/auth.js";
 import { ServiceScheduler, type ServiceState } from "../service.js";
+import type { RoomChecks } from "./checks.js";
 import { appendEvent } from "./events.js";
 import { runLedgered } from "./ledger.js";
 import {
@@ -902,81 +898,6 @@ const roomProjector: ProjectDemoStatus = (input) =>
   } as never) as unknown as Record<string, unknown>;
 
 /* -------------------------------------------------------------------------- */
-/* Operator runner configuration                                               */
-/* -------------------------------------------------------------------------- */
-
-/**
- * `COCURRENT_COLLAB_RUNNER_CONFIG`: where the operator's runner finds its baseline repository,
- * trusted harness and private work area, and the profile it is prepared to run. The profile here
- * is only compared: a room runs its APPROVED profile content, and a mismatch is setup_required.
- */
-export interface CollabRunnerConfig {
-  readonly baselineRepository: string;
-  readonly trustedRoot: string;
-  readonly trustedInventory: readonly { readonly path: string; readonly sha256: string }[];
-  readonly privateRoot: string;
-  readonly imageRef: string;
-  readonly profile: CheckProfile;
-}
-
-export function readCollabRunnerConfig(path: string): CollabRunnerConfig {
-  const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  for (const key of ["baselineRepository", "trustedRoot", "privateRoot"]) {
-    const value = raw[key];
-    if (typeof value !== "string" || !isAbsolute(value)) {
-      throw new TypeError(`runner config ${key} must be an absolute path`);
-    }
-  }
-  if (
-    typeof raw["imageRef"] !== "string" ||
-    !/^[^@\s]+@sha256:[a-f0-9]{64}$/.test(raw["imageRef"])
-  ) {
-    throw new TypeError("runner config imageRef must be pinned by digest (name@sha256:…)");
-  }
-  if (!Array.isArray(raw["trustedInventory"]) || raw["trustedInventory"].length === 0) {
-    throw new TypeError("runner config trustedInventory must list the trusted files");
-  }
-  if (!validateCheckProfile(raw["profile"]).ok) {
-    throw new TypeError("runner config profile is not a valid check profile");
-  }
-  return raw as unknown as CollabRunnerConfig;
-}
-
-/** The runner entry point (apps/runner `runDemoCandidate`). */
-export type RoomRunner = (input: {
-  readonly job: RunnerJob;
-  readonly attemptId: string;
-  readonly snapshots: readonly { readonly manifest: unknown; readonly blobsDir: string }[];
-  readonly profile: Record<string, unknown>;
-  readonly baselineRepository: string;
-  readonly privateRoot: string;
-  readonly trustedRoot: string;
-  readonly trustedInventory: readonly { readonly path: string; readonly sha256: string }[];
-  readonly imageRef: string;
-  readonly signal?: AbortSignal;
-}) => Promise<unknown>;
-
-/** True when `commit` names a commit object in `repository`. Read-only. */
-function commitExists(repository: string, commit: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["-C", repository, "cat-file", "-e", `${commit}^{commit}`],
-      {
-        env: {
-          PATH: process.env["PATH"] ?? "",
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_TERMINAL_PROMPT: "0",
-        },
-        timeout: 10_000,
-      },
-      (error) => resolve(error === null),
-    );
-  });
-}
-
-/* -------------------------------------------------------------------------- */
 /* The per-room verification service                                            */
 /* -------------------------------------------------------------------------- */
 
@@ -984,9 +905,8 @@ export interface CollabVerificationOptions {
   readonly pool: Pool;
   /** For the per-room ownership sessions (ownership.ts). */
   readonly databaseUrl: string;
-  /** The real runner; absent means every room is setup_required. */
-  readonly runner?: RoomRunner | undefined;
-  readonly runnerConfig?: CollabRunnerConfig | undefined;
+  /** The operator's checks (checks.ts); absent means every room is setup_required. */
+  readonly checks?: RoomChecks | undefined;
   readonly onEvent?: ((event: string, payload: Record<string, unknown>) => void) | undefined;
 }
 
@@ -1015,8 +935,8 @@ export class CollabVerification {
 
   constructor(private readonly o: CollabVerificationOptions) {}
 
-  runnerReady(): boolean {
-    return this.o.runner !== undefined && this.o.runnerConfig !== undefined;
+  get checks(): RoomChecks | undefined {
+    return this.o.checks;
   }
 
   /** Every room's scheduler state, for readiness and metrics (CC-016). */
@@ -1105,8 +1025,7 @@ export class CollabVerification {
     }
     const source = new RoomSelectionSource(this.o.pool, room);
     const holder: { scheduler?: ServiceScheduler } = {};
-    const runner = this.o.runner;
-    const config = this.o.runnerConfig;
+    const checks = this.o.checks;
     const runtime = createDemoRuntime({
       pool: this.o.pool,
       projectId: room.project_id,
@@ -1128,12 +1047,12 @@ export class CollabVerification {
       selection: source,
       projectDemoStatus: roomProjector,
       runDemoCandidate:
-        runner === undefined || config === undefined
+        checks === undefined
           ? undefined
           : (input) =>
               this.run(
-                runner,
-                config,
+                checks,
+                room.pilot_project_id,
                 input,
                 holder.scheduler?.currentJobSignal(),
                 holder.scheduler?.signal,
@@ -1180,60 +1099,23 @@ export class CollabVerification {
   }
 
   /**
-   * Run one attempt on the real runner. The operator configuration must be prepared for the
-   * room's APPROVED profile (same digest) and must hold the room's baseline commit; otherwise the
-   * attempt is recorded as setup_required, never run somewhere else and never passed.
+   * Run one attempt on the real runner, one at a time on the host. `checks.run` answers
+   * setup_required when the project's configured check is not the room's approved one or the
+   * baseline commit is absent: never run somewhere else and never passed.
    */
   private async run(
-    runner: RoomRunner,
-    config: CollabRunnerConfig,
+    checks: RoomChecks,
+    pilotProjectId: string,
     input: { job: RunnerJob; attemptId: string; snapshots: readonly unknown[]; profile: unknown },
     signal: AbortSignal | undefined,
     /** The scheduler's lifecycle: aborted by shutdown or ownership loss. */
     lifecycle: AbortSignal | undefined,
   ): Promise<DemoRunnerResult> {
-    const setup = (setupReason: string): DemoRunnerResult => ({
-      candidateDigest: candidateDigest(input.job),
-      attemptId: input.attemptId,
-      status: "setup_required",
-      checks: [],
-      setupReason,
-    });
-    if (checkProfileDigest(config.profile) !== input.job.checkProfileDigest) {
-      return setup(
-        "the operator runner profile does not hash to the room's approved profile digest",
-      );
-    }
-    if (!(await commitExists(config.baselineRepository, input.job.baseCommit))) {
-      return setup("the room's baseline commit is not in the operator baseline repository");
-    }
-    // Every run gets its own private directory, removed when the run ends however it ends: a
-    // cancelled run leaves an exclusive candidate directory behind, and the attempt's next run
-    // must not find it (CC-016).
-    const privateRoot = join(config.privateRoot, `${input.attemptId}-${randomUUID()}`);
     const turn = this.lane.then(() =>
-      runner({
-        job: input.job,
-        attemptId: input.attemptId,
-        snapshots: input.snapshots as never,
-        profile: input.profile as Record<string, unknown>,
-        baselineRepository: config.baselineRepository,
-        privateRoot,
-        trustedRoot: config.trustedRoot,
-        trustedInventory: config.trustedInventory,
-        imageRef: config.imageRef,
-        ...(signal === undefined ? {} : { signal }),
-      }),
+      checks.run(pilotProjectId, { ...input, ...(signal === undefined ? {} : { signal }) }),
     );
     this.lane = turn.catch(() => undefined);
-    let result: DemoRunnerResult;
-    try {
-      result = (await turn) as DemoRunnerResult;
-    } finally {
-      // Best effort: a directory that cannot be removed never collides (unique) and never
-      // decides the result.
-      await rm(privateRoot, { recursive: true, force: true }).catch(() => undefined);
-    }
+    const result = (await turn) as DemoRunnerResult;
     // A run this process aborted because it is shutting down or lost ownership (CC-016) is not
     // the candidate's result: stored, it would make the attempt terminal and the next owner would
     // never run it (A37). Thrown instead, the scheduler ends quietly and the dispatch stays pending
@@ -1453,7 +1335,7 @@ export interface RoomVerificationView {
 export async function roomVerificationView(
   db: Queryable,
   room: RoomRow,
-  runnerReady: boolean,
+  checks: Pick<RoomChecks, "configured"> | undefined,
 ): Promise<RoomVerificationView> {
   const fresh = await selectRoom(db, room);
   const presence = new Map(
@@ -1496,10 +1378,20 @@ export async function roomVerificationView(
   const profile = fresh.pins === null ? null : await pinnedProfile(db, room);
   const approvedProfile = profile !== null && !("code" in profile) ? profile.profile : null;
 
+  // Per project: this server checks a room only with the check configured for its project, and
+  // only while that is still the check the room was pinned to.
+  const configured = checks?.configured(room.pilot_project_id);
+  const ready =
+    configured !== undefined &&
+    (fresh.pins === null || fresh.pins.checkProfileDigest === configured.digest);
   const reasons: BoundaryProblem[] = [...fresh.setup];
-  if (!runnerReady) {
+  if (!ready) {
     reasons.push(
-      setupProblem("no runner is configured on this server (COCURRENT_COLLAB_RUNNER_CONFIG)"),
+      setupProblem(
+        configured === undefined
+          ? "no check is configured for this project on this server (COCURRENT_COLLAB_RUNNER_CONFIG)"
+          : "the configured check is not the one this room was set up with",
+      ),
     );
   }
 
@@ -1553,7 +1445,7 @@ export async function roomVerificationView(
   }
 
   const state: RoomVerification["state"] =
-    fresh.pins === null || !runnerReady
+    fresh.pins === null || !ready
       ? "setup_required"
       : candidate === null
         ? fresh.included.length === 0

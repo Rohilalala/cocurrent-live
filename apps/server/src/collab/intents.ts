@@ -1,3 +1,4 @@
+import type { RoomChecks } from "./checks.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import {
@@ -849,12 +850,12 @@ export async function roomStatus(
   pool: Pool,
   actor: DeviceActor,
   input: OperationInput,
-  runnerReady = false,
+  checks?: Pick<RoomChecks, "configured">,
 ): Promise<OperationOutcome<DataStatus>> {
   return inSnapshot(pool, async (db) => {
     const { participant, room } = await resolveParticipant(db, actor, input);
     // M4: verification, presence and contributions, read in this same snapshot.
-    const view = await roomVerificationView(db, room, runnerReady);
+    const view = await roomVerificationView(db, room, checks);
     const members = await db.query<ParticipantRow & { username: string; task_role: string }>(
       `SELECT p.id, p.room_id, p.device_id, p.member_id, p.state, u.username, m.task_role
          FROM collab_participants p

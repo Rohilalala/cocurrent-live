@@ -25,6 +25,7 @@ import { Record } from "./pages/Record.js";
 import { Review } from "./pages/Review.js";
 import { Reviews } from "./pages/Reviews.js";
 import { Room } from "./pages/Room.js";
+import { Checks } from "./pages/Checks.js";
 import { Rooms } from "./pages/Rooms.js";
 import { Shared } from "./pages/Shared.js";
 import { SignIn } from "./pages/SignIn.js";
@@ -75,6 +76,8 @@ function page(route: Route, company: Company) {
       return <Threads projectId={route.projectId} />;
     case "shares":
       return <Shared projectId={route.projectId} />;
+    case "checks":
+      return <Checks projectId={route.projectId} />;
     case "rooms":
       return <Rooms projectId={route.projectId} />;
     case "room":

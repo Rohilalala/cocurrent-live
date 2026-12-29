@@ -3,11 +3,12 @@ import { statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
 import {
-  CollabVerification,
-  readCollabRunnerConfig,
-  type CollabRunnerConfig,
+  createRoomChecks,
+  readChecksFile,
+  type CheckEntry,
   type RoomRunner,
-} from "./collab/verification.js";
+} from "./collab/checks.js";
+import { CollabVerification } from "./collab/verification.js";
 import { settingsJoinPolicy } from "./company/settings-routes.js";
 import { PURGE_PENDING, createPool, purgePending } from "./pool.js";
 import { migrate, readMigrations } from "./migrate.js";
@@ -70,10 +71,10 @@ export function resolveHost(
  */
 const RUNNER_MODULE = new URL("../../runner/src/demo-runner.ts", import.meta.url).href;
 
-/** The operator's runner config, or null when explicitly opted out; a string is the refusal. */
+/** The operator's checks file (one entry per project), or null when explicitly opted out; a string is the refusal. */
 export function resolveRunnerConfig(
   env: NodeJS.ProcessEnv = process.env,
-): CollabRunnerConfig | null | string {
+): CheckEntry[] | null | string {
   const path = env.COCURRENT_COLLAB_RUNNER_CONFIG ?? "";
   const opt = env.COCURRENT_COLLAB_VERIFICATION;
   if (path !== "" && opt !== undefined) {
@@ -84,18 +85,20 @@ export function resolveRunnerConfig(
       ? null
       : "COCURRENT_COLLAB_RUNNER_CONFIG must name the runner config, or set COCURRENT_COLLAB_VERIFICATION=off to serve without room verification";
   }
-  let config: CollabRunnerConfig;
+  let entries: CheckEntry[];
   try {
-    config = readCollabRunnerConfig(path);
+    entries = readChecksFile(path);
   } catch (err) {
     return err instanceof TypeError ? err.message : "the runner config is unreadable or not JSON";
   }
-  for (const key of ["baselineRepository", "trustedRoot"] as const) {
-    if (!(statSync(config[key], { throwIfNoEntry: false })?.isDirectory() ?? false)) {
-      return `runner config ${key} is not a directory`;
+  for (const entry of entries) {
+    for (const key of ["baselineRepository", "trustedRoot"] as const) {
+      if (!(statSync(entry[key], { throwIfNoEntry: false })?.isDirectory() ?? false)) {
+        return `runner config ${key} is not a directory`;
+      }
     }
   }
-  return config;
+  return entries;
 }
 
 /** The runner's container daemon answers. Bounded; the detail never carries output. */
@@ -211,9 +214,10 @@ export async function main(): Promise<number> {
       : new CollabVerification({
           pool,
           databaseUrl,
-          runner: ((await import(RUNNER_MODULE)) as { runDemoCandidate: RoomRunner })
-            .runDemoCandidate,
-          runnerConfig,
+          checks: createRoomChecks(
+            runnerConfig,
+            ((await import(RUNNER_MODULE)) as { runDemoCandidate: RoomRunner }).runDemoCandidate,
+          ),
           // Scheduler events carry ids, states and error names only. One JSON line each.
           onEvent: (event, payload) => {
             operability.schedulerEvent(event, payload);

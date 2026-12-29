@@ -80,7 +80,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = Object.freeze({
   plan: ({ pool }, actor, input) => planOperation(pool, actor, input),
   ack: ({ pool }, actor, input) => ackOperation(pool, actor, input),
   status: ({ pool, verification }, actor, input) =>
-    roomStatus(pool, actor, input, verification?.runnerReady() ?? false),
+    roomStatus(pool, actor, input, verification?.checks),
   finish: async ({ pool, verification }, actor, input) => {
     const outcome = await finishParticipant(pool, actor, input);
     if (verification !== undefined && outcome.data.replayed !== true) {

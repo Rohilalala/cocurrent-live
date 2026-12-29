@@ -2,8 +2,7 @@
  * LABELLED TEST COMPOSITION for ACCEPTANCE A37 (collab-m7.e2e.ts): the pilot routes and the
  * collaboration verification with the REAL Docker runner, in a process of their own, so the test
  * can stop it with SIGTERM while a candidate runs and start it again on the same port, data
- * directory and database. No production entry point wires collaboration verification yet
- * (pilot-serve-cli.js has none); this is `startServer` from m4-fixture.ts plus the SIGTERM path
+ * directory and database. This is `startServer` from m4-fixture.ts plus the SIGTERM path
  * of the service entry points, built from `apps/server/dist` and `apps/runner/src` unchanged.
  * The join policy is the LABELLED FIXTURE one (HD-B). Scheduler events and each runner start and
  * end are JSON lines on stderr (the service log the acceptance row asks for).
@@ -11,7 +10,8 @@
  *   COCURRENT_A37_SERVER='{"databaseUrl":…,"dataDir":…,"runnerConfig":<file>,"port":0}'
  */
 import Fastify from "fastify";
-import { CollabVerification, readCollabRunnerConfig } from "../../dist/collab/verification.js";
+import { createRoomChecks, readChecksFile } from "../../dist/collab/checks.js";
+import { CollabVerification } from "../../dist/collab/verification.js";
 import { registerPilot } from "../../dist/pilot/routes.js";
 import { createPool } from "../../dist/pool.js";
 import { runDemoCandidate } from "../../../runner/src/demo-runner.ts";
@@ -22,17 +22,31 @@ const line = (event, payload = {}) =>
     `${JSON.stringify({ event, ...payload, pid: process.pid, at: Date.now() })}\n`,
   );
 
+const anyProject = (one) => ({
+  configured: () => one.configured("any"),
+  harness: () => one.harness("any"),
+  commits: () => one.commits("any"),
+  commit: (_, commit) => one.commit("any", commit),
+  find: (_, commit) => one.find("any", commit),
+  run: (_, input) => one.run("any", input),
+});
+
 const pool = createPool(options.databaseUrl);
 const verification = new CollabVerification({
   pool,
   databaseUrl: options.databaseUrl,
-  runner: async (input) => {
-    line("runner_start", { attemptId: input.attemptId });
-    const result = await runDemoCandidate(input);
-    line("runner_end", { attemptId: input.attemptId, status: result.status });
-    return result;
-  },
-  runnerConfig: readCollabRunnerConfig(options.runnerConfig),
+  // The A37 room is seeded by SQL under whatever project the suite made; this child answers for it.
+  checks: anyProject(
+    createRoomChecks(
+      readChecksFile(options.runnerConfig).map((e) => ({ ...e, pilotProjectId: "any" })),
+      async (input) => {
+        line("runner_start", { attemptId: input.attemptId });
+        const result = await runDemoCandidate(input);
+        line("runner_end", { attemptId: input.attemptId, status: result.status });
+        return result;
+      },
+    ),
+  ),
   onEvent: (event, payload) => line(event, payload),
 });
 const app = Fastify({ bodyLimit: 1_048_576 });

@@ -348,6 +348,8 @@ describe.skipIf(DATABASE_URL === "")("CC-024 isolation sweep over the registered
     "GET /projects/:projectId/threads": { ok: 200 },
     "GET /projects/:projectId/threads/:threadId": { ok: 200 },
     "GET /projects/:projectId/shares": { ok: 200 },
+    "GET /projects/:projectId/checks": { ok: 200 },
+    "GET /projects/:projectId/checks/commits": { ok: 200 },
     "GET /projects/:projectId/rooms": { ok: 200 },
     "GET /projects/:projectId/rooms/:roomId": { ok: 200 },
     "GET /companies/:companyId/members": { ok: 200, by: "admin" },
@@ -478,7 +480,14 @@ describe.skipIf(DATABASE_URL === "")("CC-024 isolation sweep over the registered
       by: "engineer",
       body: () => ({ title: "t", body: "b" }),
     },
+    "POST /projects/:projectId/checks/approve": {
+      ok: 403,
+      by: "approver",
+      body: () => ({ expectedDigest: "0".repeat(64), password: "no" }),
+    },
     "POST /projects/:projectId/rooms": { ok: 201, body: () => ({ title: "r" }) },
+    // This server has no checks file: the rightful PM gets past the room lookup and no further.
+    "POST /projects/:projectId/rooms/:roomId/pins": { ok: 409, body: () => ({}) },
     "POST /projects/:projectId/rooms/:roomId/participants/:participantId/release": {
       ok: 409,
       at: () => ({ participantId: id.participant as string }),

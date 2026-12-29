@@ -1,3 +1,4 @@
+import { DecisionDialog } from "../ui/DecisionDialog.js";
 import {
   Alert02Icon,
   GitCompareIcon,
@@ -6,7 +7,7 @@ import {
   Tick02Icon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useState } from "react";
 import { api, ApiError } from "../api.js";
 import { collectionMeta } from "../collections.js";
 import { day, plural } from "../format.js";
@@ -14,7 +15,6 @@ import { useProject } from "../session.js";
 import { PageHead } from "../shell/Header.js";
 import type { Change, GraphNode, ReviewView } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
-import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
 import { Link } from "../ui/Link.js";
 import { SectionHead } from "../ui/Section.js";
@@ -385,7 +385,6 @@ export function Decide({
   onDone: () => void;
   onStale: (error: ApiError) => void;
 }) {
-  const [password, setPassword] = useState("");
   const [reason, setReason] = useState("");
   const decide = useAction(
     useCallback(
@@ -400,8 +399,7 @@ export function Decide({
       [projectId, review.proposal.id, verb, onStale],
     ),
   );
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const confirm = async (password: string) => {
     const body =
       verb === "approve"
         ? {
@@ -414,67 +412,36 @@ export function Decide({
             reason: reason.trim(),
             password,
           };
-    const done = await decide.run(body);
-    setPassword("");
-    if (done !== undefined) onDone();
+    if ((await decide.run(body)) !== undefined) onDone();
   };
-  const wrongPassword =
-    decide.error?.code === "FORBIDDEN" && /password/i.test(decide.error.message);
   return (
-    <Dialog
-      open
+    <DecisionDialog
       title={verb === "approve" ? "Approve this proposal" : "Reject this proposal"}
+      hint={
+        verb === "approve"
+          ? `It becomes revision ${String(review.proposal.currentRevision + 1)}, the context every session reads. You're approving exactly what you reviewed (digest ${review.proposal.proposalDigest.slice(0, 12)}).`
+          : "The author sees your reason. The proposal can't be approved afterwards."
+      }
+      confirm={verb === "approve" ? "Approve" : "Reject"}
+      busy={decide.busy}
+      error={decide.error}
       onClose={onClose}
+      onConfirm={confirm}
     >
-      <form className="stack" onSubmit={submit}>
-        <p className="hint">
-          {verb === "approve"
-            ? `It becomes revision ${String(review.proposal.currentRevision + 1)}, the context every session reads. You're approving exactly what you reviewed (digest ${review.proposal.proposalDigest.slice(0, 12)}).`
-            : "The author sees your reason. The proposal can't be approved afterwards."}
-        </p>
-        {verb === "reject" && (
-          <div className="field">
-            <label htmlFor="reject-reason">Reason</label>
-            <textarea
-              id="reject-reason"
-              className="input area"
-              rows={3}
-              maxLength={2000}
-              required
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </div>
-        )}
+      {verb === "reject" && (
         <div className="field">
-          <label htmlFor="decide-password">Your password</label>
-          <input
-            id="decide-password"
-            className="input"
-            type="password"
-            autoComplete="current-password"
+          <label htmlFor="reject-reason">Reason</label>
+          <textarea
+            id="reject-reason"
+            className="input area"
+            rows={3}
+            maxLength={2000}
             required
-            autoFocus
-            aria-invalid={wrongPassword || undefined}
-            aria-describedby={wrongPassword ? "decide-problem" : undefined}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
           />
         </div>
-        {decide.error !== null && (
-          <p id="decide-problem" className="error-text" role="alert">
-            {problem(decide.error)}
-          </p>
-        )}
-        <div className="modal-actions">
-          <button className="btn-line caps" type="button" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="btn-dark caps" type="submit" disabled={decide.busy}>
-            {verb === "approve" ? "Approve" : "Reject"}
-          </button>
-        </div>
-      </form>
-    </Dialog>
+      )}
+    </DecisionDialog>
   );
 }

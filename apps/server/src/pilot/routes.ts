@@ -57,6 +57,7 @@ import { registerDraftRoutes } from "../company/drafts.js";
 import { registerKnowledgeImport } from "../company/knowledge.js";
 import { registerReviewRoutes } from "../company/review.js";
 import { registerRoomRoutes } from "../company/rooms.js";
+import { registerCheckRoutes } from "../company/checks.js";
 import { registerShareRoutes } from "../company/sharing.js";
 import { registerThreadRoutes } from "../company/threads.js";
 import { registerCompanyRoutes } from "../company/routes.js";
@@ -271,6 +272,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerThreadRoutes(scope, deps);
       registerShareRoutes(scope, deps);
       registerRoomRoutes(scope, deps);
+      registerCheckRoutes(scope, deps);
       registerCollabOperations(scope, {
         pool: deps.pool,
         // Room joins follow the project's settings (company dashboard D9, closing HD-B).
