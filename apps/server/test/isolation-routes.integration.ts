@@ -354,6 +354,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 isolation sweep over the registered
     "GET /companies/:companyId/projects": { ok: 200, by: "admin" },
     "GET /companies/:companyId/teams": { ok: 200, by: "admin" },
     "GET /companies/:companyId/operator-actions": { ok: 200, by: "admin" },
+    "GET /companies/:companyId/storage": { ok: 200, by: "admin" },
     "GET /settings/:scope/:scopeId": { ok: 200 },
     "GET /settings/:scope/:scopeId/history": { ok: 200 },
     "GET /rooms/:roomId/snapshots/latest": { ok: 200, by: "device" },

@@ -87,6 +87,10 @@ export function problem(error: ApiError): string {
       return `${error.message}.`;
     case "TOO_MANY_IN_FLIGHT":
       return "Too many large uploads at once. Try again in a moment.";
+    case "COMPANY_STORAGE_FULL":
+      return "Your company's storage is full, so this wasn't saved. A company admin sees it in Company settings; whoever runs the server can free space or raise the limit.";
+    case "SERVER_STORAGE_FULL":
+      return "The server's disk is nearly full, so this wasn't saved. Tell whoever runs the server.";
     case "SERVER_BUSY":
       return "The server is busy. Try again in a moment.";
     case "REVISION_CONFLICT":
