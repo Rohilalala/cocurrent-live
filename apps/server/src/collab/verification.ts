@@ -1350,7 +1350,7 @@ export function replayClearance(
   profile: CheckProfile,
 ): RoomVerification["failures"] {
   const failures: ReplayedFailure[] = [];
-  const open = new Map<string, AlikeFailures>();
+  const alike = new Map<string, AlikeFailures>();
   const mapped = new Map(profile.commands.map((c) => [c.checkId, [...c.acceptanceIds]]));
 
   /** Decides `groups` against attempt `at`, the `index`th of the history. */
@@ -1394,20 +1394,20 @@ export function replayClearance(
           member.failure.clearedBy = a.attemptId;
         }
       }
-      if (record.cleared) open.delete(key);
+      if (record.cleared) alike.delete(key);
     }
   };
 
   for (const [index, a] of attempts.entries()) {
     if (!counts(a)) continue;
     // Clearing takes a complete run over every required session that passes each failed check.
-    if (open.size > 0 && a.excluded.length === 0) {
+    if (alike.size > 0 && a.excluded.length === 0) {
       const passed = new Set(
         checksOf(a.result)
           .filter((c) => c.result === "passed" && c.exitCode === 0)
           .map((c) => c.checkId),
       );
-      const could = [...open].filter(([, group]) =>
+      const could = [...alike].filter(([, group]) =>
         group.case.failure.failedCheckIds.every((id) => passed.has(id)),
       );
       if (could.length > 0) decide(a, index, could);
@@ -1429,7 +1429,7 @@ export function replayClearance(
     const includedSessionIds = a.included.map((c) => c.sessionId);
     // decideFailureClearing reads nothing else of a failure: its criteria follow from these checks.
     const key = JSON.stringify([failedCheckIds, includedSessionIds, excludedSessions]);
-    let group = open.get(key);
+    let group = alike.get(key);
     if (group === undefined) {
       const digest = candidateDigest(a.job);
       group = {
@@ -1454,7 +1454,7 @@ export function replayClearance(
         },
         members: [],
       };
-      open.set(key, group);
+      alike.set(key, group);
     }
     group.members.push({ failure, at: index, decidedAt: -1 });
   }
@@ -1462,7 +1462,7 @@ export function replayClearance(
   // What is still open says why, in the words of the last attempt after it that could be matched.
   for (let index = attempts.length - 1; index >= 0; index -= 1) {
     const a = attempts[index] as StoredAttempt;
-    const waiting = [...open].filter(([, group]) =>
+    const waiting = [...alike].filter(([, group]) =>
       group.members.some((m) => m.at < index && m.decidedAt < index),
     );
     if (waiting.length > 0 && counts(a)) decide(a, index, waiting);
