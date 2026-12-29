@@ -23,7 +23,7 @@ import {
 } from "../pilot/routes.js";
 import { can, type Access } from "./access.js";
 import { approvalOf } from "./checks.js";
-import { BranchUnreadable, ChecksUnreachable } from "../collab/checks-client.js";
+import { ChecksUnreachable, NoStartingCommit } from "../collab/checks-client.js";
 import { requireDashboard } from "./review.js";
 import { inTransaction } from "./members.js";
 import { approverOf, people, projectAccess } from "./routes.js";
@@ -61,8 +61,8 @@ async function startingCommit(deps: PilotDeps, access: Access, requested: unknow
     return { configured, reachable, commit: null };
   }
   if (requested === undefined) {
-    const commits = await checks.commits(access.projectId);
-    return { configured, reachable, commit: commits?.[0] ?? null, unreadable: commits === null };
+    const [newest] = await checks.commits(access.projectId);
+    return { configured, reachable, commit: newest ?? null };
   }
   const commit = await checks.find(access.projectId, requested);
   if (commit?.onBranch !== true) {
@@ -254,8 +254,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
           ["CHECKS_UNREACHABLE"],
         );
       }
-      // The same for a branch that cannot be read just now.
-      if (approval.profileId !== null && start.unreadable === true) throw new BranchUnreadable();
+      if (approval.latest !== null && start.commit === null) throw new NoStartingCommit();
       const pins =
         approval.profileId === null || start.commit === null
           ? null
@@ -281,9 +280,8 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
           pins?.profileId ?? null,
         ],
       );
-      // Why this room has no checks, for the answer: the check's own state, or the branch.
-      const unchecked =
-        pins !== null ? null : approval.state === "approved" ? "no_commit" : approval.state;
+      // Why this room has no checks, for the answer: the check's own state.
+      const unchecked = pins !== null ? null : approval.state;
       return { specRevision: revision, pins, unchecked };
     });
     const who = await people(pool, [access.actor.userId]);
@@ -337,13 +335,13 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       }
       if (!start.reachable) throw new ChecksUnreachable();
       const approval = await approvalOf(db, access.projectId, start.configured);
+      if (approval.latest !== null && start.commit === null) throw new NoStartingCommit();
       if (start.configured === undefined) {
         throw refuse("no check is configured for this project", "CHECKS_NOT_CONFIGURED");
       }
       if (approval.profileId === null) {
         throw refuse("the configured check is not approved", "CHECK_NOT_APPROVED");
       }
-      if (start.unreadable === true) throw new BranchUnreadable();
       if (start.commit === null) {
         throw refuse("the baseline branch has no readable commit", "COMMIT_NOT_ON_BRANCH");
       }

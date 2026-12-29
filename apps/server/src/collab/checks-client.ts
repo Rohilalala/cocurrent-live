@@ -30,15 +30,19 @@ export class ChecksUnreachable extends PilotError {
   }
 }
 
-/** The starting branch gave no commit, though the repository should have one. */
-export class BranchUnreadable extends PilotError {
+/**
+ * The project's check is approved and there is no commit to start a room from: its branch or
+ * repository cannot be read, or the checks file has no entry for it. A check is only approved while
+ * its branch can be read, so something is wrong, whatever it is.
+ */
+export class NoStartingCommit extends PilotError {
   constructor() {
     super(
       "CONFLICT",
-      "the project's starting branch cannot be read, so a room would open without its check; " +
-        "try again in a moment, and if it stays so the person who runs the server looks at the " +
-        "starting repository and its branch",
-      ["BRANCH_UNREADABLE"],
+      "this project's check is approved but there is no starting commit for it now, so a room " +
+        "would be left without its check; try again in a moment, and if it stays so the person who " +
+        "runs the server looks at its checks file and the starting repository",
+      ["NO_STARTING_COMMIT"],
     );
   }
 }

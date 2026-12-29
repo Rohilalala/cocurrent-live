@@ -430,6 +430,15 @@ export function StartingCommit({
   if (check.state !== "ready" || commits.state !== "ready")
     return <Loading label="Loading checks" />;
   const list = commits.data.commits;
+  // An approved check with no commit to start from: the server opens no room without it.
+  if (check.data.approval !== null && list.length === 0) {
+    return (
+      <p className="hint" role="alert">
+        This project's check is approved but has no starting commit now, so a room can't be given its
+        check. The person who runs the server looks at its checks file and starting repository.
+      </p>
+    );
+  }
   if (check.data.state !== "approved" || list.length === 0) {
     return (
       <p className="hint">

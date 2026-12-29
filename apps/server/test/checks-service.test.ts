@@ -705,21 +705,6 @@ describe("the web server's side", () => {
     ...(signal === undefined ? {} : { signal }),
   });
 
-  test("a branch that cannot be read is told apart from a repository with no commit", async () => {
-    const root = folder();
-    const op = operator(root);
-    const asked = async (entry: CheckEntry) => {
-      const s = await started([entry], {}, folder());
-      const checks = client(s.socket);
-      await checks.refresh();
-      return checks.commits(PROJECT);
-    };
-    const empty = join(root, "empty");
-    execFileSync("git", ["init", "--quiet", "--initial-branch=main", empty]);
-    expect(await asked({ ...op.entry, baselineRepository: empty })).toEqual([]);
-    expect(await asked({ ...op.entry, baselineRef: "refs/heads/gone" })).toBeNull();
-  });
-
   test("an answer counts for the grace and no longer, and a return is noticed", async () => {
     const root = folder();
     const op = operator(root);

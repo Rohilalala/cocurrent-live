@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { readable, visible, type ConfiguredCheck, type RoomChecks } from "../collab/checks.js";
-import { BranchUnreadable, ChecksUnreachable } from "../collab/checks-client.js";
+import { ChecksUnreachable } from "../collab/checks-client.js";
 import { approveConfiguredCheck, readApprovedSpec } from "../collab/spec.js";
 import { PilotError } from "../pilot/errors.js";
 import { bodyObject, ok, recordActivity, rejectUnknown, type PilotDeps } from "../pilot/routes.js";
@@ -152,9 +152,7 @@ export function registerCheckRoutes(app: FastifyInstance, deps: PilotDeps): void
     async (req, reply) => {
       const access = await projectAccess(deps, req, req.params.projectId, "room.create");
       requireDashboard(access);
-      const commits = await checksNow()?.commits(access.projectId);
-      if (commits === null) throw new BranchUnreadable();
-      return ok(reply, { commits: commits ?? [] });
+      return ok(reply, { commits: (await checksNow()?.commits(access.projectId)) ?? [] });
     },
   );
 
