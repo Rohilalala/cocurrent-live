@@ -444,6 +444,38 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     expect(await told(r.arjun, r.ws)).toHaveLength(1);
   });
 
+  test("more files than a pair is compared over: said on the pair, nothing searched or compared", async () => {
+    const r = await newRoom();
+    let compared = 0;
+    comparer = { compare: (input, signal) => (compared += 1, real.compare(input, signal)) };
+    active = make({ maxPaths: 1 });
+    const work = (side: string): Work => ({ "src/a.ts": [USER, side], "src/b.ts": [USER, side] });
+    await save(r.priya, r.ws, work(LINES_A));
+    await save(r.arjun, r.ws, work(LINES_B));
+    const pair = await pool.query<{ failure: string }>("SELECT failure FROM collab_pairs WHERE room_id = $1", [r.id]);
+    expect([compared, pair.rows[0]?.failure]).toEqual([0, "too large to compare"]);
+  });
+
+  test("when the search for taken-over work runs out of time, those files are not judged", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(LINES_A));
+    // Much history to search: 300 earlier snapshots of 300 files.
+    await pool.query(
+      `INSERT INTO session_snapshots (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit, spec_revision, intent_revision, manifest, blobs_dir)
+       SELECT s.project_id, s.session_id, s.sequence + g, md5(g::text) || md5(g::text || 'x'), s.epoch_id, s.base_commit, s.spec_revision, s.intent_revision,
+              jsonb_build_object('files', (SELECT jsonb_agg(jsonb_build_object('path', 'f' || i, 'sha256', md5(i::text || g::text))) FROM generate_series(1, 300) i) || (s.manifest -> 'files')),
+              s.blobs_dir
+         FROM session_snapshots s, generate_series(1, 300) g WHERE s.project_id = $1`,
+      [r.ws],
+    );
+    await pool.query("UPDATE collab_changes SET sequence = 301 WHERE room_id = $1", [r.id]);
+    active = make({ searchTimeoutMs: 1 });
+    await save(r.arjun, r.ws, lines(LINES_B));
+    expect(await told(r.arjun, r.ws)).toEqual([]);
+    const pair = await pool.query<{ left_out: string[]; failure: string | null }>("SELECT left_out, failure FROM collab_pairs WHERE room_id = $1", [r.id]);
+    expect(pair.rows).toEqual([{ left_out: ["src/user.ts"], failure: null }]);
+  });
+
   test("a method that is gone is not spoken: whose it was is not known", async () => {
     const r = await newRoom();
     const py = "class User:\n    def save(self):\n        return 1\n";

@@ -11,6 +11,7 @@ import { onDisk, type Storage } from "../pilot/storage.js";
 import type { CompareFinding, CompareInput, Comparer, Side } from "./compare-client.js";
 import { appendEvent } from "./events.js";
 import { withRoomLock } from "./rooms.js";
+import { rollback } from "../pool.js";
 import {
   MAX_BLOB_BYTES,
   ended,
@@ -66,6 +67,16 @@ const RETRY_MS = 5_000;
 export const CANNOT_MS = 300_000;
 /** Notices for one pair at a time; the rest are counted in one line. */
 const NOTICES = 3;
+/** Files one pair is compared over; more is a mass change nobody reads line by line. */
+const MAX_PATHS = 1_000;
+/**
+ * How far back the search for taken-over work looks: the other's newest snapshots. Measured with
+ * manifests of 2,000 files (PostgreSQL 17): 100 take 37 ms, 200 take 70 ms, 500 take 370 ms, on a
+ * database everybody shares. Work taken over more than this many saves ago is compared again.
+ */
+const SEARCHED = 200;
+/** Past this the answer is "not known", and the files it was about are not judged. */
+const SEARCH_TIMEOUT_MS = 1_000;
 /** Why two are not being compared, as they read it. */
 const WHY: Readonly<Record<string, string>> = {
   "no list of changes": "one of you sends no list of changes",
@@ -284,6 +295,12 @@ const dropped = (was: Sides, is: Sides) =>
   Object.keys(was).some((f) => was[f]!.some(([sha, listed], i) => listed && !is[f]![i]![1] && is[f]![i]![0] === sha));
 const sameBytes = (was: Sides, is: Sides) => Object.keys(was).every((f) => was[f]!.every(([sha], i) => is[f]![i]![0] === sha));
 
+/** The saved versions of files both sides changed. */
+const inBoth = (mine: readonly (readonly [string, string | null])[], theirs: readonly (readonly [string, string | null])[]) => {
+  const other = new Set(theirs.map(([path]) => path));
+  return mine.filter((f): f is readonly [string, string] => f[1] !== null && other.has(f[0]));
+};
+
 export interface ConflictsOptions {
   readonly pool: Pool;
   readonly blobRoot: string;
@@ -294,6 +311,8 @@ export interface ConflictsOptions {
   readonly retryMs?: number;
   readonly budgetBytes?: number;
   readonly cannotMs?: number;
+  readonly maxPaths?: number;
+  readonly searchTimeoutMs?: number;
   /** Ids and states only. */
   readonly onEvent?: (event: string, payload: Record<string, unknown>) => void;
 }
@@ -556,17 +575,37 @@ export class CollabConflicts {
     });
   }
 
-  /** Which of these saved versions the other one had saved themself at some time. */
-  private async heldBy(pair: Pair, participant: string, files: readonly (readonly [string, string | null])[]): Promise<Set<string>> {
-    const had = files.filter((f): f is readonly [string, string] => f[1] !== null);
-    const res = await this.o.pool.query<{ path: string }>(
-      `SELECT q.path FROM unnest($2::text[], $3::text[]) AS q(path, sha)
-        WHERE EXISTS (SELECT 1 FROM session_snapshots s JOIN collab_rooms r ON r.project_id = s.project_id
-                       WHERE r.id = $1 AND s.session_id = $4
-                         AND s.manifest -> 'files' @> jsonb_build_array(jsonb_build_object('path', q.path, 'sha256', q.sha)))`,
-      [pair.room, had.map(([path]) => path), had.map(([, sha]) => sha), wireId.participant(participant)],
-    );
-    return new Set(res.rows.map((r) => r.path));
+  /**
+   * Which of these saved versions the other one had saved themself, among their newest snapshots,
+   * or null when the database could not answer in time. Their manifests are expanded once.
+   */
+  private async heldBy(pair: Pair, participant: string, files: readonly (readonly [string, string])[]): Promise<Set<string> | null> {
+    if (files.length === 0) return new Set();
+    const db = await this.o.pool.connect();
+    let broken: Error | undefined;
+    try {
+      await db.query("BEGIN READ ONLY");
+      await db.query(`SET LOCAL statement_timeout = ${String(Math.trunc(this.o.searchTimeoutMs ?? SEARCH_TIMEOUT_MS))}`);
+      const res = await db.query<{ path: string }>(
+        `WITH recent AS (
+           SELECT s.manifest -> 'files' AS files FROM session_snapshots s JOIN collab_rooms r ON r.project_id = s.project_id
+            WHERE r.id = $1 AND s.session_id = $4 ORDER BY s.sequence DESC LIMIT ${String(SEARCHED)})
+         SELECT DISTINCT q.path FROM recent
+           CROSS JOIN LATERAL jsonb_array_elements(recent.files) AS f
+           JOIN unnest($2::text[], $3::text[]) AS q(path, sha)
+             ON q.path = f.value ->> 'path' AND q.sha = f.value ->> 'sha256'`,
+        [pair.room, files.map(([path]) => path), files.map(([, sha]) => sha), wireId.participant(participant)],
+      );
+      await db.query("COMMIT");
+      return new Set(res.rows.map((r) => r.path));
+    } catch (error) {
+      broken = await rollback(db);
+      // query_canceled: ran out of its time.
+      if ((error as { code?: string }).code === "57014") return null;
+      throw error;
+    } finally {
+      db.release(broken);
+    }
   }
 
   /** Why the pair was not compared, or null when it was. */
@@ -588,10 +627,22 @@ export class CollabConflicts {
     };
     const [mine, theirs] = [ownStarts(a), ownStarts(b)];
     let [savedA, savedB] = [listed(a, mine), listed(b, theirs)];
-    // Work one took over from the other (a hand-off, a patch, a copy) is continued, not clashed with.
-    const [receivedByB, receivedByA] = [await this.heldBy(pair, pair.b, savedA), await this.heldBy(pair, pair.a, savedB)];
-    savedA = savedA.filter(([path]) => !receivedByB.has(path));
-    savedB = savedB.filter(([path]) => !receivedByA.has(path));
+    // Before anything is searched or read: how many files, and how many bytes.
+    if (new Set([...savedA, ...savedB].map(([path]) => path)).size > (this.o.maxPaths ?? MAX_PATHS)) return "too large to compare";
+    const everyStart = [...(a.changes ?? []), ...(b.changes ?? [])].map((c) => c.start);
+    const everySaved = [...savedA, ...savedB].map(([, sha]) => sha);
+    if ((await totalBytes(dir, [...everyStart, ...everySaved].filter((sha) => sha !== null))) > this.budgetBytes) return "too large to compare";
+    // Work one took over from the other (a hand-off, a patch, a copy) is continued, not clashed
+    // with. Only a file both changed can clash that way.
+    const [askA, askB] = [inBoth(savedA, savedB), inBoth(savedB, savedA)];
+    const receivedByB = await this.heldBy(pair, pair.b, askA);
+    const receivedByA = receivedByB === null ? null : await this.heldBy(pair, pair.a, askB);
+    // Not known whether it was taken over: not judged, so never a warning about it.
+    if (receivedByA === null || receivedByB === null) for (const [path] of [...askA, ...askB]) leftOut.add(path);
+    else {
+      savedA = savedA.filter(([path]) => !receivedByB.has(path));
+      savedB = savedB.filter(([path]) => !receivedByA.has(path));
+    }
     // Two starts for one file: the older change can be moved onto the newer one, if we know which is which.
     const older = new Map<string, { side: Side; start: string; onto: string }>();
     for (const [path, shaA] of savedA) {
@@ -609,8 +660,6 @@ export class CollabConflicts {
         const start = older.get(path)?.onto ?? c.start;
         return start === null ? [] : [[path, start] as const];
       });
-    const shas = [...starts, ...savedA, ...savedB, ...[...older].map(([path, o]) => [path, o.start] as const)].flatMap(([, sha]) => (sha === null ? [] : [sha]));
-    if ((await totalBytes(dir, shas)) > this.budgetBytes) return "too large to compare";
     // One version under many names is read once.
     const texts = new Map<string, Promise<string | null>>();
     const read = (sha: string): Promise<string | null> => {
