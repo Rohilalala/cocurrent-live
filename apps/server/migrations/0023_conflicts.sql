@@ -6,9 +6,12 @@
 --   collab_pairs     the newest pair of snapshots compared, so an older result never replaces it.
 --   collab_findings  what clashes, between which two, and whether it was said.
 --
--- Forward-only. Manual rollback, never run by the harness, with the server stopped:
---   DROP TABLE collab_findings, collab_pairs, collab_changes;
---   DELETE FROM cocurrent_migrations WHERE version = '0023';
+-- Forward-only. Manual rollback, never run by the harness, with the server stopped.
+-- test/deletion-rollback.integration.ts runs the lines between the markers (before 0022's).
+-- BEGIN ROLLBACK
+-- DROP TABLE collab_findings, collab_pairs, collab_changes;
+-- DELETE FROM cocurrent_migrations WHERE version = '0023';
+-- END ROLLBACK
 
 CREATE TABLE collab_changes (
   room_id        UUID        NOT NULL REFERENCES collab_rooms (id),

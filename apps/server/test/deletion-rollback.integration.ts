@@ -12,11 +12,16 @@ import { person, rowHashes, seed } from "./support/tenant-seed.js";
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
 
-const rollback = () =>
-  readFileSync(new URL("../migrations/0022_deletion.sql", import.meta.url), "utf8")
+const rollbackOf = (migration: string) =>
+  readFileSync(new URL(`../migrations/${migration}`, import.meta.url), "utf8")
     .split("-- BEGIN ROLLBACK\n")[1]!
     .split("-- END ROLLBACK")[0]!
     .replace(/^-- ?/gm, "");
+
+/** History is append-only, so what came after 0022 is rolled back first, newest first. */
+const rollback = () => rollbackOf("0023_conflicts.sql") + rollbackOf("0022_deletion.sql");
+/** Tables 0023 adds: its rollback drops them with their rows. */
+const LATER = ["cocurrent_migrations", "collab_changes", "collab_pairs", "collab_findings"];
 
 describe.skipIf(DATABASE_URL === "")("rollback of migration 0022, then migrate again", () => {
   let pool: Pool;
@@ -30,10 +35,8 @@ describe.skipIf(DATABASE_URL === "")("rollback of migration 0022, then migrate a
     await pool?.end();
   });
 
-  const rows = async () => {
-    const { cocurrent_migrations: _, ...rest } = await rowHashes(pool);
-    return rest;
-  };
+  const rows = async () =>
+    Object.fromEntries(Object.entries(await rowHashes(pool)).filter(([table]) => !LATER.includes(table)));
 
   test.each(["empty", "filled"])(
     "on an %s database",
