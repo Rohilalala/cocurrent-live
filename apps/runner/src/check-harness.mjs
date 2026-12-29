@@ -165,6 +165,8 @@ const TAG = new RegExp(String.raw`<(/?)(${NAME})((?:\s+${NAME}\s*=\s*(?:"[^<"]*"
 const ENTITY = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/;
 const BAD = /^(?:flaky|rerun)?(?:failure|error)$/i;
 
+const wrong = (what) => { throw new Error(what); };
+
 /**
  * The test cases of one report that passed and that failed. It reads no more XML than such reports
  * hold, and throws on anything else: a DOCTYPE, an entity of its own, a report that is cut off.
@@ -177,7 +179,6 @@ function readJunit(content) {
   let failed = 0;
   let claimed = false; // a suite says so in its own counts
   let test; // the open test case: 'passed', 'skipped' or 'failed'
-  const wrong = (what) => { throw new Error(what); };
   const past = (end, from) => {
     const at = text.indexOf(end, from);
     return at < 0 ? wrong('it is cut off') : at + end.length;
@@ -200,10 +201,10 @@ function readJunit(content) {
     else {
       TAG.lastIndex = at;
       // A DOCTYPE, an ENTITY and a broken tag all end here.
-      const [whole, closing, name, attributes, empty] = TAG.exec(text) ?? wrong('it is not XML, or has a DOCTYPE');
+      const [whole, closing, name, attributes, selfClosing] = TAG.exec(text) ?? wrong('it is not XML, or has a DOCTYPE');
       at += whole.length;
       if (closing) {
-        if (attributes || empty || open.pop() !== name) wrong('it is not XML');
+        if (attributes || selfClosing || open.pop() !== name) wrong('it is not XML');
         closed(name);
         continue;
       }
@@ -223,7 +224,7 @@ function readJunit(content) {
         if (test === undefined) failed += 1;
         else test = 'failed';
       } else if (name === 'skipped' && parent === 'testcase' && test === 'passed') test = 'skipped';
-      if (empty) closed(name);
+      if (selfClosing) closed(name);
       else open.push(name);
     }
   }
