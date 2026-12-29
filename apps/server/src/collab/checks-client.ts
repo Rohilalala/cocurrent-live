@@ -30,6 +30,23 @@ export class ChecksUnreachable extends PilotError {
   }
 }
 
+/**
+ * The project's check is approved and there is no commit to start a room from: its branch or
+ * repository cannot be read, or the checks file has no entry for it. A check is only approved while
+ * its branch can be read, so something is wrong, whatever it is.
+ */
+export class NoStartingCommit extends PilotError {
+  constructor() {
+    super(
+      "CONFLICT",
+      "this project's check is approved but there is no starting commit for it now, so a room " +
+        "would be left without its check; try again in a moment, and if it stays so the person who " +
+        "runs the server looks at its checks file and the starting repository",
+      ["NO_STARTING_COMMIT"],
+    );
+  }
+}
+
 const of = (project: string) => `/projects/${encodeURIComponent(project)}`;
 
 /** Read through a call: the caller changes it at any time, which narrowing cannot know. */

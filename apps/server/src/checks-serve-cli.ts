@@ -78,8 +78,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       concurrency: Number(env["COCURRENT_CHECKS_CONCURRENT"] || 1),
       logging: createOperability(env["COCURRENT_RELEASE_ID"] || "unset").serverOptions,
     });
-    if (removed.containers + removed.folders > 0) {
-      service.app.log.warn(removed, "removed what a stopped run left");
+    const { failed, ...counts } = removed;
+    if (counts.containers + counts.folders > 0) {
+      service.app.log.warn(counts, "removed what a stopped run left");
+    }
+    if (failed !== null) {
+      service.app.log.warn({ detail: failed }, "a stopped run left what could not be removed");
     }
   } catch (error) {
     // The reasons name the checks file's own fields and projects, never its contents.

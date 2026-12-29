@@ -193,7 +193,12 @@ export async function seed(
     await insert(pool, "attempt_results", {
       ...bound,
       status: "passed",
-      result: j({ logs: `${w} runner log`, checks: [], setupReason: `${w} setup reason` }),
+      result: j({
+        logs: `${w} runner log`,
+        output: `${w} check output`,
+        checks: [],
+        setupReason: `${w} setup reason`,
+      }),
     });
     if (mine) {
       await insert(pool, "project_attempt_cursor", {

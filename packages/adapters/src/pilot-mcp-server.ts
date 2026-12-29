@@ -309,8 +309,12 @@ function registryResult(envelope: OperationEnvelope): unknown {
     );
   }
   // Teammate words travel under their labels: every notice leads the tool text (M6, M7).
-  const data = envelope.data as { notice?: unknown; handoffNotice?: unknown } | null;
-  const notices = [data?.notice, data?.handoffNotice].filter(
+  const data = envelope.data as {
+    notice?: unknown;
+    handoffNotice?: unknown;
+    checkOutputNotice?: unknown;
+  } | null;
+  const notices = [data?.notice, data?.handoffNotice, data?.checkOutputNotice].filter(
     (n): n is string => typeof n === "string",
   );
   const text = `${notices.map((n) => `${n}\n`).join("")}${envelope.operation} answered at revision ${String(envelope.revision)} (request ${envelope.requestId})\n---\n${JSON.stringify(envelope.data)}`;

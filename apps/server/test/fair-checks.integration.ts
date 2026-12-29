@@ -895,7 +895,7 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
     );
     expect(events.rows).toEqual([
       {
-        summary: "A verification result was recorded for this room: incomplete",
+        summary: "A verification result was recorded for this room: incomplete; status tells why",
         payload: expect.objectContaining({
           attemptId: result?.attempt_id,
           status: "incomplete",

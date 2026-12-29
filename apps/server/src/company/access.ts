@@ -50,6 +50,7 @@ export type Action =
   | "room.close"
   | "room.release"
   | "room.join"
+  | "check.output"
   | "members.manage.engineers"
   | "members.manage.pms"
   | "approver.appoint"
@@ -94,6 +95,9 @@ export function can(access: Access, action: Action): boolean {
     case "room.release":
       // HD-C (decided 2026-09-24): a PM, in the dashboard; no setting widens it.
       return human && role === "pm";
+    case "check.output":
+      // What a check printed, shown to a person. A session gets it from `status`, labelled.
+      return human && contributor;
     case "room.join":
       return configured(settings.rooms.join);
     case "members.manage.engineers":

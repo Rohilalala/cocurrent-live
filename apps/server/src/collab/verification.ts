@@ -799,7 +799,8 @@ export class RoomSelectionSource implements SelectionSource {
       revision: toSeq(bumped.rows[0]?.revision),
       summary: (news && status === "passed"
         ? "The check that failed passes again for this room"
-        : `A verification result was recorded for ${of}: ${status}`
+        : `A verification result was recorded for ${of}: ${status}` +
+          (status === "passed" ? "" : "; status tells why")
       ).slice(0, 240),
       payload: { attemptId: result.attemptId, status, failing, news },
     });
@@ -1238,7 +1239,7 @@ export class CollabVerification {
 /* Status view                                                                  */
 /* -------------------------------------------------------------------------- */
 
-interface StoredAttempt {
+export interface StoredAttempt {
   readonly attemptId: string;
   readonly ordinal: number;
   readonly createdAt: Date;
@@ -1254,8 +1255,8 @@ interface StoredAttempt {
 
 /**
  * The room's checks, oldest first, without their output: no view shows it, and it is most of what
- * is stored. `newestFinished`: only the latest one that has a result, without the result, which is
- * all `finish` asks about while it holds the room.
+ * is stored. `newestFinished`: only the latest one that has a result, and of that only what it left
+ * out, which is all `finish` asks about while it holds the room.
  */
 async function storedAttempts(
   db: Queryable,
@@ -1278,7 +1279,14 @@ async function storedAttempts(
   }>(
     `SELECT a.attempt_id, a.ordinal::text, a.created_at, a.candidate_digest, j.job,
             r.status, r.recorded_at,
-            ${newestFinished ? "NULL AS result, NULL AS projection" : "r.result - 'logs' AS result, r.projection"},
+            ${
+              // Old rows' logs are never read; a check's output only for the newest finished one.
+              newestFinished
+                ? "jsonb_strip_nulls(jsonb_build_object('leftOut', r.result->'leftOut')) AS result, NULL AS projection"
+                : `r.result - 'logs' - CASE WHEN a.ordinal = (SELECT max(f.ordinal) FROM attempt_results f
+                                                               WHERE f.project_id = $1)
+                                            THEN '' ELSE 'output' END AS result, r.projection`
+            },
             s.selection_digest, s.included, s.excluded
        FROM attempts a
        JOIN runner_jobs j ON j.attempt_id = a.attempt_id
@@ -1330,89 +1338,136 @@ function checksOf(result: Record<string, unknown> | null): RoomCandidate["checks
   });
 }
 
+/** One failed check of the room and what later attempts made of it. */
+interface ReplayedFailure {
+  attemptId: string;
+  ordinal: number;
+  failedCheckIds: string[];
+  cleared: boolean;
+  clearedBy: string | null;
+  reasons: string[];
+}
+
+type ClearanceCase = Parameters<typeof matchFailureClearances>[0]["cases"][number];
+
+/** Failures the matcher cannot tell apart, decided once as `case`. */
+interface AlikeFailures {
+  readonly case: ClearanceCase;
+  /** Each with where it and the last attempt that gave it its reasons stand in the history. */
+  readonly members: { failure: ReplayedFailure; at: number; decidedAt: number }[];
+}
+
+// A check runs to its end, so newer work may have been saved by then (SOURCE_MOVED): what it
+// found about the work it covered still counts, and a later pass of later work still clears. A
+// result refused for its identity is skipped. Evidence the analysis merely refused as
+// coverage-limited still goes to the matcher, which refuses it with its own stated reason.
+const counts = (a: StoredAttempt) =>
+  a.result !== null &&
+  a.projection !== null &&
+  !((a.projection["nonCurrentReasons"] ?? []) as { code?: unknown }[]).some(
+    (r) => r.code !== "EVIDENCE_REFUSED" && r.code !== "SOURCE_MOVED",
+  );
+
 /**
- * Failure clearance, replayed over the room's own history in ordinal order with the SHARED
- * matcher (`matchFailureClearances`). A result counts, for failures and for clearing, when it was
- * current when recorded or only overtaken by newer saves; one refused for its identity does not.
- * The matcher itself refuses coverage-limited evidence, a narrower selection and unproven checks.
- * ponytail: O(attempts) per status read; persist the records when a room's history gets long.
+ * The room's failed checks and which later attempt cleared each. A later failure is decided by the
+ * same facts as an earlier one with the same checks, coverage and participants, so those are decided
+ * once; and an attempt that can clear none of them is only asked for its reasons if it is the last
+ * word. Deciding every failure against every attempt took seconds at 1,000 failures
+ * (test/clearance-replay.test.ts holds this to the same answers).
  */
-function replayClearance(
+export function replayClearance(
   attempts: readonly StoredAttempt[],
   profile: CheckProfile,
 ): RoomVerification["failures"] {
-  const failures: {
-    attemptId: string;
-    ordinal: number;
-    failedCheckIds: string[];
-    cleared: boolean;
-    clearedBy: string | null;
-    reasons: string[];
-    case: Parameters<typeof matchFailureClearances>[0]["cases"][number];
-  }[] = [];
+  const failures: ReplayedFailure[] = [];
+  const alike = new Map<string, AlikeFailures>();
   const mapped = new Map(profile.commands.map((c) => [c.checkId, [...c.acceptanceIds]]));
-  for (const a of attempts) {
-    // A check runs to its end, so newer work may have been saved by then (SOURCE_MOVED): what it
-    // found about the work it covered still counts, and a later pass of later work still clears. A
-    // result refused for its identity is skipped. Evidence the analysis merely refused as
-    // coverage-limited still goes to the matcher, which refuses it with its own stated reason.
-    const refusedAtRecord = (a.projection?.["nonCurrentReasons"] ?? []) as { code?: unknown }[];
-    if (a.result === null || a.projection === null) continue;
-    if (refusedAtRecord.some((r) => r.code !== "EVIDENCE_REFUSED" && r.code !== "SOURCE_MOVED")) {
-      continue;
-    }
+
+  /** Decides `groups` against attempt `at`, the `index`th of the history. */
+  const decide = (a: StoredAttempt, index: number, groups: readonly [string, AlikeFailures][]) => {
     const excludedSessions = a.excluded.map((x) => x.sessionId);
-    const evidence = demoExecutionEvidence({
-      job: a.job,
-      result: {
-        ...a.result,
-        status: candidateStatus(String(a.result["status"]), excludedSessions),
-      },
-      profile,
-      excludedSessions,
-    } as never);
     const position = {
       specRevision: a.job.specRevision,
       sequences: Object.fromEntries(a.job.participants.map((p) => [p.sessionId, p.sequence])),
     };
-    const open = failures.filter((f) => !f.cleared);
-    if (open.length > 0) {
-      const match = matchFailureClearances({
-        evidence,
+    const match = matchFailureClearances({
+      evidence: demoExecutionEvidence({
         job: a.job,
+        result: {
+          ...a.result,
+          status: candidateStatus(String(a.result?.["status"]), excludedSessions),
+        },
         profile,
-        ordering: { attemptId: a.attemptId, ordinal: a.ordinal, currentOrdinal: a.ordinal },
-        evidencePosition: position,
-        currentPosition: position,
-        cases: open.map((f) => f.case),
-      });
-      if (match.ok) {
-        for (const record of match.records) {
-          const failure = open.find((f) => f.attemptId === record.findingId);
-          if (failure === undefined) continue;
-          if (record.cleared) {
-            failure.cleared = true;
-            failure.clearedBy = a.attemptId;
-            failure.reasons = [];
-          } else failure.reasons = [...new Set(record.reasons.map((r) => r.code))];
+        excludedSessions,
+      } as never),
+      job: a.job,
+      profile,
+      ordering: { attemptId: a.attemptId, ordinal: a.ordinal, currentOrdinal: a.ordinal },
+      evidencePosition: position,
+      currentPosition: position,
+      cases: groups.map(([, group]) => group.case),
+    });
+    if (!match.ok) return;
+    const byId = new Map(groups.map((entry) => [entry[1].case.identity.findingId, entry]));
+    for (const record of match.records) {
+      const found = byId.get(record.findingId);
+      if (found === undefined) continue;
+      const [key, group] = found;
+      const reasons = [...new Set(record.reasons.map((r) => r.code))];
+      for (const member of group.members) {
+        // Only a member that was already there, and has nothing from a later attempt.
+        if (member.at >= index || member.decidedAt > index) continue;
+        member.decidedAt = index;
+        member.failure.reasons = record.cleared ? [] : reasons;
+        if (record.cleared) {
+          member.failure.cleared = true;
+          member.failure.clearedBy = a.attemptId;
         }
       }
+      if (record.cleared) alike.delete(key);
     }
-    const failed = checksOf(a.result).filter((c) => c.result === "failed");
-    if (failed.length > 0) {
-      const failedCheckIds = failed.map((c) => c.checkId);
-      failures.push({
-        attemptId: a.attemptId,
-        ordinal: a.ordinal,
-        failedCheckIds,
-        cleared: false,
-        clearedBy: null,
-        reasons: [],
+  };
+
+  for (const [index, a] of attempts.entries()) {
+    if (!counts(a)) continue;
+    // Clearing takes a complete run over every required session that passes each failed check.
+    if (alike.size > 0 && a.excluded.length === 0) {
+      const passed = new Set(
+        checksOf(a.result)
+          .filter((c) => c.result === "passed" && c.exitCode === 0)
+          .map((c) => c.checkId),
+      );
+      const could = [...alike].filter(([, group]) =>
+        group.case.failure.failedCheckIds.every((id) => passed.has(id)),
+      );
+      if (could.length > 0) decide(a, index, could);
+    }
+    const failedCheckIds = checksOf(a.result)
+      .filter((c) => c.result === "failed")
+      .map((c) => c.checkId);
+    if (failedCheckIds.length === 0) continue;
+    const failure: ReplayedFailure = {
+      attemptId: a.attemptId,
+      ordinal: a.ordinal,
+      failedCheckIds,
+      cleared: false,
+      clearedBy: null,
+      reasons: [],
+    };
+    failures.push(failure);
+    const excludedSessions = a.excluded.map((x) => x.sessionId);
+    const includedSessionIds = a.included.map((c) => c.sessionId);
+    // decideFailureClearing reads nothing else of a failure: its criteria follow from these checks.
+    const key = JSON.stringify([failedCheckIds, includedSessionIds, excludedSessions]);
+    let group = alike.get(key);
+    if (group === undefined) {
+      const digest = candidateDigest(a.job);
+      group = {
         case: {
           identity: { findingId: a.attemptId, version: 1 },
           persistedVersion: 1,
           failure: {
-            candidateDigest: a.job === null ? "" : candidateDigest(a.job),
+            candidateDigest: digest,
             attemptId: a.attemptId,
             failedCheckIds,
             uncoveredAcceptanceIds: [
@@ -1421,16 +1476,28 @@ function replayClearance(
             excludedSessions,
           },
           selection: {
-            candidateDigest: candidateDigest(a.job),
+            candidateDigest: digest,
             attemptId: a.attemptId,
-            includedSessionIds: a.included.map((c) => c.sessionId),
+            includedSessionIds,
             excludedSessionIds: excludedSessions,
           },
         },
-      });
+        members: [],
+      };
+      alike.set(key, group);
     }
+    group.members.push({ failure, at: index, decidedAt: -1 });
   }
-  return failures.map(({ case: _case, ...f }) => f);
+
+  // What is still open says why, in the words of the last attempt after it that could be matched.
+  for (let index = attempts.length - 1; index >= 0; index -= 1) {
+    const a = attempts[index] as StoredAttempt;
+    const waiting = [...alike].filter(([, group]) =>
+      group.members.some((m) => m.at < index && m.decidedAt < index),
+    );
+    if (waiting.length > 0 && counts(a)) decide(a, index, waiting);
+  }
+  return failures;
 }
 
 /** The room's latest check that has a result: what a session may finish on, if anything. */
@@ -1444,7 +1511,12 @@ const sameWork = (a: Contribution | undefined, b: Contribution | undefined) =>
 interface Refused {
   readonly message: string;
   readonly detail: string;
+  /** A second detail that names saved files: only for who may read the report. */
+  readonly leftOut?: string;
 }
+
+/** How that detail starts; operations.ts keeps it from a connector that is not to have it. */
+export const LEFT_OUT = "LEFT_OUT: ";
 
 const notCurrent = (why: string): Refused => ({
   message: "you cannot finish on this check",
@@ -1472,9 +1544,18 @@ function cannotFinish(
     };
   }
   if (last.status !== "passed") {
+    const left = last.result?.["leftOut"] as Unchecked | undefined;
+    const named = left?.paths.slice(0, 3).map((entry) => entry.path) ?? [];
+    const more = (left?.count ?? 0) - named.length;
     return {
       message: "the latest check has not passed",
       detail: `NOT_PASSED: ${last.status ?? "pending"}`,
+      ...(left !== undefined && {
+        leftOut:
+          `${LEFT_OUT}the check did not look at ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}. ` +
+          "Whoever saved a file can withdraw it, or whoever maintains the check can have the check take it; " +
+          "status names whose they are",
+      }),
     };
   }
   const { pins } = fresh;
@@ -1502,6 +1583,70 @@ function cannotFinish(
     );
   }
   return null;
+}
+
+type CheckReport = NonNullable<NonNullable<RoomVerification["lastCompleted"]>["report"]>;
+
+/** What is said of a result that holds no words of its own (one stored before they were kept). */
+const NOT_PASSED: Record<string, string> = {
+  failed: "the check did not pass",
+  conflict: "the saved work cannot be combined",
+  incomplete: "the check did not cover everything",
+  cancelled: "it was stopped before it finished",
+  setup_required: "the check could not be run",
+};
+
+/** The runner's lists of what it did not take from the saved work (apps/runner check-file.ts). */
+interface Unchecked {
+  readonly paths: readonly { readonly path: string; readonly sessions: readonly string[] }[];
+  readonly count: number;
+}
+
+/** One such list as a report gives it, under `key` and, when not all are named, `more`. */
+function uncheckedIn<K extends "leftOut" | "replaced">(
+  result: Record<string, unknown>,
+  key: K,
+): Partial<Pick<CheckReport, K | `more${Capitalize<K>}`>> {
+  const list = result[key] as Unchecked | undefined;
+  if (list === undefined) return {};
+  const more = list.count - list.paths.length;
+  return {
+    [key]: list.paths.map((entry) => ({ path: entry.path, sessionIds: entry.sessions })),
+    ...(more > 0 && { [key === "leftOut" ? "moreLeftOut" : "moreReplaced"]: more }),
+  } as Partial<Pick<CheckReport, K | `more${Capitalize<K>}`>>;
+}
+
+/**
+ * What there is to say about the finished check `last`, from its stored result: why it did not
+ * pass, and what of the saved work it did not take. Of a pass only the latter; else null.
+ */
+function reportOf(last: StoredAttempt): CheckReport | null {
+  const status = candidateStatus(last.status as string, last.excluded);
+  const result = last.result ?? {};
+  const replaced = uncheckedIn(result, "replaced");
+  if (status === "passed") return replaced.replaced === undefined ? null : replaced;
+  const words = (key: string) =>
+    typeof result[key] === "string" && result[key] !== "" ? (result[key] as string) : null;
+  const clashes = (result["clashes"] ?? []) as { path: string; sessions: string[] }[];
+  const more = Number(result["moreClashes"] ?? 0);
+  const output = words("output");
+  return {
+    reason:
+      words("reason") ??
+      words("setupReason") ??
+      (result["status"] === "passed"
+        ? "it passed, but required work was left out"
+        : (NOT_PASSED[status] ?? "the check did not pass")),
+    ...(clashes.length > 0 && {
+      files: clashes.map((c) => ({ path: c.path, sessionIds: c.sessions })),
+    }),
+    ...(more > 0 && { moreFiles: more }),
+    ...uncheckedIn(result, "leftOut"),
+    ...replaced,
+    ...(output !== null && { output }),
+    // Only a check that ran printed anything.
+    ...(result["outputExpired"] === true && checksOf(result).length > 0 && { outputExpired: true }),
+  };
 }
 
 type Trouble = "retrying" | "degraded";
@@ -1654,7 +1799,10 @@ export async function roomVerificationView(
             }),
       })),
       excluded: current.excluded,
-      coverageLimited: current.excluded.length > 0,
+      // A failure over part of the files is still a failure.
+      coverageLimited:
+        current.excluded.length > 0 ||
+        (current.status === "incomplete" && current.result?.["leftOut"] !== undefined),
       checks: checksOf(current.result),
       coveredAcceptanceIds: covered,
       observedPassedAcceptanceIds: strings(projection?.["observedPassedAcceptanceIds"]),
@@ -1698,6 +1846,7 @@ export async function roomVerificationView(
   }
 
   const last = lastCompleted(attempts);
+  const report = last === null ? null : reportOf(last);
   const covered = new Map(last?.included.map((c) => [c.sessionId, c]) ?? []);
   /** Saved after what `last` covered: said only when it is known, never for being away. */
   const savedSince = (p: ParticipantFacts) => {
@@ -1731,6 +1880,7 @@ export async function roomVerificationView(
             newer: fresh.facts
               .filter((p) => fresh.required.includes(p.sessionId) && savedSince(p))
               .map((p) => p.sessionId),
+            ...(report !== null && { report }),
           },
     ...(sessionId !== undefined && {
       finishCandidateId:
@@ -1923,7 +2073,12 @@ async function performFinish(
         }
       : cannotFinish(fresh, last, sessionId);
   if (refused !== null) {
-    throw new CollabRefusal("CONFLICT", refused.message, [refused.detail]);
+    throw new CollabRefusal("CONFLICT", refused.message, [
+      refused.detail,
+      ...(actor.authority === "viewer" || !("leftOut" in refused)
+        ? []
+        : [refused.leftOut as string]),
+    ]);
   }
   const self = fresh.included.find((c) => c.sessionId === sessionId) as Contribution;
 

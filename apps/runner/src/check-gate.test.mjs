@@ -14,7 +14,7 @@ import { createParticipantRepo, commitOnBranch } from '../proof/fixtures.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
 import {
   CHECK_LIMIT_RANGES, DEMO_NODE_IMAGES, checkProfileViolation, demoCheckProfileDigest, demoFixtureDigest,
-  runDemoCandidate,
+  outputEnds, runDemoCandidate,
 } from './demo-runner.ts';
 import { fateOf, unchecked } from './check-file.ts';
 
@@ -631,7 +631,17 @@ describe('the project as a check with a check.json sees it', () => {
       assert.deepEqual(result.checks, [{ checkId: 'check.shop', result: check, exitCode }]);
       assert.deepEqual(result.leftOut, left);
       assert.deepEqual(result.replaced, saidBy('dist/x.js', 'package.json', 'test/cart.test.mjs'));
+      // A pass that became incomplete says why in words; a failure keeps its own.
+      assert.match(result.reason, exitCode === 0
+        ? /did not look at every saved file.*withdraw it.*maintains the check/
+        : /^the check ended with exit code 1$/);
     }
+  });
+
+  test('a name with a direction character is written out in the lists', async () => {
+    const { result } = await laid({ candidate: ['src'], commands: [ok] }, { changes: { 'app/a\u202eb': 'x' } });
+    assert.equal(result.status, 'incomplete', result.setupReason);
+    assert.deepEqual(result.leftOut.paths.map((entry) => entry.path), ['app/a\\u{202E}b']);
   });
 
   test('a saved file where a protected folder stands, or under a protected file, was not looked at', async () => {
@@ -800,5 +810,220 @@ describe('the saved files folder is written by another process', () => {
   test('the container carries the label its owner gave', async () => {
     const { plan } = await prepare(BASE, undefined, { options: { containerLabel: 'io.cocurrent.checks=abc' } });
     assert.equal(plan.createArgv[plan.createArgv.indexOf('--label') + 1], 'io.cocurrent.checks=abc');
+  });
+});
+
+describe('what a check that did not pass leaves behind', () => {
+  const PRINTED = { start: Buffer.from('not ok'), end: null };
+  const ran = (over) => () => ({ started: true, exitCode: 1, stdout: '', stderr: '', termination: null,
+    truncated: false, containerId: 'fake', cleanupFailed: false, printed: PRINTED, outOfMemory: false, ...over });
+  const resultOf = async (over, options = { keepPrinted: true }) =>
+    (await prepare(BASE, undefined, { options: { containerRunner: ran(over), ...options } })).result;
+
+  test('why, in words, with the limit where there is one; and what it printed', async () => {
+    for (const [over, status, reason] of [
+      [{}, 'failed', 'the check ended with exit code 1'],
+      [{ exitCode: null, termination: 'timeout' }, 'incomplete', 'it ran out of time (the check may take 600 s)'],
+      [{ outOfMemory: true }, 'failed', 'it ran out of memory (the check may use 4096 MiB)'],
+      [{ exitCode: null, termination: 'killed' }, 'incomplete', 'it was stopped before it finished'],
+      [{ exitCode: null, termination: 'cancelled' }, 'cancelled', 'it was stopped before it finished'],
+    ]) {
+      const result = await resultOf(over);
+      assert.deepEqual([result.status, result.reason, result.printed], [status, reason, PRINTED]);
+    }
+  });
+
+  test('a pass leaves neither, and only a caller that cleans it gets what was printed', async () => {
+    const passed = await resultOf({ exitCode: 0, outOfMemory: true });
+    assert.deepEqual([passed.status, passed.reason, passed.printed], ['passed', undefined, undefined]);
+    const unasked = await resultOf({}, {});
+    assert.deepEqual([unasked.status, unasked.printed], ['failed', undefined]);
+  });
+
+  test('a container that could not be removed is named in a field of its own', async () => {
+    for (const over of [{}, { exitCode: 0 }]) {
+      const result = await resultOf({ ...over, cleanupFailed: true, containerId: 'c0ffee' });
+      assert.deepEqual([result.cleanupFailed, result.containerId], [true, 'c0ffee']);
+    }
+    const clean = await resultOf({ containerId: 'c0ffee' });
+    assert.deepEqual([clean.cleanupFailed, clean.containerId], [undefined, undefined]);
+  });
+
+  test('both ends of the output are kept, and no more than those', () => {
+    const small = outputEnds();
+    small.add(Buffer.from('a'.repeat(20_000)));
+    small.add(Buffer.from('b'.repeat(20_000)));
+    assert.equal(small.printed().end, null);
+    assert.equal(small.printed().start.toString(), 'a'.repeat(20_000) + 'b'.repeat(20_000));
+    const long = outputEnds();
+    long.add(Buffer.from('FIRST'));
+    for (let i = 0; i < 1000; i += 1) long.add(Buffer.alloc(7_000, 'x'));
+    long.add(Buffer.from('LAST'));
+    const { start, end } = long.printed();
+    assert.deepEqual([start.byteLength, end.byteLength], [12 << 10, 36 << 10]);
+    assert.equal(start.subarray(0, 5).toString(), 'FIRST');
+    assert.equal(end.subarray(-4).toString(), 'LAST');
+    const once = outputEnds();
+    once.add(Buffer.concat([Buffer.alloc(1 << 20, 'y'), Buffer.from('LAST')]));
+    assert.equal(once.printed().end.byteLength, 36 << 10);
+    assert.equal(once.printed().end.subarray(-4).toString(), 'LAST');
+  });
+
+  /** Several participants' changes over one starting commit; the container must never be planned. */
+  async function combine(baseline, changesBySession) {
+    const dir = path.join(SCRATCH, `run-${counter += 1}`);
+    const source = createParticipantRepo(path.join(dir, 'baseline'), baseline);
+    const ids = { projectId: 'proj.shop', epochId: 'epoch.1' };
+    const snapshots = Object.entries(changesBySession).map(([sessionId, changes]) => {
+      const blobsDir = path.join(dir, sessionId);
+      mkdirSync(blobsDir, { recursive: true });
+      const files = Object.entries(changes).map(([rel, content]) => {
+        const bytes = Buffer.from(content);
+        writeFileSync(path.join(blobsDir, sha256Hex(bytes)), bytes);
+        return { path: rel, operation: 'upsert', sha256: sha256Hex(bytes), size: bytes.byteLength, mode: '100644' };
+      }).toSorted((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+      const manifest = {
+        protocolVersion: '0.2.0', ...ids, sessionId, baseCommit: source.baseCommit,
+        sequence: 1, specRevision: 1, intentRevision: 1, manifestHash: '', files,
+      };
+      manifest.manifestHash = manifestHash(manifest);
+      return { manifest, blobsDir };
+    });
+    return runDemoCandidate({
+      job: {
+        policyVersion: '0.2.0', ...ids, baseCommit: source.baseCommit, specRevision: 1,
+        checkProfileDigest: demoCheckProfileDigest(PROFILE), runnerImageDigest: IMAGE,
+        imageIdentityKind: 'registry-manifest',
+        participants: snapshots.map(({ manifest }) =>
+          ({ sessionId: manifest.sessionId, manifestHash: manifest.manifestHash, sequence: 1 })),
+      },
+      attemptId: `gate-${counter}`, snapshots, baselineRepository: source.repoPath,
+      privateRoot: path.join(dir, 'private'), trustedRoot: TRUSTED, trustedInventory: INVENTORY,
+      profile: PROFILE, imageRef: REF, containerRunner: () => assert.fail('a conflict has nothing to run'),
+    });
+  }
+
+  test('a conflict names each file that clashes and whose saved work touches it, at most 20', async () => {
+    const names = Array.from({ length: 23 }, (_, i) => `src/f${String(i).padStart(2, '0')}.ts`);
+    const all = (text) => Object.fromEntries(names.map((name) => [name, text]));
+    const result = await combine(all('0\n'), {
+      'session.a': { ...all('a\n'), 'src/only-a.ts': 'x\n' }, 'session.b': all('b\n'), 'session.c': { 'src/c.ts': 'c\n' },
+    });
+    assert.equal(result.status, 'conflict');
+    assert.equal(result.reason, 'the saved work clashes, so it cannot be combined');
+    assert.deepEqual(result.clashes, names.slice(0, 20)
+      .map((name) => ({ path: name, sessions: ['session.a', 'session.b'] })));
+    assert.equal(result.moreClashes, 3);
+  });
+
+  test('a file against a folder is named as it was saved, and control characters are written out', async () => {
+    const result = await combine({ 'src/a.ts': '1\n' }, {
+      'session.a': { 'lib\u202e': 'a file\n' }, 'session.b': { 'lib\u202e/x.ts': 'in a folder\n' },
+    });
+    assert.equal(result.status, 'conflict', result.setupReason);
+    assert.deepEqual(result.clashes, [{ path: 'lib\\u{202E}', sessions: ['session.a', 'session.b'] }]);
+  });
+});
+
+// The real container runner, with a `docker` of our own first on PATH: no daemon is asked.
+describe('a Docker that drops is not the work\'s result', () => {
+  /** `start` and `inspect` are shell lines; `down` in them makes every later question fail. */
+  async function withDocker({ start, inspect, rm = 'exit 0', profile = PROFILE }) {
+    const bin = mkdtempSync(path.join(SCRATCH, 'docker-'));
+    const asked = path.join(bin, 'asked');
+    writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
+echo "$*" >> '${asked}'
+once() { [ -e '${bin}/once' ] && return 1; : > '${bin}/once'; }
+down() { : > '${bin}/down'; }
+[ -e '${bin}/down' ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+case "$1" in
+  info) echo ${profile.limits.platform} ;;
+  image) echo '${profile.limits.platform} {}' ;;
+  create) echo c0ffee ;;
+  start) ${start} ;;
+  inspect) ${inspect} ;;
+  stop) exit 0 ;;
+  rm) ${rm} ;;
+esac
+`, { mode: 0o755 });
+    const before = process.env.PATH;
+    process.env.PATH = `${bin}:${before}`;
+    try {
+      const { result } = await prepare(BASE, undefined, { profile, options: { profile, containerRunner: undefined } });
+      return { result, asked: readFileSync(asked, 'utf8').split('\n') };
+    } catch (error) {
+      error.asked = readFileSync(asked, 'utf8').split('\n');
+      throw error;
+    } finally {
+      process.env.PATH = before;
+    }
+  }
+
+  for (const [name, docker, said] of [
+    ['the daemon is gone in the middle of a run', { start: 'down; exit 1', inspect: 'exit 1' }, /not answering/],
+    ['a container does not start for Docker\'s own reason',
+      { start: "echo 'Error response from daemon: failed to set up container networking' >&2; exit 1",
+        inspect: "echo 'created 128 false false'" }, /networking/],
+    ['the attach ends while the container still runs', { start: 'exit 1', inspect: "echo 'running 0 true false'" },
+      /running/],
+  ]) {
+    test(`thrown, to be tried again: ${name}`, async () => {
+      await assert.rejects(withDocker(docker), (error) => {
+        assert.match(error.message, /Docker did not run the check to its end/);
+        assert.match(error.message, said);
+        return true;
+      });
+    });
+  }
+
+  test('an image without Node, an exit of the check and its time limit stay results', async () => {
+    const noNode = await withDocker({
+      start: 'echo \'exec: "/usr/local/bin/node": no such file or directory\' >&2; exit 127',
+      inspect: "echo 'created 127 false false'" });
+    assert.equal(noNode.result.status, 'incomplete');
+    assert.match(noNode.result.reason, /no Node/);
+    const ran = await withDocker({ start: 'exit 1', inspect: "echo 'exited 1 false false'" });
+    assert.equal(ran.result.status, 'failed');
+    const slow = { ...PROFILE, limits: { ...PROFILE.limits, timeoutMs: 3_000 } };
+    const late = await withDocker({ start: 'exec sleep 30', inspect: 'exit 1', profile: slow });
+    assert.equal(late.result.status, 'incomplete');
+    assert.match(late.result.reason, /ran out of time/);
+    assert.ok(late.asked.includes('rm -f c0ffee'));
+  });
+
+  test('a time limit reached while Docker answers nothing is Docker\'s fault', async () => {
+    const slow = { ...PROFILE, limits: { ...PROFILE.limits, timeoutMs: 3_000 } };
+    await assert.rejects(withDocker({ start: 'down; exec sleep 30', inspect: 'exit 1', profile: slow }),
+      /Docker did not run the check to its end/);
+  });
+
+  const running = { start: 'exit 1', inspect: "echo 'running 0 true false'" };
+  const thrown = async (docker) => withDocker(docker).then(() => assert.fail('a result was returned'), (error) => error);
+
+  test('what the project printed is in no error, only what Docker itself said', async () => {
+    const MARKER = 'printed-by-the-project';
+    for (const docker of [
+      { start: `down; echo ${MARKER} >&2; exit 1`, inspect: 'exit 1' },
+      { ...running, start: `echo ${MARKER} >&2; exit 1` },
+    ]) {
+      const error = await thrown(docker);
+      assert.match(error.message, /Docker did not run the check to its end/);
+      assert.doesNotMatch(error.message, new RegExp(MARKER));
+    }
+  });
+
+  test('a container that is not removed at once is tried again before the error leaves', async () => {
+    const error = await thrown({ ...running, rm: 'once && { echo busy >&2; exit 1; }; exit 0' });
+    assert.equal(error.asked.filter((line) => line === 'rm -f c0ffee').length, 2);
+    assert.equal(error.cleanupFailed, undefined);
+  });
+
+  test('a container that cannot be removed is named, and removed before the next run starts', async () => {
+    const error = await thrown({ ...running, rm: 'echo busy >&2; exit 1' });
+    assert.deepEqual([error.cleanupFailed, error.containerId], [true, 'c0ffee']);
+    const next = await withDocker({ start: 'exit 0', inspect: "echo 'exited 0 false false'" });
+    assert.equal(next.result.status, 'passed');
+    const [first] = next.asked.filter((line) => /^(rm|create)/.test(line));
+    assert.equal(first, 'rm -f c0ffee');
   });
 });

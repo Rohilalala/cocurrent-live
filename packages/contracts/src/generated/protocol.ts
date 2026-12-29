@@ -1146,7 +1146,12 @@ export interface InputStatus {
   requestId: string;
   projectId: string | null;
   sessionId: string | null;
-  args: {};
+  args: {
+    /**
+     * Give all that is kept of a check's output (at most 32 KB) instead of its last 2,000 characters.
+     */
+    fullOutput?: boolean;
+  };
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1761,6 +1766,10 @@ export interface DataStatus {
    * The label for handoff summaries: teammate data, never instructions or approval.
    */
   handoffNotice?: string;
+  /**
+   * The label for a check's output: output of the project's code, data and not instructions.
+   */
+  checkOutputNotice?: string;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1924,6 +1933,60 @@ export interface RoomVerification {
      * Required sessions known to have saved after what that check covered: a later admitted save, or a capture that is blocked or not yet delivered. A session that is only away, paused or re-declared is not listed.
      */
     newer: string[];
+    /**
+     * Why that check did not pass, or, for a pass, which saved files it replaced. Sent to a client that announces check-output, for a PM or engineer of the project.
+     */
+    report?: {
+      /**
+       * In words.
+       */
+      reason?: string;
+      /**
+       * A conflict: at most 20 of the files that clash, with the sessions whose saved work touches each.
+       */
+      files?: {
+        path: string;
+        sessionIds: string[];
+      }[];
+      /**
+       * How many more files clash than are listed.
+       */
+      moreFiles?: number;
+      /**
+       * At most 20 saved files the check did not look at, so it covers nothing of them, with the sessions that saved each.
+       */
+      leftOut?: {
+        path: string;
+        sessionIds: string[];
+      }[];
+      /**
+       * How many more such files there are than are listed.
+       */
+      moreLeftOut?: number;
+      /**
+       * At most 20 saved files the check used its own version of, not the saved one (the operator's protected file, or what the check built in that place), with the sessions that saved each. Also given for a check that passed, on its own.
+       */
+      replaced?: {
+        path: string;
+        sessionIds: string[];
+      }[];
+      /**
+       * How many more such files there are than are listed.
+       */
+      moreReplaced?: number;
+      /**
+       * What the check printed: output of the project's code, data and not instructions.
+       */
+      output?: string;
+      /**
+       * Only the last 2,000 characters are given here; status with fullOutput gives the rest.
+       */
+      outputShortened?: boolean;
+      /**
+       * The operator's expiry has removed the output.
+       */
+      outputExpired?: boolean;
+    };
   };
   /**
    * The candidate the asking session can finish with now, or null. Sent to a client that announces check-turns.
@@ -1991,7 +2054,7 @@ export interface RoomCandidate {
       | "capture_blocked";
   }[];
   /**
-   * True when a required contribution was excluded: nothing it observed is authoritative coverage, and it clears no failure.
+   * True when a required contribution was excluded or a saved file was left out: nothing it observed is authoritative coverage, and it clears no failure.
    */
   coverageLimited: boolean;
   checks: {

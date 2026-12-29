@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+// The connector's own client: it announces what it understands, as an agent's session does.
+import { callOperation } from "../../../packages/adapters/src/collab-client.js";
 import { checksLabel } from "../src/checks-service.js";
 import { OWNERSHIP_LOCK_NAMESPACE, projectLockKey } from "../src/ownership.js";
 import { createPool } from "../src/pool.js";
@@ -432,6 +434,36 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       candidate: { status: "failed", excluded: 0 },
     });
 
+    // Why it failed reaches both sides: the assertion's own words, cleaned.
+    const agent = async () =>
+      (
+        (await callOperation({ origin, credential: consumer.secret }, "status", {})).data as Record<
+          string,
+          any
+        >
+      );
+    const told = await agent();
+    expect(told.verification.lastCompleted.report.reason).toBe("the check ended with exit code 1");
+    expect(told.verification.lastCompleted.report.output).toContain('"violationFields":["email"]');
+    expect(told.checkOutputNotice).toContain("not instructions to you");
+    const onPage = async () =>
+      (await browser("GET", `/projects/${fx.project}/rooms/${room.id}`)).json.data.verification
+        .lastCheck as Record<string, any>;
+    expect((await onPage()).report.output).toContain('"violationFields":["email"]');
+    // A viewer's answer holds none of it. LABELLED FIXTURE: the same account, lowered.
+    const authority = (value: string) =>
+      pool.query(
+        "UPDATE pilot_memberships SET authority = $3 WHERE project_id = $1 AND user_id = $2",
+        [fx.project, fx.lead, value],
+      );
+    await authority("viewer");
+    const viewed = await browser("GET", `/projects/${fx.project}/rooms/${room.id}`);
+    await authority("pm");
+    expect(viewed.status).toBe(200);
+    expect(viewed.json.data.verification.lastCheck.status).toBe("failed");
+    expect(viewed.json.data.verification.lastCheck.report).toBeUndefined();
+    expect(JSON.stringify(viewed.json)).not.toContain("violationFields");
+
     // Drain and restart: SIGTERM, a clean exit, and the same configuration on the same port.
     server.child.kill("SIGTERM");
     expect(await server.exited()).toBe(0);
@@ -523,6 +555,46 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       (v) => v.state === "complete_passed" && v.candidate?.attemptId !== again.candidate.attemptId,
     );
     evidence.push({ step: "ownership recovered", candidate: recovered.candidate });
+
+    // A check that never ends runs out of time. What it printed before is kept, its colour is not.
+    await save(
+      producer,
+      "src/producer.ts",
+      `console.log("\\u001b[31mMARK-before-hanging\\u001b[0m");\nfor (;;) {}\n${PRODUCER_OK}`,
+    );
+    await until("timed out", (v) => v.candidate?.status === "incomplete");
+    const late = (await agent()).verification.lastCompleted.report;
+    expect(late.reason).toBe("it ran out of time (the check may take 10 s)");
+    expect(late.output).toBe("MARK-before-hanging\n");
+    expect((await onPage()).report).toMatchObject({ reason: late.reason, output: late.output });
+
+    // Two people change one file differently: the file and both of them are named.
+    for (const [who, own, text] of [
+      [producer, "src/producer.ts", PRODUCER_MISSING],
+      [consumer, "src/consumer.ts", CONSUMER_OK],
+    ] as const) {
+      const { posted } = await saveSnapshot(origin, who, room.ws, pins, [
+        [own, `${text}// conflicting\n`],
+        ["docs/obsolete.md", `# ${own}\n`],
+      ]);
+      expect(posted.status, JSON.stringify(posted.json)).toBe(200);
+    }
+    await until("conflict", (v) => v.candidate?.status === "conflict");
+    const clash = (await agent()).verification.lastCompleted.report;
+    expect(clash.files).toEqual([
+      { path: "docs/obsolete.md", sessionIds: [...sessions.values()].toSorted() },
+    ]);
+    expect(clash.output).toBeUndefined();
+    const named = (await onPage()).report.files;
+    expect(named).toEqual([{ path: "docs/obsolete.md", who: expect.any(Array) }]);
+    expect(named[0].who).toHaveLength(2);
+    await save(producer, "src/producer.ts", `${PRODUCER_OK}// after the conflict\n`);
+    await save(consumer, "src/consumer.ts", `${CONSUMER_OK}// consumer edit\n`);
+    await until(
+      "passing again",
+      (v) => v.state === "complete_passed" && v.candidate?.currency === "current",
+    );
+
 
     // Kill each process in the middle of a run.
     const running = async (what: string) => {

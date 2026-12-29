@@ -389,7 +389,7 @@ async function seed() {
   state.frankCookie = await login(frank.username, frank.password);
   expect(
     (await adminAct(state, state.erinCookie)) === 201 &&
-      (await pmAct(state, state.frankCookie)) === 201,
+      (await pmAct(state, state.frankCookie)) === 200,
     "before the backup: erin does an admin act and frank a PM act",
   );
   state.aliceCookie = aliceCookie; // the pre-backup browser sessions
@@ -400,7 +400,10 @@ async function seed() {
   );
 }
 
-/** An act only a company admin may do, and one only a PM of the project may do (rooms.create). */
+/**
+ * An act only a company admin may do, and a page only a PM of the project (or an admin) may read.
+ * Not opening a room: with an approved check and no checks file, as here, nobody can.
+ */
 const adminAct = async (state, cookie) =>
   (
     await api("POST", `/companies/${state.organizationId}/teams`, {
@@ -409,12 +412,7 @@ const adminAct = async (state, cookie) =>
     })
   ).status;
 const pmAct = async (state, cookie) =>
-  (
-    await api("POST", `/projects/${state.projectId}/rooms`, {
-      cookie,
-      body: { title: `Room ${randomUUID().slice(0, 8)}` },
-    })
-  ).status;
+  (await api("GET", `/projects/${state.projectId}/access-requests`, { cookie })).status;
 
 const deviceMe = async (device) =>
   (await api("GET", "/device/me", { device: device.credential })).status;

@@ -423,8 +423,31 @@ test('SYNTHETIC: a passed check in an incomplete result covers nothing', () => {
   assert.deepEqual(projection.coveredAcceptanceIds, []);
   assert.deepEqual(projection.verifiedCheckIds, []);
   assert.deepEqual(projection.uncoveredAcceptanceIds, ['ac.email']);
-  // ponytail: this package still calls a gap it is not told the name of a contradiction.
+  // A run that gives no reason for being incomplete is still a contradiction.
   assert.match(projection.findings.map((finding) => finding.summary).join(), /INCOMPLETE_WITHOUT_EXCLUDED_SESSIONS/);
+});
+
+test('SYNTHETIC: a run that names what it left out does not contradict itself', () => {
+  const projection = projectDemoStatus(
+    input({
+      result: {
+        candidateDigest: DIGEST,
+        attemptId: 'attempt.1',
+        status: 'incomplete',
+        checks: [{ checkId: 'check.email', result: 'passed', exitCode: 0 }],
+        leftOut: { paths: [{ path: 'app/cart.ts', sessions: ['s1'] }, { path: 'lib.ts', sessions: ['s1'] }], count: 3 },
+      },
+    }),
+  );
+  assert.equal(projection.state, 'incomplete');
+  assert.equal(projection.current, false);
+  assert.deepEqual(projection.coveredAcceptanceIds, []);
+  assert.deepEqual(projection.verifiedCheckIds, []);
+  const said = projection.findings.map((finding) => finding.summary).join('\n');
+  assert.doesNotMatch(said, /contradicts itself|expected session/);
+  assert.match(said, /did not look at 3 saved file\(s\)/);
+  // Findings reach viewers and older connectors; the names are in the report only.
+  assert.doesNotMatch(JSON.stringify(projection.findings), /cart/);
 });
 
 test('SYNTHETIC: an unresolved current identity refuses currency rather than assuming it', () => {

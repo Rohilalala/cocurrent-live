@@ -10,7 +10,7 @@ import type { DeviceActor } from "../src/pilot/auth.js";
 import { credentialDigest } from "../src/pilot/crypto.js";
 import { createPool } from "../src/pool.js";
 import { companyFixture, type CompanyFixture, type Res } from "./support/company-fixture.js";
-import { DEMO_PROFILE, call, intentFor, saveSnapshot } from "./support/m4-fixture.js";
+import { DEMO_PROFILE, call, intentFor, saveSnapshot, fixtureRoom } from "./support/m4-fixture.js";
 
 /**
  * CC-019: disconnection and recovery through the real routes and PostgreSQL. A companion or
@@ -47,15 +47,17 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
       args,
     });
 
-  async function pinnedRoom(title: string): Promise<{ id: string; roomId: string }> {
-    const opened = await fx.send("pm", "POST", rooms(), { title });
-    expect(opened.status, JSON.stringify(opened.json)).toBe(201);
-    const room = opened.json.data as { id: string; roomId: string };
-    await pool.query(
-      "UPDATE collab_rooms SET epoch_id = $2, base_commit = $3, profile_id = $4 WHERE id = $1",
-      [room.id, EPOCH, BASE, profileId],
-    );
-    return room;
+  /**
+   * A room pinned as a labelled HD-B fixture, written in SQL: the route opens no room without its
+   * check in a project that has an approved one, and this server has no checks file.
+   */
+  async function pinnedRoom(): Promise<{ id: string; roomId: string }> {
+    const room = await fixtureRoom(pool, fx.billing, {
+      epochId: EPOCH,
+      baseCommit: BASE,
+      profileId,
+    });
+    return { id: room.id, roomId: room.ws };
   }
   /** A joined participant of `who`, declaring `task` over `paths`. */
   async function party(who: "engineer" | "twoCo", roomId: string, task: string, paths: string[]) {
@@ -179,7 +181,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
   });
 
   test("capture: a lost answer and a retry racing the original each admit the save once", async () => {
-    const room = await pinnedRoom("Capture retry");
+    const room = await pinnedRoom();
     const p = await party("engineer", room.roomId, "task.api", ["src/api.ts"]);
     const latest = (await fx.getAsDevice(p.device, `/rooms/${room.roomId}/snapshots/latest`)).json
       .data as Record<string, any>;
@@ -229,7 +231,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
   });
 
   test("handoff: a lost offer answer replays; a retried accept racing the original transfers once", async () => {
-    const room = await pinnedRoom("Handoff retry");
+    const room = await pinnedRoom();
     const from = await party("engineer", room.roomId, "task.api", ["src/api.ts"]);
     const to = await party("twoCo", room.roomId, "task.ui", ["src/ui.ts"]);
     const content = "export const api = 'done';\n";
@@ -268,7 +270,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
   });
 
   test("handoff: a target that vanishes after the offer is released by a PM; the offer is declined and the offerer keeps its claims", async () => {
-    const room = await pinnedRoom("Target gone");
+    const room = await pinnedRoom();
     const from = await party("engineer", room.roomId, "task.api", ["src/api.ts"]);
     const to = await party("twoCo", room.roomId, "task.ui", ["src/ui.ts"]);
     await vanished(from.pt, to.pt);
@@ -301,7 +303,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
   });
 
   test("handoff: an offerer that vanishes after the offer is released once the target accepts; nothing is lost", async () => {
-    const room = await pinnedRoom("Offerer gone");
+    const room = await pinnedRoom();
     const from = await party("engineer", room.roomId, "task.api", ["src/api.ts"]);
     const to = await party("twoCo", room.roomId, "task.ui", ["src/ui.ts"]);
     await vanished(from.pt, to.pt);
@@ -335,7 +337,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
   });
 
   test("delivery writer dies mid-write: nothing partial is stored; its recovery report records one reset", async () => {
-    const room = await pinnedRoom("Writer crash");
+    const room = await pinnedRoom();
     const p = await party("engineer", room.roomId, "task.api", ["src/api.ts"]);
     const device = await pool.query<{ id: string }>(
       "SELECT id FROM pilot_devices WHERE credential_sha256 = $1",
@@ -415,7 +417,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
   });
 
   test("replay retention expires while a companion is away: it is told to resync, never handed a gap", async () => {
-    const room = await pinnedRoom("Retention");
+    const room = await pinnedRoom();
     const p = await party("engineer", room.roomId, "task.api", ["src/api.ts"]);
     const page = (after: number) =>
       fx.getAsDevice(p.device, `/rooms/${room.roomId}/events?after=${String(after)}`);

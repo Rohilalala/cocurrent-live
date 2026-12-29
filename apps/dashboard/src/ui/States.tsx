@@ -113,6 +113,8 @@ export function problem(error: ApiError): string {
       return "This room is closed.";
     case "CHECKS_UNREACHABLE":
       return "The server's checks service isn't reachable. Try again in a moment; if it stays so, the person who runs the server starts it again.";
+    case "NO_STARTING_COMMIT":
+      return "This project's check is approved but has no starting commit now, so this wasn't done: the room would have no check. Try again in a moment; if it stays so, the person who runs the server looks at its checks file and starting repository.";
     case "CHECKS_NOT_CONFIGURED":
       return "No check is configured for this project.";
     case "CHECK_NOT_APPROVED":
