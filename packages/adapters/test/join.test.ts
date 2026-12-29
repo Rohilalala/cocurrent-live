@@ -375,4 +375,13 @@ describe("after the yes", () => {
     expect(asked.code).not.toBe(0);
     expect(network()).toBe("");
   });
+
+  it("says when the project switches every hook off", async () => {
+    const who = person();
+    fs.mkdirSync(path.join(who.repo, ".claude"));
+    fs.writeFileSync(path.join(who.repo, ".claude", "settings.json"), '{"disableAllHooks":true}');
+    const joined = await run(who, who.repo, ["join"], { answer: HOST });
+    expect(joined.text).toContain("switches off all Claude Code hooks");
+    expect((await run(who, who.repo, ["status"])).text).toContain("switches off all");
+  }, 60_000);
 });

@@ -7,6 +7,19 @@ Native Claude/Codex credentials stay with native clients. Pair the local compani
 
 Every project member, viewers included, reads the project activity log, so a row names a file or note only when the whole project can see it at that moment. Otherwise it keeps who, what, when and the object id (`pilot/project-routes.ts` `activityName`; note rows carry no title). Room and thread titles are visible to every member, and a PM's reason for releasing a participant is recorded there for them to read. Rows written before this rule are not rewritten: they still name private and role-shared files.
 
+Where a device credential may go (the connector and the companion share one function,
+`packages/contracts/src/server-origin.ts`): `https` to any server, `http` only to a literal
+loopback address and only while no proxy is switched on for Node; no redirects. Each credential
+keeps the address it was made for, so an edited `bindings.json` cannot send it elsewhere.
+
+Nothing inside a repository decides whether it is approved or whether protection is on. A
+committed `.cocurrent.json` names a server and a project and nothing else; `join` asks at the
+person's terminal before any lookup or request. The approval is recorded outside the repository
+for that clone (Git, not us, reads `.git`), shared only with its registered linked worktrees.
+Limits: an agent with a free shell can fake a terminal; a Claude Code project setting
+`disableAllHooks` switches off every hook; a folder paired with `pair` covers everything below
+it, as before.
+
 ## Source admission
 Allowlist project text source and explicit contract files. Deny .git, .env*, native histories, SSH/cloud credentials, node_modules, caches and local state. Normalize and reject absolute/parent/NUL paths, symlinks, submodules, binary/oversized files. Re-check server-side. Source allowlists reduce accidental transfer but are not a perfect secret detector; documented lead review is required for additional paths.
 

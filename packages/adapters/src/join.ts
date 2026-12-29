@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { apply, plan, revert, type Change } from "./client-setup.js";
-import { gitFolder } from "./git-folder.js";
+import { gitFolder, repositoryTop } from "./git-folder.js";
 import {
   PilotRefusal,
   bindingForWorkspace,
@@ -200,11 +200,32 @@ export async function commandJoin(argv: readonly string[], pair: Pair): Promise<
   apply(changes);
   out("");
   out("Connected. Restart Claude Code or Codex in this folder.");
+  const off = hooksSwitchedOff(workspace);
+  if (off !== "") out(hooksOffLine(off));
   out("Two things are still by hand in this version:");
   out("  1. ask your agent to join the Cocurrent room");
   out("  2. then, in a second terminal here: cocurrent companion");
   return 0;
 }
+
+/** The project file that switches off every hook, ours included, or "". */
+export function hooksSwitchedOff(dir: string): string {
+  for (const name of ["settings.local.json", "settings.json"]) {
+    const file = path.join(repositoryTop(dir) ?? dir, ".claude", name);
+    try {
+      const value = (JSON.parse(fs.readFileSync(file, "utf8")) as { disableAllHooks?: unknown })
+        .disableAllHooks;
+      // The more local file decides.
+      if (typeof value === "boolean") return value ? file : "";
+    } catch {
+      /* not there, or not ours to judge */
+    }
+  }
+  return "";
+}
+
+export const hooksOffLine = (file: string): string =>
+  `WARNING: ${file} switches off all Claude Code hooks, so Cocurrent cannot protect sessions here.`;
 
 /** The line a session is told when the folder and its settings file do not agree. "" when they do. */
 export function settingsNote(dir: string, binding: PilotBinding | null): string {

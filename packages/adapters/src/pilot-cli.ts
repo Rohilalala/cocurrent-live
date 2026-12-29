@@ -84,7 +84,14 @@ import {
 } from "./pilot-hooks.js";
 import { callOperation } from "./collab-client.js";
 import { userLevelInstalled } from "./client-setup.js";
-import { commandJoin, commandSetup, commandUninstall, settingsNote } from "./join.js";
+import {
+  commandJoin,
+  commandSetup,
+  commandUninstall,
+  hooksOffLine,
+  hooksSwitchedOff,
+  settingsNote,
+} from "./join.js";
 import { runPilotMcpServer } from "./pilot-mcp-server.js";
 import { callCompanyTool } from "./company-tools.js";
 import {
@@ -341,6 +348,8 @@ async function commandStatus(argv: readonly string[]): Promise<number> {
   const cwd = flag(argv, "workspace") ?? process.cwd();
   const binding = bindingForWorkspace(cwd);
   out(`workspace:   ${canonicalRoot(cwd)}`);
+  const off = hooksSwitchedOff(cwd);
+  if (binding !== null && off !== "") out(hooksOffLine(off));
   if (binding === null) {
     out("binding:     none (this workspace is not bound; Claude runs here unaffected)");
     out("");

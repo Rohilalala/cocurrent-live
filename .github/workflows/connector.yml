@@ -1,0 +1,56 @@
+name: CI connector install
+
+# The install on a clean machine: debian:bookworm-slim with only git and curl, against a real
+# server. Only for changes that can affect it.
+on:
+  pull_request:
+    branches: [uat, staging, production]
+    paths:
+      - apps/companion/**
+      - apps/server/**
+      - packages/adapters/**
+      - packages/contracts/**
+      - scripts/connector-release/**
+      - .github/workflows/connector.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-connector-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  clean-machine:
+    name: Install on a clean machine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cocurrent_ci
+          POSTGRES_PASSWORD: cocurrent_ci
+          POSTGRES_DB: cocurrent_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U cocurrent_ci -d cocurrent_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      # Job-private disposable database; not a credential.
+      COCURRENT_TEST_DATABASE_URL: postgresql://cocurrent_ci:cocurrent_ci@127.0.0.1:5432/cocurrent_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node --test scripts/connector-release/release.test.mjs
+      - run: node scripts/connector-release/clean-machine.mjs --node "$(command -v node)"
