@@ -361,6 +361,7 @@ describe('recovery from unsupported source', () => {
   test('a removed committed gitlink is unsupported source, not a refusal or a deletion', () => {
     withFixture((fixture) => {
       rmSync(path.join(fixture.worktrees.a, BASELINE_GITLINK_PATH), { recursive: true, force: true });
+      fixtureGit(fixture.worktrees.a, ['update-index', '--force-remove', BASELINE_GITLINK_PATH]);
       const session = openSession(fixture.worktrees.a, fixture.baseCommit);
       const { overlay, emitError } = session.take();
       assert.equal(overlay.unsupported.find((u) => u.path === BASELINE_GITLINK_PATH)?.reason, 'submodule');
