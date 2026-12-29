@@ -1,0 +1,3 @@
+{ "candidate": ["lib"],
+  "commands": [ { "name": "test", "minPassed": 3,
+    "run": ["rspec", "--require", "rspec_junit_formatter", "--format", "RspecJunitFormatter", "--out", "{report}", "spec"] } ] }

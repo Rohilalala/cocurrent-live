@@ -1,0 +1,6 @@
+{ "candidate": ["src", "include"],
+  "runnable": ["out"],
+  "commands": [
+    { "name": "build", "produces": ["out"],
+      "run": ["sh", "-c", "g++ -std=c++20 -iquote include -o out/tests src/*.cpp tests/*.cpp -lgtest -lgtest_main -pthread"] },
+    { "name": "test", "minPassed": 3, "run": ["out/tests", "--gtest_output=xml:{report}"] } ] }

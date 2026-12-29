@@ -1,0 +1,7 @@
+{ "candidate": ["src"],
+  "commands": [
+    { "name": "build", "produces": ["out"],
+      "run": ["sh", "-c", "javac -proc:none -d out/main $(find src -name '*.java') && javac -proc:none -d out/test -cp /opt/junit.jar:out/main $(find test -name '*.java')"] },
+    { "name": "test", "minPassed": 3,
+      "run": ["java", "-jar", "/opt/junit.jar", "execute", "--disable-banner", "--disable-ansi-colors",
+        "--class-path", "out/test:out/main", "--scan-class-path", "out/test", "--reports-dir={report}"] } ] }

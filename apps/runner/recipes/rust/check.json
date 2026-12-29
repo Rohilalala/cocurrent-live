@@ -1,0 +1,6 @@
+{ "candidate": ["src"],
+  "runnable": ["target"],
+  "commands": [
+    { "name": "build", "produces": ["target"], "run": ["cargo", "test", "--locked", "--test", "cart", "--no-run"] },
+    { "name": "test", "minPassed": 3,
+      "run": ["sh", "-c", "cargo nextest run --locked --test cart --profile ci && cp target/nextest/ci/junit.xml \"$0\"", "{report}"] } ] }
