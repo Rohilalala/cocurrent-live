@@ -405,6 +405,13 @@ describe('the gate: a check.json that can be run', () => {
     [writing('Node_Modules'), /would let a package be planted/],
     [single(making('src/node_modules')), /would let a package be planted/],
     [single(making('out/node_modules/x')), /would let a package be planted/],
+    // Only a folder a command builds into may run programs.
+    [{ ...writing(), runnable: 'out' }, /`runnable` is a list of folders under `produces`/],
+    [{ ...writing(), runnable: ['../x'] }, /`runnable` is a list/],
+    [{ candidate: ['src'], commands: [ok], runnable: ['out'] }, /`runnable`: out is not under `produces`/],
+    [{ candidate: ['src'], writable: ['out'], runnable: ['out'], commands: [ok] }, /out is not under `produces`/],
+    [{ candidate: ['src'], runnable: ['out/bin'], commands: [making('out')] }, /out\/bin is not under `produces`/],
+    [{ candidate: ['src'], runnable: ['src'], commands: [making('out')] }, /src is not under `produces`/],
     [writing('a', 'a/b'), /a\/b lies inside a/],
     [{ candidate: ['src'], writable: ['out/cache'], commands: [making('out')] }, /out\/cache lies inside out/],
     [{ candidate: ['src'], writable: ['out'], commands: [making('out')] }, /only one of them/],
@@ -416,6 +423,11 @@ describe('the gate: a check.json that can be run', () => {
       assert.match(reason, /operator/);
     });
   }
+
+  test('`runnable` names folders of `produces`', () => {
+    assert.equal(verdict({ candidate: ['src'], runnable: ['out', 'src/generated'],
+      commands: [making('out', 'dist', 'src/generated')] }), null);
+  });
 
   test('its content has to be given, and be the listed one', () => {
     const content = JSON.stringify({ candidate: ['src'], commands: [ok] });
@@ -494,6 +506,17 @@ const folds = (name, other) => {
 const saidBy = (...names) => ({ paths: names.map((name) => ({ path: name, sessions: ['session.a'] })), count: names.length });
 
 describe('the project as a check with a check.json sees it', () => {
+  test('only a `runnable` folder is mounted so that programs in it run', async () => {
+    const { result, plan } = await laid({ candidate: ['src'], writable: ['cache'], runnable: ['out'],
+      commands: [making('out', 'dist')] });
+    assert.equal(result.status, 'passed', result.setupReason);
+    const mounts = plan.createArgv.filter((arg) => arg.includes(':rw,'));
+    assert.deepEqual(mounts.map((arg) => arg.split(',').slice(0, 4).join(',')).toSorted(), [
+      '/candidate/cache:rw,nosuid,nodev,noexec', '/candidate/dist:rw,nosuid,nodev,noexec',
+      '/candidate/out:rw,nosuid,nodev,exec', '/tmp:rw,nosuid,nodev,noexec',
+    ]);
+  });
+
   const config = { candidate: ['src', 'lib/one.mjs'], writable: ['node_modules/.cache'],
     commands: [making('dist', 'src/gen'), { ...run, produces: ['dist'] }] };
   const start = { ...BASE, 'src/package.json': '{}', 'src/node_modules/x/index.js': '', 'src/deep/package.json': '{}',

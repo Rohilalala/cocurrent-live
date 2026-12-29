@@ -16,6 +16,8 @@ export interface CheckFile {
   /** Every `writable` and `produces` folder, each once. */
   readonly folders: readonly string[];
   readonly produces: readonly string[];
+  /** The `produces` folders whose programs may be run. */
+  readonly runnable: readonly string[];
   /** Saved files and folders the operator says need no checking. */
   readonly ignored: readonly string[];
 }
@@ -61,10 +63,10 @@ export function readCheckFile(content: string, guarded: readonly string[]): Chec
   } catch {
     return 'it is not JSON';
   }
-  if (!only(check, ['candidate', 'ignored', 'writable', 'commands'])) {
-    return 'it is an object with `candidate`, `ignored`, `writable` and `commands` and nothing else';
+  if (!only(check, ['candidate', 'ignored', 'writable', 'runnable', 'commands'])) {
+    return 'it is an object with `candidate`, `ignored`, `writable`, `runnable` and `commands` and nothing else';
   }
-  const { candidate, commands, writable = [], ignored = [] } = check;
+  const { candidate, commands, writable = [], runnable = [], ignored = [] } = check;
   if (!paths(candidate) || candidate.length === 0) {
     return '`candidate` is a list of the paths to take from the saved work, such as ["src"]';
   }
@@ -79,6 +81,7 @@ export function readCheckFile(content: string, guarded: readonly string[]): Chec
     }
   }
   if (!folders(writable)) return '`writable` is a list of folders such as ["node_modules/.cache"]';
+  if (!folders(runnable)) return '`runnable` is a list of folders under `produces` such as ["target"]';
   if (!Array.isArray(commands) || commands.length === 0) return '`commands` is a list of at least one command';
   const produced: string[] = [];
   for (const [index, command] of commands.entries()) {
@@ -111,13 +114,17 @@ export function readCheckFile(content: string, guarded: readonly string[]): Chec
   }
   const emptied = writable.find((folder) => produced.includes(folder));
   if (emptied !== undefined) return `${emptied} is under \`writable\` and \`produces\`; it can be only one of them`;
+  const unbuilt = runnable.find((folder) => !produced.includes(folder));
+  if (unbuilt !== undefined) {
+    return `\`runnable\`: ${unbuilt} is not under \`produces\`; only a folder a command builds into may run programs`;
+  }
   const all = [...new Set([...produced, ...writable])];
   for (const folder of all) {
     const around = all.find((other) => other !== folder && within(folder, other));
     if (around !== undefined) return `${folder} lies inside ${around}; name only one of the two`;
   }
   if (all.length > MAX_FOLDERS) return `\`produces\` and \`writable\` name at most ${MAX_FOLDERS} folders in all`;
-  return { candidate, writable, folders: all, produces: produced, ignored };
+  return { candidate, writable, folders: all, produces: produced, runnable, ignored };
 }
 
 export class LayoutError extends Error {

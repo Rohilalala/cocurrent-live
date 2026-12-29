@@ -443,7 +443,7 @@ async function loadBlobsInterruptible(
 
 function dockerCreateArgv(options: {
   imageRef: string; name: string; platform: string; candidateDir: string; trustedRoot: string;
-  profile: Record<string, unknown>; writable: readonly string[];
+  profile: Record<string, unknown>; writable: readonly string[]; runnable: readonly string[];
 }): string[] {
   const limits = options.profile.limits as Record<string, unknown>;
   const command = (options.profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
@@ -466,8 +466,10 @@ function dockerCreateArgv(options: {
     '--pids-limit', String(limits.pids ?? 64),
     '--tmpfs', `/tmp:rw,nosuid,nodev,noexec,size=${String(limits.tmpfsBytes)},mode=1777`,
     '--mount', `type=bind,src=${options.candidateDir},dst=/candidate,readonly`,
-    // On top of the read-only project: the only places in it a check can write.
-    ...options.writable.flatMap((folder) => ['--tmpfs', `/candidate/${folder}:rw,nosuid,nodev,noexec,`
+    // On top of the read-only project: the only places in it a check can write. Docker mounts a tmpfs
+    // noexec unless told otherwise, and only a folder check.json names under `runnable` is.
+    ...options.writable.flatMap((folder) => ['--tmpfs', `/candidate/${folder}:rw,nosuid,nodev,`
+      + `${options.runnable.includes(folder) ? 'exec' : 'noexec'},`
       + `size=${String(limits.tmpfsBytes)},uid=1000,gid=1000,mode=0755`]),
     '--mount', `type=bind,src=${options.trustedRoot},dst=/checks,readonly`,
     '--entrypoint', String(command.executable),
@@ -938,6 +940,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       imageRef, name: `cc-demo-${attemptId}-${Date.now().toString(36)}`,
       platform: String(limits.platform ?? 'linux/arm64'),
       candidateDir: materialized.destination, trustedRoot, profile, writable: check?.folders ?? [],
+      runnable: check?.runnable ?? [],
     }),
     timeoutMs: Number(limits.timeoutMs ?? 10_000),
     maxOutputBytes: Number(limits.maxOutputBytes ?? 65_536),
