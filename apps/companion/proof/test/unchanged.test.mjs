@@ -92,22 +92,24 @@ describe('a file the starting commit holds is not part of the save', () => {
   });
 });
 
-describe('a file that has not been touched is not read again', () => {
-  const settle = () => new Promise((r) => setTimeout(r, 2100));
-  /** The paths opened while `run` reads. */
-  function opened(run) {
-    const real = fs.openSync;
-    const paths = [];
-    fs.openSync = (file, ...rest) => { paths.push(String(file)); return real(file, ...rest); };
-    syncBuiltinESMExports();
-    try {
-      return { result: run(), paths };
-    } finally {
-      fs.openSync = real;
-      syncBuiltinESMExports();
-    }
-  }
+/** Long enough that a file written before is no longer too fresh to remember. */
+const settle = () => new Promise((r) => setTimeout(r, 2100));
 
+/** The paths opened while `run` reads. */
+function opened(run) {
+  const real = fs.openSync;
+  const paths = [];
+  fs.openSync = (file, ...rest) => { paths.push(String(file)); return real(file, ...rest); };
+  syncBuiltinESMExports();
+  try {
+    return { result: run(), paths };
+  } finally {
+    fs.openSync = real;
+    syncBuiltinESMExports();
+  }
+}
+
+describe('a file that has not been touched is not read again', () => {
   test('the next save reads only what changed; a rewrite that keeps size and time is still seen', async () => {
     await withRepo(async ({ root, baseCommit }) => {
       await settle();
