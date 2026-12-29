@@ -1209,7 +1209,7 @@ export class CollabVerification {
 /* Status view                                                                  */
 /* -------------------------------------------------------------------------- */
 
-interface StoredAttempt {
+export interface StoredAttempt {
   readonly attemptId: string;
   readonly ordinal: number;
   readonly createdAt: Date;
@@ -1308,89 +1308,135 @@ function checksOf(result: Record<string, unknown> | null): RoomCandidate["checks
   });
 }
 
+/** One failed check of the room and what later attempts made of it. */
+interface ReplayedFailure {
+  attemptId: string;
+  ordinal: number;
+  failedCheckIds: string[];
+  cleared: boolean;
+  clearedBy: string | null;
+  reasons: string[];
+}
+
+type ClearanceCase = Parameters<typeof matchFailureClearances>[0]["cases"][number];
+
+/** Failures the matcher cannot tell apart, decided once as `case`. */
+interface AlikeFailures {
+  readonly case: ClearanceCase;
+  /** Each with where it and the last attempt that gave it its reasons stand in the history. */
+  readonly members: { failure: ReplayedFailure; at: number; decidedAt: number }[];
+}
+
 /**
- * Failure clearance, replayed over the room's own history in ordinal order with the SHARED
- * matcher (`matchFailureClearances`). A result counts, for failures and for clearing, when it was
- * current when recorded or only overtaken by newer saves; one refused for its identity does not.
- * The matcher itself refuses coverage-limited evidence, a narrower selection and unproven checks.
- * ponytail: O(attempts) per status read; persist the records when a room's history gets long.
+ * The room's failed checks and which later attempt cleared each. A later failure is decided by the
+ * same facts as an earlier one with the same checks, coverage and participants, so those are decided
+ * once; and an attempt that can clear none of them is only asked for its reasons if it is the last
+ * word. Deciding every failure against every attempt took seconds at 1,000 failures
+ * (test/clearance-replay.test.ts holds this to the same answers).
  */
-function replayClearance(
+export function replayClearance(
   attempts: readonly StoredAttempt[],
   profile: CheckProfile,
 ): RoomVerification["failures"] {
-  const failures: {
-    attemptId: string;
-    ordinal: number;
-    failedCheckIds: string[];
-    cleared: boolean;
-    clearedBy: string | null;
-    reasons: string[];
-    case: Parameters<typeof matchFailureClearances>[0]["cases"][number];
-  }[] = [];
+  const failures: ReplayedFailure[] = [];
+  const open = new Map<string, AlikeFailures>();
   const mapped = new Map(profile.commands.map((c) => [c.checkId, [...c.acceptanceIds]]));
-  for (const a of attempts) {
-    // A check runs to its end, so newer work may have been saved by then (SOURCE_MOVED): what it
-    // found about the work it covered still counts, and a later pass of later work still clears. A
-    // result refused for its identity is skipped. Evidence the analysis merely refused as
-    // coverage-limited still goes to the matcher, which refuses it with its own stated reason.
-    const refusedAtRecord = (a.projection?.["nonCurrentReasons"] ?? []) as { code?: unknown }[];
-    if (a.result === null || a.projection === null) continue;
-    if (refusedAtRecord.some((r) => r.code !== "EVIDENCE_REFUSED" && r.code !== "SOURCE_MOVED")) {
-      continue;
-    }
+
+  // A check runs to its end, so newer work may have been saved by then (SOURCE_MOVED): what it
+  // found about the work it covered still counts, and a later pass of later work still clears. A
+  // result refused for its identity is skipped. Evidence the analysis merely refused as
+  // coverage-limited still goes to the matcher, which refuses it with its own stated reason.
+  const counts = (a: StoredAttempt) =>
+    a.result !== null &&
+    a.projection !== null &&
+    !((a.projection["nonCurrentReasons"] ?? []) as { code?: unknown }[]).some(
+      (r) => r.code !== "EVIDENCE_REFUSED" && r.code !== "SOURCE_MOVED",
+    );
+
+  /** Decides `groups` against attempt `at`, the `index`th of the history. */
+  const decide = (a: StoredAttempt, index: number, groups: readonly [string, AlikeFailures][]) => {
     const excludedSessions = a.excluded.map((x) => x.sessionId);
-    const evidence = demoExecutionEvidence({
-      job: a.job,
-      result: {
-        ...a.result,
-        status: candidateStatus(String(a.result["status"]), excludedSessions),
-      },
-      profile,
-      excludedSessions,
-    } as never);
     const position = {
       specRevision: a.job.specRevision,
       sequences: Object.fromEntries(a.job.participants.map((p) => [p.sessionId, p.sequence])),
     };
-    const open = failures.filter((f) => !f.cleared);
-    if (open.length > 0) {
-      const match = matchFailureClearances({
-        evidence,
+    const match = matchFailureClearances({
+      evidence: demoExecutionEvidence({
         job: a.job,
+        result: {
+          ...a.result,
+          status: candidateStatus(String(a.result?.["status"]), excludedSessions),
+        },
         profile,
-        ordering: { attemptId: a.attemptId, ordinal: a.ordinal, currentOrdinal: a.ordinal },
-        evidencePosition: position,
-        currentPosition: position,
-        cases: open.map((f) => f.case),
-      });
-      if (match.ok) {
-        for (const record of match.records) {
-          const failure = open.find((f) => f.attemptId === record.findingId);
-          if (failure === undefined) continue;
-          if (record.cleared) {
-            failure.cleared = true;
-            failure.clearedBy = a.attemptId;
-            failure.reasons = [];
-          } else failure.reasons = [...new Set(record.reasons.map((r) => r.code))];
+        excludedSessions,
+      } as never),
+      job: a.job,
+      profile,
+      ordering: { attemptId: a.attemptId, ordinal: a.ordinal, currentOrdinal: a.ordinal },
+      evidencePosition: position,
+      currentPosition: position,
+      cases: groups.map(([, group]) => group.case),
+    });
+    if (!match.ok) return;
+    const byId = new Map(groups.map((entry) => [entry[1].case.identity.findingId, entry]));
+    for (const record of match.records) {
+      const found = byId.get(record.findingId);
+      if (found === undefined) continue;
+      const [key, group] = found;
+      const reasons = [...new Set(record.reasons.map((r) => r.code))];
+      for (const member of group.members) {
+        // Only a member that was already there, and has nothing from a later attempt.
+        if (member.at >= index || member.decidedAt > index) continue;
+        member.decidedAt = index;
+        member.failure.reasons = record.cleared ? [] : reasons;
+        if (record.cleared) {
+          member.failure.cleared = true;
+          member.failure.clearedBy = a.attemptId;
         }
       }
+      if (record.cleared) open.delete(key);
     }
-    const failed = checksOf(a.result).filter((c) => c.result === "failed");
-    if (failed.length > 0) {
-      const failedCheckIds = failed.map((c) => c.checkId);
-      failures.push({
-        attemptId: a.attemptId,
-        ordinal: a.ordinal,
-        failedCheckIds,
-        cleared: false,
-        clearedBy: null,
-        reasons: [],
+  };
+
+  for (const [index, a] of attempts.entries()) {
+    if (!counts(a)) continue;
+    // Clearing takes a complete run over every required session that passes each failed check.
+    if (open.size > 0 && a.excluded.length === 0) {
+      const passed = new Set(
+        checksOf(a.result)
+          .filter((c) => c.result === "passed" && c.exitCode === 0)
+          .map((c) => c.checkId),
+      );
+      const could = [...open].filter(([, group]) =>
+        group.case.failure.failedCheckIds.every((id) => passed.has(id)),
+      );
+      if (could.length > 0) decide(a, index, could);
+    }
+    const failedCheckIds = checksOf(a.result)
+      .filter((c) => c.result === "failed")
+      .map((c) => c.checkId);
+    if (failedCheckIds.length === 0) continue;
+    const failure: ReplayedFailure = {
+      attemptId: a.attemptId,
+      ordinal: a.ordinal,
+      failedCheckIds,
+      cleared: false,
+      clearedBy: null,
+      reasons: [],
+    };
+    failures.push(failure);
+    const excludedSessions = a.excluded.map((x) => x.sessionId);
+    const includedSessionIds = a.included.map((c) => c.sessionId);
+    const key = JSON.stringify([failedCheckIds, includedSessionIds, excludedSessions]);
+    let group = open.get(key);
+    if (group === undefined) {
+      const digest = candidateDigest(a.job);
+      group = {
         case: {
           identity: { findingId: a.attemptId, version: 1 },
           persistedVersion: 1,
           failure: {
-            candidateDigest: a.job === null ? "" : candidateDigest(a.job),
+            candidateDigest: digest,
             attemptId: a.attemptId,
             failedCheckIds,
             uncoveredAcceptanceIds: [
@@ -1399,16 +1445,28 @@ function replayClearance(
             excludedSessions,
           },
           selection: {
-            candidateDigest: candidateDigest(a.job),
+            candidateDigest: digest,
             attemptId: a.attemptId,
-            includedSessionIds: a.included.map((c) => c.sessionId),
+            includedSessionIds,
             excludedSessionIds: excludedSessions,
           },
         },
-      });
+        members: [],
+      };
+      open.set(key, group);
     }
+    group.members.push({ failure, at: index, decidedAt: -1 });
   }
-  return failures.map(({ case: _case, ...f }) => f);
+
+  // What is still open says why, in the words of the last attempt after it that could be matched.
+  for (let index = attempts.length - 1; index >= 0; index -= 1) {
+    const a = attempts[index] as StoredAttempt;
+    const waiting = [...open].filter(([, group]) =>
+      group.members.some((m) => m.at < index && m.decidedAt < index),
+    );
+    if (waiting.length > 0 && counts(a)) decide(a, index, waiting);
+  }
+  return failures;
 }
 
 /** The room's latest check that has a result: what a session may finish on, if anything. */
