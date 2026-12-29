@@ -42,7 +42,8 @@ vi.mock("node:fs/promises", async (original) => {
   return {
     ...fs,
     stat: (path: string) =>
-      [...unseen].some((name) => String(path).endsWith(name))
+      // The comparison's look only: admission still finds the file it was sent.
+      new Error().stack?.includes("/collab/conflicts") === true && [...unseen].some((name) => String(path).endsWith(name))
         ? Promise.reject(Object.assign(new Error("not there yet"), { code: "ENOENT" }))
         : fs.stat(path),
     readFile: (path: string, encoding?: "utf8") => {
@@ -130,6 +131,7 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
   });
 
   afterEach(async () => {
+    unseen.clear();
     comparer = real;
     active = conflicts;
     for (const c of made.splice(0)) await c.close();
