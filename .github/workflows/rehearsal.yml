@@ -13,6 +13,8 @@ on:
       # The purge follows these two.
       - apps/server/src/data-map.ts
       - apps/server/src/export-cli.ts
+      # The rehearsal's client calls it directly.
+      - apps/server/src/collab/spec.ts
 
 permissions:
   contents: read
