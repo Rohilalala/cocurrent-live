@@ -195,7 +195,11 @@ Room work never holds the last two connections, so requests that take no room lo
 
 ### What holds in the starting harness's check, and what does not
 
-With a `check.json` the runner lays the project out on the host once (the `candidate` paths of the saved work, without `package.json` or `node_modules`, then the protected files) and mounts it read-only at `/candidate`. The folders named under `writable` and `produces` are each a tmpfs on top of it (`nosuid`, `nodev`, `noexec`). The candidate has no capability that changes a mount.
+With a `check.json` the runner lays the project out on the host once (the `candidate` paths of the saved work, without `package.json` or `node_modules`, then the protected files) and mounts it read-only at `/candidate`. The folders named under `writable` and `produces` are each a tmpfs on top of it (`nosuid`, `nodev`, `noexec`, but for those named under `runnable`, below). The candidate has no capability that changes a mount.
+
+#### Folders that may run programs
+
+A `produces` folder that `check.json` also names under `runnable` is mounted without `noexec`, so a program built there can be run. `nosuid` and `nodev` stay, and `/tmp` and every other folder stay `noexec`. It is part of `check.json`, which is a trusted file, so it is covered by the approval. What it changes: code of the participants that already runs during a check (their sources, under test or at build) can write a native binary into such a folder and execute it, and the folder stays writable to the later commands. Without it they can run only the programs of the image and scripts given to its interpreters. The container's other bounds are unchanged (no network, uid 1000, read-only root, no capabilities, `no-new-privileges`, memory, CPU and process limits, every other process killed between commands). **No independent security test has covered this.** One has to, before it is relied on against hostile participants: native code reaches the kernel's system calls more directly than an interpreter's, under Docker's default seccomp profile.
 
 **A pass accounts for what was saved.** A saved path that was not taken from a `candidate` path, has no protected file in its place, lies in no `produces` folder and is not named under `ignored` makes a passing run `incomplete`; the result names it.
 
