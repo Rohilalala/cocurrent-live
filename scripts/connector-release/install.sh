@@ -71,20 +71,28 @@ exec "$HOME/.cocurrent/current/node" --use-system-ca --disable-warning=Experimen
   "$HOME/.cocurrent/current/app/packages/adapters/dist/pilot-cli.js" "$@"
 LAUNCHER
   chmod 755 "$root/bin/cocurrent"
+  # `cocurrent-pilot` is the name the product's messages use.
+  ln -sf cocurrent "$root/bin/cocurrent-pilot"
 
   run="$root/bin/cocurrent"
+  linked=no
   case ":$PATH:" in
     *":$HOME/.local/bin:"*)
       mkdir -p "$HOME/.local/bin"
-      # `cocurrent-pilot` is the name the product's messages use.
       for name in cocurrent cocurrent-pilot; do
         [ -e "$HOME/.local/bin/$name" ] && [ ! -L "$HOME/.local/bin/$name" ] ||
           ln -sf "$root/bin/cocurrent" "$HOME/.local/bin/$name"
       done
       run=cocurrent
+      linked=yes
       ;;
   esac
-  printf 'Installed in %s\n\n' "$root"
+  printf 'Installed in %s\n' "$root"
+  if [ "$linked" = no ]; then
+    # Shell profiles are the person's own: the line is shown, not written.
+    printf 'To type "cocurrent" in any terminal, add this to your shell profile:\n  export PATH="$HOME/.cocurrent/bin:$PATH"\n'
+  fi
+  printf '\n'
 
   top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$top" ] && [ -f "$top/.cocurrent.json" ] && (: </dev/tty) 2>/dev/null; then

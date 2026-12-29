@@ -21,6 +21,15 @@ import {
 } from "./pilot-client.js";
 import { SETTINGS_FILE, readSettingsFile, type ProjectSettings } from "./settings-file.js";
 
+/** How a person types this: by name when the link is on their PATH, else the full path. */
+function typed(): string {
+  const installed = process.env.COCURRENT_LAUNCHER;
+  const found = (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .some((dir) => dir !== "" && fs.existsSync(path.join(dir, "cocurrent")));
+  return found || !installed ? "cocurrent" : installed;
+}
+
 const out = (line: string) => void process.stdout.write(`${line}\n`);
 
 /**
@@ -204,13 +213,13 @@ export async function commandJoin(argv: readonly string[], pair: Pair): Promise<
   out(
     userLevelInstalled("claude") || userLevelInstalled("codex")
       ? "Connected. Restart Claude Code or Codex in this folder."
-      : "Connected. Neither Claude Code nor Codex was found here; after installing one, run: cocurrent setup",
+      : `Connected. Neither Claude Code nor Codex was found here; after installing one, run: ${typed()} setup`,
   );
   const off = hooksSwitchedOff(workspace);
   if (off !== "") out(hooksOffLine(off));
   out("Two things are still by hand in this version:");
   out("  1. ask your agent to join the Cocurrent room");
-  out("  2. then, in a second terminal here: cocurrent companion");
+  out(`  2. then, in a second terminal here: ${typed()} companion`);
   return 0;
 }
 
@@ -248,12 +257,12 @@ export function settingsNote(dir: string, binding: PilotBinding | null): string 
   if (binding === null) {
     return (
       `Cocurrent is NOT protecting this session: this repository names a Cocurrent server ` +
-      `(${file.server}) and this folder is not connected to it. To connect, run yourself: cocurrent join`
+      `(${file.server}) and this folder is not connected to it. To connect, run yourself: ${typed()} join`
     );
   }
   if (file.server === binding.origin && file.project === binding.projectId) return "";
   return (
     `Cocurrent: ${SETTINGS_FILE} here now names ${file.server} (project ${file.project}). It is not ` +
-    `used: this folder stays connected to ${binding.origin}. To change that, run yourself: cocurrent join`
+    `used: this folder stays connected to ${binding.origin}. To change that, run yourself: ${typed()} join`
   );
 }
