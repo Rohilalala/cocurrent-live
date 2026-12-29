@@ -63,6 +63,12 @@ while nothing is new (`onlyWhenNew`: same stable context, no pending notice, how
 moved), and nothing written moves no intent, fence, cursor or report. When a session stops being
 protected it is told in one line, once, and once when it is back: `sayProtection`, remembered under
 `<pilot home>/notices/` across the hook processes. Never print a server's message in that line.
+A delivery's `x-cocurrent-unwatched: 1` header (no companion for as long as makes it absent) is such
+a line too. After a TIMEOUT the origin is marked under `<pilot home>/hung/` and every hook asks
+`device/me` with 1 s first. Each hook ends itself 3 s before the client's own limit (`HOOKS`), so a
+client never kills it unheard. SessionEnd removes its notice record; SessionStart and SessionEnd
+remove any older than 30 days. A notice over unchanged context is written alone, with the
+teammate's quoted words cut from the server's state (`listedBlock`).
 The bridge writes every frame with the synchronous `writeAll(1, …)`: a session frame is written
 inside its lease, so no earlier frame may still sit in an asynchronous stdout buffer. One bridge
 process serves one native session and refuses a second `sessionKey`. Without a key, `context` is a

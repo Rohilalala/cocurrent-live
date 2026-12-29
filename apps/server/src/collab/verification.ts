@@ -748,7 +748,11 @@ export class RoomSelectionSource implements SelectionSource {
    */
   async recording(
     client: PoolClient,
-    result: { readonly attemptId: string; readonly status: string },
+    result: {
+      readonly attemptId: string;
+      readonly status: string;
+      readonly checks?: readonly { readonly checkId: string; readonly result: string }[];
+    },
   ): Promise<void> {
     await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [this.room.id]);
     // A check runs to its end, so its result can be about work that has moved on; say so.
@@ -760,6 +764,30 @@ export class RoomSelectionSource implements SelectionSource {
     const of = taken.rows[0]?.selection_digest === now.digest ? "this room" : "earlier work";
     // The same word `status` says: a pass that left someone out is `incomplete`.
     const status = candidateStatus(result.status, taken.rows[0]?.excluded ?? []);
+    // Sessions hear of a broken check once: again only when what fails is different, and once more
+    // when it passes on this room's work after they were told.
+    const excluded = (taken.rows[0]?.excluded ?? []) as { sessionId: string; reason: string }[];
+    const failing =
+      status === "passed"
+        ? status
+        : [
+            status,
+            ...(result.checks ?? []).filter((c) => c.result !== "passed").map((c) => c.checkId),
+            ...excluded.map((e) => `${e.sessionId}:${e.reason}`),
+          ]
+            .toSorted()
+            .join(" ");
+    const told = await client.query<{ failing: string }>(
+      `SELECT payload->>'failing' AS failing FROM collab_events
+        WHERE room_id = $1 AND type = 'candidate.updated' AND payload->>'news' = 'true'
+        ORDER BY seq DESC LIMIT 1`,
+      [this.room.id],
+    );
+    const last = told.rows[0]?.failing;
+    const news =
+      status === "passed"
+        ? last !== undefined && last !== status && of === "this room"
+        : failing !== last;
     const bumped = await client.query<{ revision: string }>(
       "UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1 RETURNING revision",
       [this.room.id],
@@ -769,10 +797,12 @@ export class RoomSelectionSource implements SelectionSource {
       audience: { kind: "all" },
       subjectRef: `candidate:${result.attemptId}`,
       revision: toSeq(bumped.rows[0]?.revision),
-      summary: (`A verification result was recorded for ${of}: ${status}` +
-        (status === "passed" ? "" : "; status tells why")
+      summary: (news && status === "passed"
+        ? "The check that failed passes again for this room"
+        : `A verification result was recorded for ${of}: ${status}` +
+          (status === "passed" ? "" : "; status tells why")
       ).slice(0, 240),
-      payload: { attemptId: result.attemptId, status },
+      payload: { attemptId: result.attemptId, status, failing, news },
     });
   }
 
@@ -1615,8 +1645,7 @@ function reportOf(last: StoredAttempt): CheckReport | null {
     ...replaced,
     ...(output !== null && { output }),
     // Only a check that ran printed anything.
-    ...(result["outputExpired"] === true &&
-      checksOf(result).length > 0 && { outputExpired: true }),
+    ...(result["outputExpired"] === true && checksOf(result).length > 0 && { outputExpired: true }),
   };
 }
 
@@ -2046,7 +2075,9 @@ async function performFinish(
   if (refused !== null) {
     throw new CollabRefusal("CONFLICT", refused.message, [
       refused.detail,
-      ...(actor.authority === "viewer" || !("leftOut" in refused) ? [] : [refused.leftOut as string]),
+      ...(actor.authority === "viewer" || !("leftOut" in refused)
+        ? []
+        : [refused.leftOut as string]),
     ]);
   }
   const self = fresh.included.find((c) => c.sessionId === sessionId) as Contribution;
