@@ -500,6 +500,7 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
     o.write("harness/assert.mjs", "export default 1;\n");
     for (let i = 0; i < 5; i += 1) o.write(`extra/${String(i)}.mjs`, "x\n");
     symlinkSync("/etc", join(o.trustedRoot, "linked"));
+    o.commit("base"); // an empty repository has no branch, which is a problem of its own
     const at = await serve(checksOf([o.entry]));
     const shown = await view(at);
     expect(shown["canApprove"]).toBe(false);
@@ -542,6 +543,7 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       "big.mjs": Buffer.alloc(70_000, " "),
       "blob.bin": Buffer.from([0, 255]),
     });
+    unseen.commit("base");
     const at = await serve(checksOf([unseen.entry]));
     expect((await view(at))["canApprove"]).toBe(true);
   });
