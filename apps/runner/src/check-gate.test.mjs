@@ -256,12 +256,10 @@ describe('what an accepted check gets', () => {
     assert.equal(held.toString().trim(), '1');
   });
 
-  test('a starting commit the repository does not hold is refused without server paths', async () => {
+  test('a starting commit the repository does not hold is thrown, to be tried again', async () => {
     const source = createParticipantRepo(path.join(SCRATCH, 'other'), BASE);
-    const { result } = await prepare(null, undefined, { source: { ...source, baseCommit: 'c'.repeat(40) } });
-    assert.equal(result.status, 'setup_required');
-    assert.match(result.setupReason, /starting commit could not be read.*operator/);
-    assert.ok(!result.setupReason.includes(SCRATCH));
+    await assert.rejects(prepare(null, undefined, { source: { ...source, baseCommit: 'c'.repeat(40) } }),
+      /starting repository/);
   });
 
   // A partial clone fetches what it lacks by running what its settings name, when its objects are read.
@@ -281,11 +279,8 @@ describe('what an accepted check gets', () => {
     // The runner's own reads; fetch's other end refuses by itself in this Git.
     assert.throws(() => gitRun(path.join(dir, '.git'), ['cat-file', 'blob', blob]));
     assert.equal(existsSync(ran), false, 'the program its settings name ran');
-    const { result, plan } = await prepare(null, undefined, { source });
+    await assert.rejects(prepare(null, undefined, { source }), /starting repository/);
     assert.equal(existsSync(ran), false, 'the program its settings name ran');
-    assert.equal(result.status, 'setup_required');
-    assert.match(result.setupReason, /starting commit could not be read.*operator/);
-    assert.equal(plan, null);
   });
 
   test("Docker's own words stay in the logs, out of the reason", async () => {

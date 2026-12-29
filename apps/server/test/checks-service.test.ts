@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -18,7 +19,9 @@ import { checkProfileViolation, demoFixtureDigest } from "../../runner/src/demo-
 import { main } from "../src/checks-serve-cli.js";
 import {
   MAX_WAITING,
+  checksLabel,
   createChecksService,
+  inspect,
   removeLeftovers,
   type ChecksServiceOptions,
   type RunnerModule,
@@ -392,7 +395,6 @@ describe("a broken-into web server can only have an approved check run on saved 
       // Another project's approved check, asked under this one.
       [RUN, { ...runBody(theirs), job: job(theirs) }],
       ["/projects/nobody/run", runBody(mine)],
-      [RUN, { ...runBody(mine), job: job(mine, { baseCommit: "b".repeat(40) }) }],
     ] as const) {
       const answer = await send(s.socket, path, body);
       expect([answer.status, answer.body.status]).toEqual([200, "setup_required"]);
@@ -575,6 +577,109 @@ describe("what the service says about its checks", () => {
     }
     expect(stderr).toContain(`project ${PROJECT}: the server's check image (imageRef)`);
     expect(stderr).toContain(`project ${OTHER}: runner config trustedRoot is not a directory`);
+  });
+
+  test("a starting repository whose branch cannot be read is a problem", async () => {
+    const { entry } = operator(folder());
+    const problems = (over: Partial<CheckEntry>) =>
+      inspect({ ...entry, ...over }, standIn().module);
+    expect(await problems({})).toEqual([]);
+    const unreadable = [
+      { code: "CHECK_UNAVAILABLE", detail: expect.stringContaining("refs/heads/") },
+    ];
+    expect(await problems({ baselineRef: "refs/heads/gone" })).toEqual(unreadable);
+    // A folder git will not read, as one owned by another user is not.
+    expect(await problems({ baselineRepository: entry.trustedRoot })).toEqual(unreadable);
+  });
+
+  test("a work folder the service cannot write is a problem", async () => {
+    const { entry } = operator(folder());
+    const privateRoot = join(entry.trustedRoot, "harness.mjs", "work");
+    expect(await inspect({ ...entry, privateRoot }, standIn().module)).toEqual([
+      { code: "CHECK_UNAVAILABLE", detail: expect.stringContaining("work folder") },
+    ]);
+  });
+
+  test("a run that fails is in the service's log, and is no result", async () => {
+    const root = folder();
+    const op = operator(root);
+    const lines: string[] = [];
+    const s = await started(
+      [{ ...op.entry, privateRoot: join(op.trustedRoot, "harness.mjs", "work") }],
+      { logging: { logger: { stream: { write: (line: string) => void lines.push(line) } } } },
+      root,
+    );
+    const answer = await send(s.socket, RUN, runBody(op));
+    expect([answer.status, answer.body.status]).toEqual([500, undefined]);
+    expect(JSON.stringify(answer.body)).not.toContain(root);
+    const said = lines.find((line) => line.includes("a run failed")) ?? "";
+    expect(said).toContain(PROJECT);
+    expect(said).toContain("ENOTDIR");
+  });
+
+  test("a commit that cannot be read is no result, so the work stays pending", async () => {
+    const root = folder();
+    const op = operator(root);
+    const s = await started([op.entry], {}, root);
+    const gone = { ...runBody(op), job: job(op, { baseCommit: "b".repeat(40) }) };
+    expect((await send(s.socket, RUN, gone)).status).toBe(500);
+    expect(s.runs).toEqual([]);
+  });
+
+  /** A `docker` on PATH that records what it is asked and lists `ids` as this service's own. */
+  function fakeDocker(ids: readonly string[], psExit = 0): () => string[] {
+    const bin = folder();
+    const asked = join(bin, "asked");
+    writeFileSync(asked, "");
+    writeFileSync(
+      join(bin, "docker"),
+      `#!/bin/sh\necho "$@" >> '${asked}'\n[ "$1" = ps ] && { printf '%s\\n' ${ids.join(" ")}; exit ${String(psExit)}; }\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const before = process.env["PATH"];
+    process.env["PATH"] = `${bin}:${before ?? ""}`;
+    cleanups.push(() => (process.env["PATH"] = before));
+    return () => readFileSync(asked, "utf8").split("\n").filter(Boolean);
+  }
+
+  test("the containers of a stopped run are removed, found by this service's own label", async () => {
+    const asked = fakeDocker(["c1", "c2"]);
+    expect(await removeLeftovers("/srv/checks.json", [])).toEqual({ containers: 2, folders: 0 });
+    expect(asked()).toEqual([
+      `ps -aq --filter label=${checksLabel("/srv/checks.json")}`,
+      "rm -f -v c1 c2",
+    ]);
+  });
+
+  test("nothing listed, or a Docker that does not answer, removes no container", async () => {
+    for (const [ids, exit] of [
+      [[], 0],
+      [["c1"], 1],
+    ] as const) {
+      const asked = fakeDocker(ids, exit);
+      expect((await removeLeftovers("/srv/checks.json", [])).containers).toBe(0);
+      expect(asked()).toHaveLength(1);
+    }
+  });
+
+  test("a starting service cleans up before it listens", async () => {
+    const root = folder();
+    const op = operator(root);
+    const file = join(root, "checks.json");
+    writeFileSync(file, JSON.stringify([op.entry]));
+    mkdirSync(join(op.entry.privateRoot, "cocurrent-run-old"), { recursive: true });
+    // A folder where the socket goes: listening fails, and the clean-up is done by then.
+    mkdirSync(join(root, "s"));
+    const asked = fakeDocker(["c1"]);
+    await expect(
+      main({
+        COCURRENT_CHECKS_FILE: file,
+        COCURRENT_CHECKS_SOCKET: join(root, "s"),
+        COCURRENT_PILOT_DATA_DIR: root,
+      }),
+    ).rejects.toThrow();
+    expect(asked()).toContain("rm -f -v c1");
+    expect(readdirSync(op.entry.privateRoot)).toEqual([]);
   });
 
   test("only the run folders of a stopped run are removed", async () => {

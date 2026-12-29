@@ -179,7 +179,7 @@ export function readChecksFile(path: string): CheckEntry[] {
   return entries;
 }
 
-function readEntry(value: unknown): CheckEntry {
+export function readEntry(value: unknown): CheckEntry {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TypeError("runner config entries must be objects");
   }
@@ -311,6 +311,21 @@ async function isCommit(repository: string, commit: string): Promise<boolean> {
   if (!COMMIT_PATTERN.test(commit)) return false;
   const out = await git(repository, ["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
   return out.code === 0 && out.stdout.trim() === commit;
+}
+
+/** Why no room can start from the entry's branch, or null: it is not there, or git will not read it. */
+export async function branchProblem(entry: CheckEntry): Promise<string | null> {
+  const out = await git(entry.baselineRepository, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "--end-of-options",
+    `${entry.baselineRef}^{commit}`,
+  ]);
+  return out.code === 0
+    ? null
+    : `the starting repository cannot be read at ${entry.baselineRef}; the operator needs to check that ` +
+        "it has that branch and that uid 1000 owns it";
 }
 
 async function sha256Of(path: string): Promise<string> {
@@ -678,8 +693,12 @@ export function createRoomChecks(
         );
       }
       const { entry } = found;
+      // Thrown, not `setup_required`: git can time out, the disk can be full and a fetch can be
+      // behind. A thrown run records nothing, so the work stays pending and is tried again.
       if (!(await isCommit(entry.baselineRepository, input.job.baseCommit))) {
-        return setup("the room's baseline commit is not in the operator baseline repository");
+        throw new Error(
+          `the room's starting commit ${input.job.baseCommit} could not be read from ${entry.baselineRepository}`,
+        );
       }
       // Every run gets its own private directory, removed when the run ends however it ends: a
       // cancelled run leaves an exclusive candidate directory behind, and the attempt's next run

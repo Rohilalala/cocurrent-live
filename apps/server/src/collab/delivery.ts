@@ -24,6 +24,7 @@ import { CollabRefusal, activeParticipant, bindingOf, inSnapshot, wireId } from 
 import { planSteps } from "./plan.js";
 import { HANDOFF_NOTICE, openOffersFor } from "./handoff.js";
 import { toSeq } from "./rooms.js";
+import { candidateStatus } from "./verification.js";
 import { rollback } from "../pool.js";
 
 /**
@@ -348,7 +349,7 @@ async function recordedVerification(db: Queryable, projectId: string) {
     : {
         attemptId: row.attempt_id,
         ordinal: toSeq(row.ordinal),
-        status: row.status ?? "pending",
+        status: candidateStatus(row.status ?? "pending", row.excluded ?? []),
         excluded: row.excluded ?? [],
       };
 }

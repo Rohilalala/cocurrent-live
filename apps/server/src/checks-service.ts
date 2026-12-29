@@ -1,7 +1,17 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, statSync } from "node:fs";
-import { readdir, realpath, rm, unlink, lstat, chmod } from "node:fs/promises";
+import {
+  readdir,
+  realpath,
+  rm,
+  rmdir,
+  unlink,
+  lstat,
+  chmod,
+  mkdir,
+  mkdtemp,
+} from "node:fs/promises";
 import { join } from "node:path";
 import Fastify, {
   type FastifyReply,
@@ -13,6 +23,7 @@ import { Turns } from "./collab/turns.js";
 import {
   COMMIT_PATTERN,
   RUN_FOLDER,
+  branchProblem,
   createRoomChecks,
   readChecksFile,
   type CheckEntry,
@@ -88,7 +99,7 @@ function checkJson(trustedRoot: string): Buffer | undefined {
 }
 
 /** Every entry the gate refuses, one line each; [] for a file that can be run. */
-function refusals(entries: readonly CheckEntry[], runner: RunnerModule): string[] {
+export function refusals(entries: readonly CheckEntry[], runner: RunnerModule): string[] {
   return entries.flatMap((e) => {
     const why = gate(e, runner);
     const lost = (["baselineRepository", "trustedRoot"] as const)
@@ -108,6 +119,17 @@ export function loadChecks(checksFile: string, runner: RunnerModule): CheckEntry
   return entries;
 }
 
+/** Whether a run could make its folder: tried, since permissions, a full disk and a read-only one all count. */
+async function writable(folder: string): Promise<boolean> {
+  try {
+    await mkdir(folder, { recursive: true });
+    await rmdir(await mkdtemp(join(folder, "probe-")));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** What only this process can look at, asked when a page or an approval asks. */
 export async function inspect(entry: CheckEntry, runner: RunnerModule): Promise<CheckProblem[]> {
   const problems: CheckProblem[] = [];
@@ -120,6 +142,16 @@ export async function inspect(entry: CheckEntry, runner: RunnerModule): Promise<
   }
   if (!(statSync(entry.baselineRepository, { throwIfNoEntry: false })?.isDirectory() ?? false)) {
     problems.push({ code: "CHECK_UNAVAILABLE", detail: "the starting repository is not there" });
+  } else {
+    const branch = await branchProblem(entry);
+    if (branch !== null) problems.push({ code: "CHECK_UNAVAILABLE", detail: branch });
+  }
+  if (!(await writable(entry.privateRoot))) {
+    problems.push({
+      code: "CHECK_UNAVAILABLE",
+      detail:
+        "the service cannot write in its work folder; the operator needs to give it to uid 1000 and check the disk",
+    });
   }
   const image = await runner.imageViolation(
     String(entry.profile.limits["platform"]),
@@ -358,17 +390,17 @@ export async function createChecksService(o: ChecksServiceOptions) {
     if (turns.backlog().waiting >= MAX_WAITING)
       return reply.code(503).send({ error: "too many runs are waiting" });
     let release: (() => void) | null = null;
+    // No answer is coming: the connection is ended, so that stopping does not wait for the
+    // other side to hang up.
+    const drop = () => {
+      reply.hijack();
+      reply.raw.destroy();
+      return reply;
+    };
     try {
       release = await turns.take("web", String((asked += 1)), signal);
       const dir = await blobsFolder(o.dataDir, job.projectId);
       if (dir === null) return reply.code(409).send({ error: "the room's folder leads elsewhere" });
-      // No answer is coming: the connection is ended, so that stopping does not wait for the
-      // other side to hang up.
-      const drop = () => {
-        reply.hijack();
-        reply.raw.destroy();
-        return reply;
-      };
       if (release === null || signal.aborted) return drop();
       const now = current();
       const configured = now.configured(project);
@@ -384,6 +416,15 @@ export async function createChecksService(o: ChecksServiceOptions) {
       // see a lost connection and keep the work waiting.
       if (closing) return drop();
       return reply.send(result);
+    } catch (error) {
+      if (closing) return drop();
+      // The only word of it: the web server records nothing and asks again. The error's words can
+      // name folders of this host, so they go to this log and not into the answer.
+      app.log.error(
+        { pilotProjectId: project.slice(0, 64), detail: String(error).slice(0, 2000) },
+        "a run failed",
+      );
+      return reply.code(500).send({ error: "the run failed" });
     } finally {
       release?.();
     }

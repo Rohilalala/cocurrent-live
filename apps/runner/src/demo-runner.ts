@@ -411,6 +411,18 @@ const visible = (text: string): string => text.replace(/(?![\n\t])[\p{Cc}\p{Cf}\
 const ownWords = (error: unknown): string =>
   `${String(error)} ${(error as { detail?: { stderr?: string } })?.detail?.stderr ?? ''}`.trim();
 
+/**
+ * A fault of the server (Git, the disk, Docker) and not of the check or the saved work. THROWN, never
+ * returned: a returned refusal is stored as the run's result, while a thrown run stays pending and is
+ * tried again. The message is for the logs.
+ */
+const serverFault = (what: string, error: unknown): Error =>
+  new Error(`${what}: ${ownWords((error as Error).cause ?? error)}`, { cause: error });
+
+/** A materialization that says nothing against the project: the disk or the private store. */
+const SERVER_MATERIALIZATION_CODES = new Set(['materialization_failed', 'destination_unusable', 'object_missing',
+  'invalid_object_size', 'object_size_mismatch', 'inventory_mismatch']);
+
 /** The largest project a check accepts. */
 const TREE_LIMITS = Object.freeze({ maxFiles: 50_000, maxFileBytes: 25 << 20, maxTotalBytes: 1 << 30 });
 
@@ -456,6 +468,8 @@ function* loadBlobsSteps(
       bytes = readBlob(join(blobsDir, digest));
     } catch (error) {
       if (error instanceof DemoRunnerError) throw error;
+      // Not there, or a link: saving again is the remedy. Anything else is this server's to mend.
+      if (!['ENOENT', 'ELOOP'].includes(String((error as NodeJS.ErrnoException).code))) throw error;
       throw new DemoRunnerError('blob_missing', `blob ${digest} for ${String(entry.path)} is not on the server`);
     }
     if (sha256Hex(bytes) !== digest) {
@@ -630,7 +644,7 @@ function declaresVolume(config: string): boolean {
  */
 export async function imageViolation(
   platform: string, imageRef: string,
-): Promise<{ reason: string; detail: string } | null> {
+): Promise<{ reason: string; detail: string; temporary: boolean } | null> {
   const daemon = await docker(['info', '--format', '{{.OSType}}/{{.Architecture}}']);
   // The whole of .Config: an image with no volume may not have the key at all.
   const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config}}',
@@ -647,8 +661,14 @@ export async function imageViolation(
         : null);
   return reason === null
     ? null
-    : { reason, detail: `${daemon.stderr.toString('utf8')}${image.stderr.toString('utf8')}`.slice(0, 2000) };
+    : { reason, detail: `${daemon.stderr.toString('utf8')}${image.stderr.toString('utf8')}`.slice(0, 2000),
+      // A daemon that does not answer may answer again; an image that is not loaded waits for the operator.
+      temporary: daemon.status !== 0 || image.timedOut };
 }
+
+const NO_NODE = 'program_missing';
+const NO_NODE_REASON = 'the check could not start: the check image has no Node at /usr/local/bin/node; '
+  + 'the operator needs to build the image on a Node image';
 
 /**
  * Run one container to completion under a deadline, an output cap and an
@@ -661,6 +681,7 @@ export async function imageViolation(
  */
 async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<ContainerOutcome> {
   const refused = await imageViolation(plan.platform, plan.imageRef);
+  if (refused?.temporary === true) throw new Error(`${refused.reason}: ${refused.detail}`);
   if (refused !== null) {
     return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: refused.reason,
       stdout: refused.detail };
@@ -684,8 +705,12 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
     signal?.removeEventListener('abort', markAborted);
     // A CLI that was cut off may have left the daemon to create it all the same.
     await docker(['rm', '-f', plan.createArgv[plan.createArgv.indexOf('--name') + 1] as string], 15_000);
+    const said = created.stderr.toString('utf8').slice(0, 2000);
+    if (created.timedOut || /no space left/i.test(said) || (await docker(['info'])).status !== 0) {
+      throw new Error(`Docker could not create the container: ${said}`);
+    }
     return {
-      started: false, exitCode: null, stdout: '', stderr: created.stderr.toString('utf8').slice(0, 2000),
+      started: false, exitCode: null, stdout: '', stderr: said,
       termination: 'create_failed', truncated: false, containerId: null, cleanupFailed: false,
     };
   }
@@ -738,7 +763,11 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   const inspected = await docker(['inspect', '-f',
     '{{.State.Status}} {{.State.ExitCode}} {{.State.Running}} {{.State.OOMKilled}}', containerId], 8000);
   const [state, rawExit, rawRunning, rawOutOfMemory] = inspected.stdout.toString('utf8').trim().split(' ');
-  if (termination === null && state !== 'exited') termination = 'did_not_finish';
+  if (termination === null && state !== 'exited') {
+    // Never started, and Docker names the program: the image holds no Node where it is run from.
+    termination = state === 'created' && attached.stderr.includes('exec: "/usr/local/bin/node"')
+      ? NO_NODE : 'did_not_finish';
+  }
   const exitCode = termination === null && inspected.status === 0
     ? Number.parseInt(rawExit ?? '', 10) : null;
 
@@ -788,6 +817,7 @@ function clashesOf(conflicts: readonly string[], snapshots: readonly DemoSnapsho
 
 /** Why a check that ran did not pass, in words. */
 function whyNotPassed(outcome: ContainerOutcome, limits: Record<string, unknown>): string {
+  if (outcome.termination === NO_NODE) return NO_NODE_REASON;
   if (outcome.termination === 'timeout') {
     return `it ran out of time (the check may take ${Number(limits.timeoutMs) / 1000} s)`;
   }
@@ -926,6 +956,9 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       { projectId: String(job.projectId), epochId: String(job.epochId) }, signal);
   } catch (error) {
     if (isAborted(signal)) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
+    if (!(error instanceof AdmissionError)) {
+      throw serverFault(`the starting commit could not be read from the starting repository ${baselineRepository}`, error);
+    }
     return refuse('setup_required', "the room's starting commit could not be read from the server's starting "
       + 'repository; the operator needs to check that it holds that commit',
       `${baselineRepository}: ${ownWords(error)}`);
@@ -976,6 +1009,10 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
       blobs = await loadBlobsInterruptible(manifest, snapshot.blobsDir, signal);
     } catch (error) {
       if (error instanceof PreparationCancelledError) throw error;
+      // Node's system errors have an `errno`: the disk or the process, not the saved work.
+      if (typeof (error as NodeJS.ErrnoException).errno === 'number') {
+        throw serverFault(`the saved files in ${snapshot.blobsDir} could not be read`, error);
+      }
       const why = error instanceof DemoRunnerError ? error.message : 'the list of saved files cannot be read';
       return refuse('setup_required', `the saved files of session ${String(manifest.sessionId)} are incomplete `
         + `(${why}); its participant needs to save again`, `${snapshot.blobsDir}: ${ownWords(error)}`);
@@ -996,9 +1033,9 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
         return refuse('setup_required', `${error.message}; whoever maintains the project needs to rename it and set `
           + 'the room to that starting commit');
       }
+      if (!rule) throw serverFault(`the saved change of session ${String(manifest.sessionId)} could not be stored`, error);
       return refuse('setup_required', `the saved change of session ${String(manifest.sessionId)} was not accepted `
-        + (rule ? `(${(error as Error).message}); its participant needs to fix it and save again`
-          : 'because the server could not store it; the operator needs to look at the server'), ownWords(error));
+        + `(${(error as Error).message}); its participant needs to fix it and save again`, ownWords(error));
     }
     await stageBoundary(signal, 'admission');
   }
@@ -1050,10 +1087,16 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
     if (error instanceof PreparationCancelledError) {
       return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
     }
+    // What failed while writing is wrapped; the fault that says whose it is lies inside.
+    const fault = error instanceof MaterializationError && error.cause instanceof MaterializationError
+      ? error.cause : error;
     const partial = error instanceof MaterializationError ? error.partialDirectory : null;
-    return refuse('setup_required', error instanceof MaterializationError || error instanceof LayoutError ? error.message
-      : "the project's files could not be read on the server; the operator needs to look at the server",
-      `${partial ?? join(privateRoot, `candidate-${attemptId}`)}: ${ownWords((error as Error).cause ?? error)}`);
+    const where = partial ?? join(privateRoot, `candidate-${attemptId}`);
+    if (!(fault instanceof LayoutError
+        || (fault instanceof MaterializationError && !SERVER_MATERIALIZATION_CODES.has(fault.code)))) {
+      throw serverFault(`the project could not be written to ${where}`, error);
+    }
+    return refuse('setup_required', (error as Error).message, `${where}: ${ownWords((error as Error).cause ?? error)}`);
   }
 
   if (isAborted(signal)) {
@@ -1107,6 +1150,7 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
   if (outcome.termination !== null) {
     return { candidateDigest, attemptId, ...notChecked, status: 'incomplete', assembledTree: assembled.tree, logs,
       ...notPassed(),
+      ...(outcome.termination === NO_NODE ? { setupReason: NO_NODE_REASON } : {}),
       checks: [{ checkId: String(command.checkId), result: 'incomplete', exitCode: outcome.exitCode,
         termination: outcome.termination }] };
   }
