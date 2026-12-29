@@ -10,13 +10,13 @@
 // native client delivery, persistence of the sequence counter (injected), or an
 // atomic filesystem snapshot. Only synthetic worktrees are used.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after, describe } from 'node:test';
 
 import { captureOverlay, sha256Hex } from '../../proof/lib/capture.mjs';
-import { createFixture, destroyFixture, fixtureGit } from '../../proof/lib/fixture.mjs';
+import { BASELINE_SYMLINK_PATH, createFixture, destroyFixture, fixtureGit } from '../../proof/lib/fixture.mjs';
 import { observeParticipantState } from '../../proof/lib/preserve.mjs';
 import { resolveWorktree } from '../../proof/lib/worktree.mjs';
 import { startDemoCapture } from '../index.mjs';
@@ -279,9 +279,12 @@ describe('demo publication: coherence, refusal and isolation', () => {
   });
 
   test('an ineligible capture refuses instead of publishing, and reports why', async () => {
-    // A committed symlink in B makes every capture of that project unsupported
-    // and therefore ineligible. The demo must publish nothing and say so.
+    // A changed committed symlink cannot be sent, so the capture is ineligible.
+    // The demo must publish nothing and say so.
     const fixture = createFixture({ baselineExtras: true }); fixtures.push(fixture);
+    const link = path.join(fixture.worktrees.a, BASELINE_SYMLINK_PATH);
+    unlinkSync(link);
+    symlinkSync('beta.ts', link);
     const ctx = await startDemo(fixture);
 
     await waitFor(() => ctx.errors.length >= 1, 'a refusal was reported');

@@ -17,7 +17,8 @@
 //                 was omitted, but the v0.2.0 wire Snapshot has no field to say
 //                 so, and an omitted entry is indistinguishable from unchanged.
 //                 The capture is still COMPLETE (we determined the state) but
-//                 NOT ELIGIBLE for wire emission.
+//                 NOT ELIGIBLE for wire emission. What B itself holds, untouched,
+//                 is never listed: it is not part of the save.
 //   refusals    - we could NOT determine the saved state (a symlinked or
 //                 unreadable ancestor, an I/O or permission error, a file that
 //                 changed under us). Neither complete nor eligible.
@@ -44,7 +45,7 @@
 // this proof only retries the affected file and then refuses. Rescheduling
 // belongs to the future watcher/adapter, and is not implemented here.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { gitBatchBlobs, gitBatchCheck, gitBuffer, gitText, gitTry, splitNul } from './git.mjs';
 
@@ -333,6 +334,36 @@ function readBaselineTree(root, baseCommit) {
   return entries;
 }
 
+// What the starting commit holds is not part of a save, whatever it is. "Holds" is by Git's own
+// object id of the raw bytes (no filter is run), or for Git LFS by what the committed pointer names.
+const LFS_POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n(?:ext-[^\n]*\n)*oid sha256:([0-9a-f]{64})\nsize (\d+)\n$/;
+
+/** A hash that, fed `size` bytes, gives Git's id for them in this repository (`like` is one of its ids). */
+const blobHasher = (like, size) => createHash(like.length === 40 ? 'sha1' : 'sha256').update(`blob ${size}\0`);
+
+/** A file over the size limit, compared in pieces: whether it is still what `base` holds. */
+function largeFileIsBase(root, relPath, base, size, lfs) {
+  let fd;
+  try {
+    fd = openSync(path.join(root, relPath), constants.O_RDONLY | constants.O_NOFOLLOW);
+    const id = blobHasher(base.oid, size);
+    const content = createHash('sha256');
+    const piece = Buffer.allocUnsafe(64 * 1024);
+    let read = 0;
+    for (let n = readSync(fd, piece); n > 0; n = readSync(fd, piece)) {
+      id.update(piece.subarray(0, n));
+      content.update(piece.subarray(0, n));
+      read += n;
+    }
+    return read === size && (id.digest('hex') === base.oid
+      || (lfs !== undefined && lfs.size === size && lfs.sha256 === content.digest('hex')));
+  } catch {
+    return false; // unknown is not unchanged
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /**
  * Digests of baseline blobs already read by this process. An object id names its content, so an
  * entry never goes stale; without it every capture reads the whole baseline back out of Git.
@@ -376,7 +407,8 @@ function digestBaselineBlobs(root, oids, limits) {
   // Digest as each object arrives and keep only the digest, so peak memory is
   // one chunk rather than every baseline blob at once.
   gitBatchBlobs(root, wanted, (oid, bytes) => {
-    const read = { sha256: sha256Hex(bytes), size: bytes.length };
+    const lfs = bytes.length <= 1024 ? LFS_POINTER.exec(bytes.toString('latin1')) : null;
+    const read = { sha256: sha256Hex(bytes), size: bytes.length, ...(lfs && { lfs: { sha256: lfs[1], size: Number(lfs[2]) } }) };
     digests.set(oid, read);
     blobDigests.set(oid, read);
   });
@@ -562,15 +594,6 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
     }
 
     const base = baseline.get(relPath);
-    if (base && base.mode === '160000') {
-      limit(relPath, 'submodule');
-      continue;
-    }
-    if (base && base.mode === '120000') {
-      limit(relPath, 'baseline_symlink');
-      continue;
-    }
-
     // R1: a symlinked or unreadable ancestor must block BOTH an upsert and a
     // deletion. Neither the bytes nor the absence below it can be trusted.
     const ancestors = classifyAncestors(root, relPath, ancestorCache);
@@ -594,6 +617,22 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
     }
     // ancestors.kind === 'absent' leaves leaf null: the subtree really is gone.
 
+    // A committed submodule or link cannot be sent; one that is as committed needs no sending.
+    if (base && base.mode === '160000') {
+      // Git's own comparison: another commit checked out, or anything edited inside, is a change.
+      const same = gitTry(root, ['--literal-pathspecs', 'diff', '--quiet', '--no-ext-diff',
+        '--ignore-submodules=none', resolvedBase, '--', relPath], { allowed: [0, 1] }).status === 0;
+      if (!same) limit(relPath, 'submodule');
+      continue;
+    }
+    if (base && base.mode === '120000') {
+      const target = leaf?.isSymbolicLink() ? readlinkSync(path.join(root, relPath), { encoding: 'buffer' }) : null;
+      if (target === null || blobHasher(base.oid, target.length).update(target).digest('hex') !== base.oid) {
+        limit(relPath, 'baseline_symlink');
+      }
+      continue;
+    }
+
     if (leaf === null) {
       if (base) {
         files.push({ path: relPath, operation: 'delete', sha256: null, size: 0, mode: base.mode });
@@ -614,6 +653,9 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
       continue;
     }
     if (leaf.size > limits.maxFileBytes) {
+      const mode = (leaf.mode & 0o111) !== 0 ? '100755' : '100644';
+      if (base?.type === 'blob' && base.mode === mode
+          && largeFileIsBase(root, relPath, base, leaf.size, baselineDigests.get(base.oid)?.lfs)) continue;
       limit(relPath, 'file_too_large');
       continue;
     }
@@ -637,11 +679,6 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
       continue;
     }
 
-    if (looksBinary(read.bytes, limits.binarySniffBytes)) {
-      limit(relPath, 'binary');
-      continue;
-    }
-
     const digest = sha256Hex(read.bytes);
     const mode = (read.stat.mode & 0o111) !== 0 ? '100755' : '100644';
 
@@ -649,9 +686,13 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
     // file contributes zero changed bytes no matter how large it is.
     if (base && base.type === 'blob') {
       const baseBlob = baselineBlobDigest(root, base.oid, baselineDigests);
-      if (baseBlob.sha256 === digest && base.mode === mode) {
-        continue; // saved bytes and mode equal B: nothing to report
-      }
+      const same = baseBlob.sha256 === digest
+        || (baseBlob.lfs?.sha256 === digest && baseBlob.lfs.size === read.bytes.length);
+      if (same && base.mode === mode) continue; // saved bytes and mode equal B: nothing to report
+    }
+    if (looksBinary(read.bytes, limits.binarySniffBytes)) {
+      limit(relPath, 'binary');
+      continue;
     }
     // R12: a plaintext credential in a file that WOULD BE UPLOADED blocks emission; a file equal
     // to B never leaves the laptop and is not scanned. Never dropped (an omitted path reads as
