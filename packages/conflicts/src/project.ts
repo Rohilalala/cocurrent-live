@@ -17,7 +17,15 @@ export interface Diagnostic {
 
 export const diagnosticKey = (d: Diagnostic): string => `${d.file}\0${d.code}\0${d.message}\0${d.lineText}`;
 
-const SOURCE = /\.(?:[cm]?tsx?|[cm]?jsx?)$/;
+export const SOURCE = /\.(?:[cm]?tsx?|[cm]?jsx?)$/;
+/** Whether a TypeScript or JavaScript file parses; anything else is taken as fine. */
+export function parses(rel: string, text: string): boolean {
+  if (!SOURCE.test(rel)) return true;
+  // parseDiagnostics is not in the public type, but is what the compiler itself reports from.
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest) as ts.SourceFile & { parseDiagnostics?: unknown[] };
+  return (sf.parseDiagnostics?.length ?? 0) === 0;
+}
+
 const toPosix = (p: string) => p.split(sep).join("/");
 const EMPTY: Files = new Map();
 
@@ -319,10 +327,74 @@ export class Workspace {
         // Unresolved relative import (for example to a file the other session added): keep the
         // likely target so the pair still reaches the type check.
         const guess = toPosix(relative(this.root, join(dirname(containing), ref.fileName)));
-        for (const ext of [".ts", ".tsx", "/index.ts"]) found.add(guess.replace(/\.[cm]?js$/, "") + ext);
+        for (const ext of [".ts", ".tsx", "/index.ts", ".js", ".jsx", ".mjs", ".cjs", "/index.js"]) found.add(guess.replace(/\.[cm]?js$/, "") + ext);
       }
     }
     return found;
+  }
+
+  /** The repository file a specifier names, seen from `containing`, or a guess for a relative one. */
+  private target(containing: string, specifier: string, files: Files): string | undefined {
+    const from = this.abs(containing);
+    const host = this.moduleHost(files);
+    const found = this.resolve(specifier, from, this.unitOf(from)?.options ?? this.units[0]?.options ?? {}, host);
+    if (found) return this.rel(found);
+    if (!specifier.startsWith(".")) return undefined;
+    const path = join(dirname(from), specifier);
+    const stem = path.replace(/\.[cm]?js$/, "");
+    const guesses = [path, ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.js"].map((e) => stem + e)];
+    const hit = guesses.find((g) => SOURCE.test(g) && host.fileExists(g));
+    return hit === undefined ? undefined : this.rel(hit);
+  }
+
+  /**
+   * Whether `user` takes `name` from `module`: a named, default or namespace import, a require, or a
+   * re-export, directly or through files that pass the name on. A mention in a comment, a property
+   * of the same name or the same name from another module is not a use.
+   */
+  usesExport(files: Files, user: string, module: string, name: string): boolean {
+    const seen = new Set<string>();
+    const gives = (file: string | undefined): boolean => {
+      if (file === undefined) return false;
+      if (file === module) return true;
+      if (seen.has(file)) return false;
+      seen.add(file);
+      const sf = ts.createSourceFile(file, this.read(files, file) ?? "", ts.ScriptTarget.Latest, true);
+      return sf.statements.some((s) => {
+        if (!ts.isExportDeclaration(s) || !s.moduleSpecifier || !ts.isStringLiteral(s.moduleSpecifier)) return false;
+        const clause = s.exportClause;
+        const passes = !clause || (ts.isNamedExports(clause) && clause.elements.some((e) => e.name.text === name));
+        return passes && gives(this.target(file, s.moduleSpecifier.text, files));
+      });
+    };
+    const from = (specifier: ts.Node | undefined) => specifier !== undefined && ts.isStringLiteralLike(specifier) && gives(this.target(user, specifier.text, files));
+    const requireOf = (n: ts.Node | undefined): ts.Node | undefined =>
+      n && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require" ? n.arguments[0] : undefined;
+    const sf = ts.createSourceFile(user, this.read(files, user) ?? "", ts.ScriptTarget.Latest, true);
+    /** Local names that stand for the whole module. */
+    const whole = new Set<string>();
+    let used = false;
+    const visit = (n: ts.Node) => {
+      if (ts.isImportDeclaration(n) && from(n.moduleSpecifier)) {
+        const clause = n.importClause;
+        if (clause?.name && name === "default") used = true;
+        const bound = clause?.namedBindings;
+        if (bound && ts.isNamespaceImport(bound)) whole.add(bound.name.text);
+        else if (bound?.elements.some((e) => (e.propertyName ?? e.name).text === name)) used = true;
+      } else if (ts.isExportDeclaration(n) && from(n.moduleSpecifier)) {
+        if (n.exportClause && ts.isNamedExports(n.exportClause) && n.exportClause.elements.some((e) => (e.propertyName ?? e.name).text === name)) used = true;
+      } else if (ts.isVariableDeclaration(n) && from(requireOf(n.initializer))) {
+        if (ts.isIdentifier(n.name)) whole.add(n.name.text);
+        else if (ts.isObjectBindingPattern(n.name)) {
+          used ||= n.name.elements.some((e) => (e.propertyName ?? e.name).getText(sf) === name);
+        }
+      } else if (ts.isPropertyAccessExpression(n) && n.name.text === name) {
+        if (from(requireOf(n.expression)) || (ts.isIdentifier(n.expression) && whole.has(n.expression.text))) used = true;
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    return used;
   }
 
   private baseReverse(): Map<string, Set<string>> {

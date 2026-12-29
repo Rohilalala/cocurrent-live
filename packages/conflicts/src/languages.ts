@@ -21,6 +21,9 @@ export interface Adapter {
   exports(rel: string, text: string): Map<string, string>;
   /** Repository files (or package directories ending in "/") this file imports. */
   imports(rel: string, text: string, view: ViewReader): Set<string>;
+  /** Whether this file takes the exported `name` from `target`; a comment or another value's member is not a use. */
+  uses(rel: string, text: string, target: string, name: string, view: ViewReader): boolean;
+  parses(text: string): boolean;
 }
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -168,6 +171,44 @@ function goImports(rel: string, root: Node, view: ViewReader): Set<string> {
   return found;
 }
 
+function pythonUses(rel: string, root: Node, target: string, name: string, view: ViewReader): boolean {
+  const [top, leaf = top] = name.split(".") as [string, string?];
+  return root.descendantsOfType(["import_statement", "import_from_statement"]).some((statement) => {
+    if (!statement || !pythonImports(rel, statement, view).has(target)) return false;
+    const isFrom = statement.type === "import_from_statement";
+    const bound = (isFrom ? statement.childrenForFieldName("name") : statement.namedChildren).map((c) => ({
+      name: (c?.type === "aliased_import" ? c.childForFieldName("name") : c)?.text ?? "",
+      as: (c?.type === "aliased_import" ? c.childForFieldName("alias") : c)?.text ?? "",
+    }));
+    const attribute = (object?: string) =>
+      root.descendantsOfType("attribute").some((a) => a?.childForFieldName("attribute")?.text === leaf && (object === undefined || a.childForFieldName("object")?.text === object));
+    // `from module import name` takes the name itself; a method is reached through its class.
+    const direct = isFrom && bound.some((b) => b.name === top);
+    if (direct) return name === top || attribute();
+    if (isFrom && statement.descendantsOfType("wildcard_import").length > 0) {
+      return root.descendantsOfType("identifier").some((i) => i?.text === leaf);
+    }
+    return bound.some((b) => b.as !== "" && attribute(b.as));
+  });
+}
+
+function goUses(rel: string, root: Node, target: string, name: string, view: ViewReader): boolean {
+  const dir = target.slice(0, target.lastIndexOf("/") + 1);
+  if (!dir || !goImports(rel, root, view).has(dir)) return false;
+  const [top, leaf] = name.split(".") as [string, string?];
+  return root.descendantsOfType("import_spec").some((spec) => {
+    const path = spec?.childForFieldName("path")?.text.slice(1, -1) ?? "";
+    if (!`/${dir}`.endsWith(`/${path.slice(path.lastIndexOf("/") + 1)}/`)) return false;
+    const alias = spec?.childForFieldName("name")?.text ?? path.slice(path.lastIndexOf("/") + 1);
+    // A method is called on a value, so only the member is known; a function or type on the package.
+    return root.descendantsOfType(["selector_expression", "qualified_type"]).some((s) => {
+      const operand = (s?.childForFieldName("operand") ?? s?.childForFieldName("package"))?.text;
+      const field = (s?.childForFieldName("field") ?? s?.childForFieldName("name"))?.text;
+      return leaf === undefined ? operand === alias && field === top : field === leaf;
+    });
+  });
+}
+
 // ---- registry -----------------------------------------------------------------------------
 
 interface Grammar {
@@ -176,17 +217,19 @@ interface Grammar {
   readonly wasm: string;
   readonly exports: (root: Node) => Map<string, string>;
   readonly imports: (rel: string, root: Node, view: ViewReader) => Set<string>;
+  readonly uses: (rel: string, root: Node, target: string, name: string, view: ViewReader) => boolean;
   readonly qualify?: (n: Node, name: string) => string;
 }
 
 const GRAMMARS: readonly Grammar[] = [
-  { language: "python", extensions: [".py", ".pyi"], wasm: "tree-sitter-python/tree-sitter-python.wasm", exports: pythonExports, imports: pythonImports },
+  { language: "python", extensions: [".py", ".pyi"], wasm: "tree-sitter-python/tree-sitter-python.wasm", exports: pythonExports, imports: pythonImports, uses: pythonUses },
   {
     language: "go",
     extensions: [".go"],
     wasm: "tree-sitter-go/tree-sitter-go.wasm",
     exports: goExports,
     imports: goImports,
+    uses: goUses,
     qualify: (n, name) => (n.type === "method_declaration" && goReceiver(n) ? `${goReceiver(n)}.${name}` : name),
   },
 ];
@@ -221,6 +264,8 @@ export function loadLanguages(): Promise<void> {
         symbols: (_rel, text) => withRoot(text, (root) => genericSymbols(root, g.qualify ?? ((_n, name) => name))),
         exports: (_rel, text) => withRoot(text, g.exports),
         imports: (rel, text, view) => withRoot(text, (root) => g.imports(rel, root, view)),
+        uses: (rel, text, target, name, view) => withRoot(text, (root) => g.uses(rel, root, target, name, view)),
+        parses: (text) => withRoot(text, (root) => !root.hasError),
       };
       for (const ext of g.extensions) adapters.set(ext, adapter);
     }
