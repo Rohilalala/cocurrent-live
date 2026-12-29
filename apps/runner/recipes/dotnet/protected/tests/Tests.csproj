@@ -5,8 +5,7 @@
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
-    <!-- The sources only: a project file of the participants is never built. -->
-    <Compile Include="../src/**/*.cs" />
+    <ProjectReference Include="../lib/Shop.csproj" />
     <PackageReference Include="xunit.v3" Version="4.0.4" />
   </ItemGroup>
 </Project>

@@ -4,5 +4,6 @@ COPY --from=node:24.20.0-alpine@sha256:e67514e5d0f6c46656005e1b693b2ec9d52e80b64
 RUN apk add --no-cache libstdc++
 ENV NUGET_PACKAGES=/nuget DOTNET_CLI_HOME=/tmp DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_EnableDiagnostics=0
 # Every package the check builds with, restored now: the check has no network.
-COPY protected/tests/Tests.csproj /deps/
-RUN dotnet restore /deps/Tests.csproj && rm -rf /deps
+COPY protected/tests/Tests.csproj /deps/tests/
+COPY protected/lib/Shop.csproj /deps/lib/
+RUN dotnet restore /deps/tests/Tests.csproj && rm -rf /deps
