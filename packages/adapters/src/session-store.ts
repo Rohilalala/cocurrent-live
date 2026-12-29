@@ -618,6 +618,27 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
   return { status: "written", record: done, refetched, ...leaseWait };
 }
 
+const noticeFile = (home: string, sessionKey: string): string =>
+  path.join(home, "notices", `${digest([sessionKey])}.sqlite`);
+
+/** How long an ended or forgotten session's notice record is kept. */
+const NOTICE_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Drop an ended session's notice record, and any not touched for 30 days. Never throws. */
+export function sweepNotices(home: string, endedSessionKey?: string): void {
+  try {
+    if (endedSessionKey !== undefined)
+      fs.rmSync(noticeFile(home, endedSessionKey), { force: true });
+    const dir = path.join(home, "notices");
+    for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+      const file = path.join(dir, name);
+      if (Date.now() - fs.statSync(file).mtimeMs > NOTICE_KEPT_MS) fs.rmSync(file, { force: true });
+    }
+  } catch {
+    /* housekeeping: the next session tries again */
+  }
+}
+
 /**
  * Silence must never look like safety: whether this session is protected, remembered across the
  * separate processes its hooks run in, so that a change is said once. `off` is why it is not ("" when
@@ -630,7 +651,7 @@ export function sayProtection(
   off: string,
   write: (changed: boolean) => void,
 ): void {
-  const file = path.join(home, "notices", `${digest([sessionKey])}.sqlite`);
+  const file = noticeFile(home, sessionKey);
   // A session that was never cut off has no record, and needs none.
   if (off === "" && !fs.existsSync(file)) return write(false);
   let db: DatabaseSync;

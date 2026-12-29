@@ -896,7 +896,11 @@ describe.skipIf(DATABASE_URL === "")("fair turns and finishing", () => {
     expect(events.rows).toEqual([
       {
         summary: "A verification result was recorded for this room: incomplete; status tells why",
-        payload: { attemptId: result?.attempt_id, status: "incomplete" },
+        payload: expect.objectContaining({
+          attemptId: result?.attempt_id,
+          status: "incomplete",
+          news: true,
+        }),
       },
     ]);
     const context = JSON.stringify(

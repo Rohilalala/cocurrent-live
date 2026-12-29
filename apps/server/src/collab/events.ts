@@ -97,9 +97,8 @@ export async function readEventPage(
      * Session relevance (M5): when given, an `all`-audience event is returned only when its type is
      * listed. Events addressed to the reader, or to the lead when the reader is the lead, always
      * are. Applied inside the same statement, so a filtered event never becomes a skipped one.
-     * Of the check's events a session is shown only a result that is not a pass: a check that is
-     * prepared, running or passed is not news to it (product owner: nothing is said while all is
-     * well).
+     * Of the check's events a session is shown only the ones recorded as news (`recording` in
+     * verification.ts): nothing is said while all is well, and a check that stays broken once.
      */
     allTypes?: readonly string[] | null;
     /**
@@ -137,8 +136,7 @@ export async function readEventPage(
          FROM collab_events e, room
         WHERE e.room_id = $1 AND e.seq > $2 AND e.seq <= room.head AND room.floor <= $2 + 1
           AND ((e.audience = 'all' AND ($6::text[] IS NULL OR (e.type = ANY ($6::text[])
-                 AND (e.type <> 'candidate.updated'
-                      OR coalesce(e.payload->>'status', 'passed') <> 'passed'))))
+                 AND (e.type <> 'candidate.updated' OR e.payload->>'news' = 'true'))))
                OR (e.audience = 'participants' AND $3::uuid = ANY (e.audience_participant_ids))
                OR (e.audience = 'lead' AND $4::boolean))
           AND ($7::text[] IS NULL
