@@ -1,6 +1,6 @@
 # Non-negotiable product rules
 
-R01. Human intent is authoritative but must be resolved to approved records before Cocurrent grants canStart. A native agent may propose a mapping; the server validates it.
+R01. Human intent is authoritative but must be resolved to approved records before Cocurrent grants canStart. A native agent may propose a mapping; the server validates it. A missing or refused canStart never holds up work (R19).
 
 R02. Approved specification, declared intent, observed snapshot and verification candidate are separate versioned objects. No transition implicitly edits another object.
 
@@ -10,7 +10,7 @@ R04. Only the project's designated approver can approve or reject specification/
 
 R05. New context includes task, implementing requirements, affected components, provided/consumed contracts, governing constraints/decisions and acceptance/check mappings. Relevant global constraints must be explicitly tagged global. Never silently truncate mandatory records.
 
-R06. Native skills instruct the agent to load context before the first edit and at supported checkpoints. Human and native client remain in control. The MCP protocol alone does not inject arbitrary instructions into an already running agent.
+R06. Native skills instruct the agent to load context before the first edit and at supported checkpoints; nothing waits for it (R19). Human and native client remain in control. The MCP protocol alone does not inject arbitrary instructions into an already running agent.
 
 R07. Chokidar notices filesystem events. Reconciliation establishes what actually exists. Git classifies text assembly; compilers and approved tests establish only their respective properties. None alone discovers complete product meaning.
 
