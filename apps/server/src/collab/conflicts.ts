@@ -670,7 +670,8 @@ export class CollabConflicts {
       let text = texts.get(sha);
       if (text === undefined) {
         // One that was not there to be measured is left out of this round, though it may be by now.
-        text = stored.has(sha) ? readFile(join(dir, sha), "utf8").catch(() => null) : Promise.resolve(null);
+        // CRLF is read as LF, on every side: the starting versions arrive that way (changes.mjs).
+        text = stored.has(sha) ? readFile(join(dir, sha), "utf8").then((t) => t.replaceAll("\r\n", "\n"), () => null) : Promise.resolve(null);
         texts.set(sha, text);
       }
       return text;

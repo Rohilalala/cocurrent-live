@@ -65,6 +65,8 @@ const CALLER = `import { getUser } from "./user";\nexport const p = getUser("1")
 
 const big = (n: number) => Array.from({ length: 6_000 }, (_, i) => `export function f${String(i)}(x: number) { return x + ${String(n)}; }\n`).join("");
 
+const crlf = (text: string) => text.replaceAll("\n", "\r\n");
+
 /** What one save says: path → [the version started from, the saved one]. */
 type Work = Record<string, readonly [string | null, string | null]>;
 
@@ -464,6 +466,15 @@ describe.skipIf(DATABASE_URL === "")("conflicts between two participants' saved 
     const pair = await pool.query<{ left_out: string[] }>("SELECT left_out FROM collab_pairs WHERE room_id = $1", [r.id]);
     expect(pair.rows[0]?.left_out).toEqual(["src/user.ts"]);
     await save(r.arjun, r.ws, lines(`${LINES_B}// next\n`));
+    expect(await told(r.priya, r.ws)).toEqual([SAME_LINES_PRIYA]);
+  });
+
+  test("one side saving CRLF is not a clash on every line", async () => {
+    const r = await newRoom();
+    await save(r.priya, r.ws, lines(crlf(LINES_A)));
+    await save(r.arjun, r.ws, lines(USER.replace("return 1;", "return 6;")));
+    expect(await told(r.priya, r.ws)).toEqual([]);
+    await save(r.arjun, r.ws, lines(LINES_B));
     expect(await told(r.priya, r.ws)).toEqual([SAME_LINES_PRIYA]);
   });
 
