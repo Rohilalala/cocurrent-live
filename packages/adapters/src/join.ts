@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { apply, plan, revert, type Change } from "./client-setup.js";
+import { apply, plan, revert, userLevelInstalled, type Change } from "./client-setup.js";
 import { gitFolder, repositoryTop } from "./git-folder.js";
 import {
   PilotRefusal,
@@ -94,11 +94,13 @@ export function commandUninstall(): number {
 
   const installed = path.join(os.homedir(), ".cocurrent");
   if ((process.env.COCURRENT_LAUNCHER ?? "").startsWith(`${installed}${path.sep}`)) {
-    const link = path.join(os.homedir(), ".local", "bin", "cocurrent");
-    try {
-      if (fs.readlinkSync(link).startsWith(installed)) fs.rmSync(link);
-    } catch {
-      /* no link of ours */
+    for (const name of ["cocurrent", "cocurrent-pilot"]) {
+      const link = path.join(os.homedir(), ".local", "bin", name);
+      try {
+        if (fs.readlinkSync(link).startsWith(installed)) fs.rmSync(link);
+      } catch {
+        /* no link of ours */
+      }
     }
     fs.rmSync(installed, { recursive: true, force: true });
   }
@@ -199,7 +201,11 @@ export async function commandJoin(argv: readonly string[], pair: Pair): Promise<
   if (paired !== 0) return paired;
   apply(changes);
   out("");
-  out("Connected. Restart Claude Code or Codex in this folder.");
+  out(
+    userLevelInstalled("claude") || userLevelInstalled("codex")
+      ? "Connected. Restart Claude Code or Codex in this folder."
+      : "Connected. Neither Claude Code nor Codex was found here; after installing one, run: cocurrent setup",
+  );
   const off = hooksSwitchedOff(workspace);
   if (off !== "") out(hooksOffLine(off));
   out("Two things are still by hand in this version:");
