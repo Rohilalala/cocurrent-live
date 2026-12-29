@@ -1327,6 +1327,17 @@ interface AlikeFailures {
   readonly members: { failure: ReplayedFailure; at: number; decidedAt: number }[];
 }
 
+// A check runs to its end, so newer work may have been saved by then (SOURCE_MOVED): what it
+// found about the work it covered still counts, and a later pass of later work still clears. A
+// result refused for its identity is skipped. Evidence the analysis merely refused as
+// coverage-limited still goes to the matcher, which refuses it with its own stated reason.
+const counts = (a: StoredAttempt) =>
+  a.result !== null &&
+  a.projection !== null &&
+  !((a.projection["nonCurrentReasons"] ?? []) as { code?: unknown }[]).some(
+    (r) => r.code !== "EVIDENCE_REFUSED" && r.code !== "SOURCE_MOVED",
+  );
+
 /**
  * The room's failed checks and which later attempt cleared each. A later failure is decided by the
  * same facts as an earlier one with the same checks, coverage and participants, so those are decided
@@ -1341,17 +1352,6 @@ export function replayClearance(
   const failures: ReplayedFailure[] = [];
   const open = new Map<string, AlikeFailures>();
   const mapped = new Map(profile.commands.map((c) => [c.checkId, [...c.acceptanceIds]]));
-
-  // A check runs to its end, so newer work may have been saved by then (SOURCE_MOVED): what it
-  // found about the work it covered still counts, and a later pass of later work still clears. A
-  // result refused for its identity is skipped. Evidence the analysis merely refused as
-  // coverage-limited still goes to the matcher, which refuses it with its own stated reason.
-  const counts = (a: StoredAttempt) =>
-    a.result !== null &&
-    a.projection !== null &&
-    !((a.projection["nonCurrentReasons"] ?? []) as { code?: unknown }[]).some(
-      (r) => r.code !== "EVIDENCE_REFUSED" && r.code !== "SOURCE_MOVED",
-    );
 
   /** Decides `groups` against attempt `at`, the `index`th of the history. */
   const decide = (a: StoredAttempt, index: number, groups: readonly [string, AlikeFailures][]) => {

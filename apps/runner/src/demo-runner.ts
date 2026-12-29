@@ -720,7 +720,7 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
     return cancelledBeforeStart();
   }
 
-  for (const left of [...leftBehind]) await removeContainer(left);
+  for (const left of leftBehind) await removeContainer(left);
 
   const created = await docker([...plan.createArgv].slice(1));
   const containerId = created.stdout.toString('utf8').trim();

@@ -50,7 +50,7 @@ function history(seed: number): StoredAttempt[] {
   const chance = (p: number) => next() < p;
   const pick = <T>(of: readonly T[]) => of[Math.floor(next() * of.length)] as T;
   return Array.from({ length: 2 + Math.floor(next() * 24) }, (_, i) => {
-    const present = SESSIONS.filter((_, s) => s === 0 || chance(0.75));
+    const present = SESSIONS.filter((_session, s) => s === 0 || chance(0.75));
     const out = chance(0.2) ? present.slice(1, 2) : [];
     const included = present.filter((s) => !out.includes(s));
     const excluded = chance(0.1) ? ["pt.gone", ...out] : out;

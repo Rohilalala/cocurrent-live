@@ -920,8 +920,8 @@ describe.skipIf(DATABASE_URL === "")("CC-012: a project's check and a room's pin
       ["the entry was removed from the checks file", checksOf([b.entry])],
       ["the server has no checks at all", undefined],
     ];
-    for (const [name, checks] of cases) {
-      const at = await serve(checks);
+    for (const [name, offered] of cases) {
+      const at = await serve(offered);
       const made = await openRoom({}, at);
       expect([made.status, made.error?.details], name).toEqual([409, ["NO_STARTING_COMMIT"]]);
       expect(made.error.message, name).toMatch(/try again.*person who runs the server/);
