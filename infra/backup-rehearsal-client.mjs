@@ -319,24 +319,21 @@ async function seed() {
   });
   state.unclaimedPairing = { id: unclaimed.pairingId, pollSecret: unclaimed.pollSecret };
 
-  // LABELLED FIXTURE (HD-B), as the server's own tests do: no production path pins a room to an
-  // epoch, a baseline commit and an approved check profile, and snapshots need all three. The
-  // profile is approved through the real approved-spec functions by the designated approver.
+  // LABELLED FIXTURE (HD-B), as the server's own tests do: this stack has no checks file, so the
+  // room gets its epoch, starting commit and check here, and snapshots need all three. The check is
+  // approved through the real function by the designated approver.
   const { createPool } = await import("/app/apps/server/dist/pool.js");
-  const { proposeCheckProfile, approveCheckProfile } =
-    await import("/app/apps/server/dist/collab/spec.js");
+  const { approveConfiguredCheck } = await import("/app/apps/server/dist/collab/spec.js");
   const pool = createPool(process.env.COCURRENT_DATABASE_URL);
   const lead = { kind: "user", userId: alice.id };
   const profile = JSON.parse(readFileSync("/app/demo/check-profile.json", "utf8"));
-  const proposed = await proposeCheckProfile(pool, lead, { pilotProjectId: project.id, profile });
-  await approveCheckProfile(pool, lead, {
+  const approved = await approveConfiguredCheck(pool, lead, {
     pilotProjectId: project.id,
-    profileId: proposed.profileId,
-    expectedDigest: proposed.profileDigest,
+    profile,
   });
   await pool.query(
     "UPDATE collab_rooms SET epoch_id = 'epoch.backup', base_commit = $2, profile_id = $3 WHERE id = $1",
-    [room.id, "b".repeat(40), proposed.profileId],
+    [room.id, "b".repeat(40), approved.profileId],
   );
   await pool.end();
   console.log(
