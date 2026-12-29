@@ -8,6 +8,7 @@
 import { AsyncResource } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 // The one definition of a capture's content identity, shared with the server (build contracts first).
 import { CAPTURE_UNDETERMINED, captureDigest } from '../../../packages/contracts/dist/capture.js';
@@ -232,22 +233,51 @@ export async function runCompanion({
    * Which of the manifest's files are this person's own change, and what each started from, sent
    * before the manifest so that the comparison its admission starts has both. Nothing here holds up
    * a save: whatever fails leaves a file, or this save, uncompared and the manifest goes anyway.
+   * What did not get through is told again after the next acknowledged heartbeat.
    */
   let comparing = true;
-  /** Starting versions the server already holds: each goes over the wire once. */
+  /** Starting versions the server holds and the last list named: each goes over the wire once. */
   const sentStarts = new Set();
-  async function tellChanges(manifest) {
-    if (!comparing) return;
+  /** What has been hashed and looked up, kept across saves (changes.mjs). */
+  const changesCache = {};
+  let untold = null;
+  let telling = null;
+  function tellChanges(manifest) {
+    return (telling ??= tell(manifest).finally(() => { telling = null; }));
+  }
+  async function tell(manifest) {
+    if (!comparing || dead) return;
+    const superseded = () => dead || store.pending().some((p) => p.sequence > manifest.sequence)
+      || (store.lastAccepted()?.sequence ?? 0) > manifest.sequence;
+    const failed = (answer) => {
+      // No such route: this server compares nothing, and is not asked again.
+      if (notCompared(answer)) comparing = false;
+      else {
+        untold = manifest;
+        log('changes_refused', { sequence: manifest.sequence, status: answer.status, reason: refusalReason(answer) });
+      }
+    };
+    untold = null;
     try {
-      const own = ownChanges({ worktree, baseCommit: manifest.baseCommit, files: manifest.files });
+      const own = await ownChanges({
+        worktree, baseCommit: manifest.baseCommit, files: manifest.files, cache: changesCache,
+        read: (file) => readFile(path.join(blobsDirOf(), file.sha256)),
+      });
+      const named = new Set(own.files.map((f) => f.start));
+      for (const sha256 of sentStarts) if (!named.has(sha256)) sentStarts.delete(sha256);
       for (const [sha256, bytes] of own.blobs) {
         if (sentStarts.has(sha256)) continue;
+        if (superseded()) return;
         const put = await transport.putOriginal(roomId, sha256, bytes);
-        if (notCompared(put)) { comparing = false; return; }
         if (verdict(put) === 'ok') sentStarts.add(sha256);
+        // A refused original only leaves its path uncompared: the list still goes.
+        else if (notCompared(put) || verdict(put) === 'fault') return failed(put);
       }
-      if (notCompared(await transport.postChanges(roomId, { sequence: manifest.sequence, files: own.files }))) comparing = false;
+      if (superseded()) return;
+      const answer = await transport.postChanges(roomId, { sequence: manifest.sequence, startedAt: own.startedAt, files: own.files });
+      if (verdict(answer) !== 'ok') failed(answer);
     } catch (error) {
+      if (!dead) untold = manifest;
       log('changes_error', { sequence: manifest.sequence, code: error?.code ?? error?.status ?? error?.name });
     }
   }
@@ -268,6 +298,7 @@ export async function runCompanion({
         if (verdict(put) === 'refused') return refused(manifest, put, RECORDED_BLOB, 'blob_refused');
       }
       if (!isPending(manifest.sequence)) return;
+      await telling;
       await tellChanges(manifest);
       if (!isPending(manifest.sequence)) return;
       const answer = await transport.postSnapshot(roomId, manifest);
@@ -472,6 +503,7 @@ export async function runCompanion({
     if (order < runStart) return;
     const before = ackedHead;
     ackedHead = reported;
+    if (untold !== null) void tellChanges(untold);
     // The head is acknowledged, or contact is back: send what is pending now.
     if (reported === head && (before !== reported || recovered)) void upload();
     if (reported !== head || order < judgedOrder) return;
@@ -552,7 +584,7 @@ export async function runCompanion({
     clearInterval(heartbeatTimer);
     clearInterval(poll?.timer);
     const captureDone = Promise.resolve(capturing).then((c) => c?.stop());
-    const underWay = () => Promise.allSettled([captureDone, uploading, poll?.drain(), ...waiting.keys()]);
+    const underWay = () => Promise.allSettled([captureDone, uploading, telling, poll?.drain(), ...waiting.keys()]);
     await within(STOP_DRAIN_MS, Promise.all([captureDone, uploading, poll?.drain()]));
     if (!ended) {
       // A head the server has not acknowledged goes out once more: nothing else will tell it.

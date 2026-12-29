@@ -13,8 +13,15 @@ import { ownChanges } from '../changes.mjs';
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cc-changes-')));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], {
-  cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' },
+/** Who works in each repository; commits and `user.email` both say so. */
+const who = new Map();
+const as = (repo, name) => {
+  who.set(repo, name);
+  git(repo, 'config', 'user.email', `${name}@localhost`);
+  git(repo, 'config', 'user.name', name);
+};
+const git = (cwd, ...args) => execFileSync('git', args, {
+  cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: who.get(cwd) ?? 'origin', GIT_AUTHOR_EMAIL: `${who.get(cwd) ?? 'origin'}@localhost`, GIT_COMMITTER_NAME: who.get(cwd) ?? 'origin', GIT_COMMITTER_EMAIL: `${who.get(cwd) ?? 'origin'}@localhost` },
 }).trim();
 const write = (repo, file, text) => {
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -37,79 +44,86 @@ function team() {
   const base = git(origin, 'rev-parse', 'HEAD');
   const clone = (name) => {
     const at = path.join(root, `${name}${n}`);
-    git(root, 'clone', '-q', origin, at);
+    git(root, 'clone', '-q', '--no-local', origin, at);
+    as(at, name);
     return at;
   };
   return { origin, base, clone };
 }
-const changes = (repo, base) => ownChanges({ worktree: repo, baseCommit: base, files: captureOverlay({ root: repo, baseCommit: base }).files });
-const paths = (result) => result.files.filter((f) => !f.context).map((f) => f.path);
+/** What the companion would tell: the capture's entries, and the saved bytes it captured. */
+const changes = (repo, base, cache) => {
+  const bytes = new Map();
+  const { files } = captureOverlay({ root: repo, baseCommit: base, onBytes: (e) => bytes.set(e.path, e.bytes) });
+  return ownChanges({ worktree: repo, baseCommit: base, files, read: async (f) => bytes.get(f.path), cache });
+};
+const paths = async (result) => (await result).files.filter((f) => !f.context).map((f) => f.path);
 
-test('someone who pulled: what others changed is not theirs, their own edit is', () => {
+test('someone who pulled: what others changed is not theirs, their own edit is', async () => {
   const { origin, base, clone } = team();
   for (const f of ['a', 'b', 'c', 'd', 'e']) commit(origin, `src/${f}.ts`, `${f} 1\n`);
   const a = clone('ahead');
   write(a, 'src/mine.ts', 'mine by a\n');
-  const own = changes(a, base);
-  assert.deepEqual(paths(own), ['src/mine.ts']);
+  const own = await changes(a, base);
+  assert.deepEqual(await paths(own), ['src/mine.ts']);
   assert.equal(own.files[0].start, sha('mine 0\n'));
   assert.equal(own.blobs.get(sha('mine 0\n')).toString(), 'mine 0\n');
 });
 
-test('someone five commits behind: only what they edited, from their own start', () => {
+test('someone five commits behind: only what they edited, from their own start', async () => {
   const { origin, base, clone } = team();
   const b = clone('behind');
   for (const f of ['a', 'b', 'c', 'd', 'e']) commit(origin, `src/${f}.ts`, `${f} 1\n`);
   git(b, 'fetch', '-q');
   write(b, 'src/a.ts', 'a by b\n');
-  const own = changes(b, base);
+  const own = await changes(b, base);
   assert.deepEqual(own.files, [{ path: 'src/a.ts', start: sha('a 0\n') }]);
 });
 
-test('a rebase in the middle: their start moves, the pulled files are not theirs', () => {
+test('a rebase in the middle: their start moves, the pulled files are not theirs', async () => {
   const { origin, base, clone } = team();
   const b = clone('rebase');
   commit(b, 'src/mine.ts', 'mine by b\n');
   commit(origin, 'src/a.ts', 'a 1\n');
-  assert.deepEqual(paths(changes(b, base)), ['src/mine.ts']);
+  assert.deepEqual(await paths(changes(b, base)), ['src/mine.ts']);
   git(b, 'fetch', '-q');
   git(b, 'rebase', '-q', 'origin/main');
-  const own = changes(b, base);
-  assert.deepEqual(paths(own), ['src/mine.ts']);
+  const own = await changes(b, base);
+  assert.deepEqual(await paths(own), ['src/mine.ts']);
   assert.equal(own.files[0].start, sha('mine 0\n'));
 });
 
-test('local commits not pushed are their work', () => {
+test('local commits not pushed are their work', async () => {
   const { base, clone } = team();
   const b = clone('local');
   commit(b, 'src/a.ts', 'a committed by b\n');
   commit(b, 'src/new.ts', 'new\n');
-  const own = changes(b, base);
+  const own = await changes(b, base);
   assert.deepEqual(own.files, [{ path: 'src/a.ts', start: sha('a 0\n') }, { path: 'src/new.ts', start: null }]);
 });
 
-test('a file taken over from origin without merging is not theirs', () => {
+test('a file taken over from origin without merging is not theirs', async () => {
   const { origin, base, clone } = team();
   const b = clone('landed');
   commit(origin, 'src/a.ts', 'a 1\n');
   git(b, 'fetch', '-q');
   git(b, 'checkout', 'origin/main', '--', 'src/a.ts');
   write(b, 'src/b.ts', 'b by b\n');
-  assert.deepEqual(paths(changes(b, base)), ['src/b.ts']);
+  assert.deepEqual(await paths(changes(b, base)), ['src/b.ts']);
 });
 
-test('no origin at all: what differs from the room\'s starting commit is theirs', () => {
+test('no origin at all: what differs from the room\'s starting commit is theirs', async () => {
   const repo = path.join(root, 'alone');
   mkdirSync(repo);
   git(repo, 'init', '-q', '--initial-branch=main');
+  as(repo, 'solo');
   commit(repo, 'src/a.ts', 'a 0\n');
   const base = git(repo, 'rev-parse', 'HEAD');
   commit(repo, 'src/a.ts', 'a committed\n');
   write(repo, 'src/b.ts', 'untracked\n');
-  assert.deepEqual(changes(repo, base).files, [{ path: 'src/a.ts', start: sha('a 0\n') }, { path: 'src/b.ts', start: null }]);
+  assert.deepEqual((await changes(repo, base)).files, [{ path: 'src/a.ts', start: sha('a 0\n') }, { path: 'src/b.ts', start: null }]);
 });
 
-test('a deletion is theirs; a Go change brings its go.mod along; a credential in a start is not sent', () => {
+test('a deletion is theirs; a Go change brings its go.mod along; a credential in a start is not sent', async () => {
   const repo = path.join(root, 'go');
   mkdirSync(repo);
   git(repo, 'init', '-q', '--initial-branch=main');
@@ -122,8 +136,133 @@ test('a deletion is theirs; a Go change brings its go.mod along; a credential in
   write(repo, 'u/u.go', 'package u\n\nfunc F() {}\n');
   rmSync(path.join(repo, 'old.ts'));
   write(repo, 'config.ts', 'export const t = process.env.T;\n');
-  const own = changes(repo, base);
+  const own = await changes(repo, base);
   assert.deepEqual(own.files.map((f) => [f.path, f.context === true]), [['config.ts', false], ['old.ts', false], ['u/u.go', false], ['go.mod', true]]);
   assert.equal(own.blobs.has(own.files[0].start), false);
   assert.equal(own.blobs.get(own.files[1].start).toString(), readFileSync(path.join(repo, 'go.mod'), 'utf8') && 'old\n');
+});
+
+/** origin has `develop`, where the team integrates, ahead of its default `main`. */
+function integrating() {
+  const t = team();
+  git(t.origin, 'checkout', '-q', '-b', 'develop');
+  commit(t.origin, 'src/a.ts', 'a by a colleague\n');
+  git(t.origin, 'checkout', '-q', 'main');
+  const clone = (name, branch = 'develop') => {
+    const at = t.clone(name);
+    git(at, 'checkout', '-q', branch);
+    return at;
+  };
+  const onDevelop = (file, text) => {
+    git(t.origin, 'checkout', '-q', 'develop');
+    commit(t.origin, file, text);
+    git(t.origin, 'checkout', '-q', 'main');
+  };
+  return { ...t, clone, onDevelop };
+}
+
+test('a clone on develop with nothing edited has no change of its own', async () => {
+  const t = integrating();
+  assert.deepEqual(await paths(changes(t.clone('fresh'), t.base)), []);
+});
+
+test('two people at different develop tips have nothing of each other\'s', async () => {
+  const t = integrating();
+  const early = t.clone('early');
+  t.onDevelop('src/b.ts', 'b by a colleague\n');
+  const late = t.clone('late');
+  git(early, 'fetch', '-q');
+  write(early, 'src/mine.ts', 'mine\n');
+  assert.deepEqual(await paths(changes(early, t.base)), ['src/mine.ts']);
+  assert.deepEqual(await paths(changes(late, t.base)), []);
+});
+
+test('my commit that landed in develop weeks ago is not my change, though the default is main', async () => {
+  const t = integrating();
+  const me = t.clone('me');
+  commit(me, 'src/b.ts', 'b by me\n');
+  git(me, 'push', '-q', 'origin', 'develop');
+  t.onDevelop('src/c.ts', 'c later\n');
+  git(me, 'pull', '-q', '--ff-only');
+  assert.deepEqual(await paths(changes(me, t.base)), []);
+});
+
+test('reviewing a teammate\'s pushed branch makes nothing mine', async () => {
+  const t = integrating();
+  const mate = t.clone('mate');
+  git(mate, 'checkout', '-q', '-b', 'theirs');
+  commit(mate, 'src/b.ts', 'b by mate\n');
+  git(mate, 'push', '-q', 'origin', 'theirs');
+  const me = t.clone('me');
+  git(me, 'checkout', '-q', 'theirs');
+  assert.deepEqual(await paths(changes(me, t.base)), []);
+});
+
+test('my pushed feature branch is still my work, also with develop merged into it or rebased onto it', async () => {
+  for (const how of ['merge', 'rebase']) {
+    const t = integrating();
+    const me = t.clone(`me-${how}`);
+    git(me, 'checkout', '-q', '-b', 'mine');
+    commit(me, 'src/mine.ts', 'mine by me\n');
+    git(me, 'push', '-q', 'origin', 'mine');
+    assert.deepEqual(await paths(changes(me, t.base)), ['src/mine.ts'], how);
+    t.onDevelop('src/b.ts', 'b by a colleague\n');
+    git(me, 'fetch', '-q');
+    if (how === 'merge') git(me, 'merge', '-q', '--no-edit', 'origin/develop');
+    else git(me, 'rebase', '-q', 'origin/develop');
+    git(me, 'push', '-qf', 'origin', 'mine');
+    assert.deepEqual(await paths(changes(me, t.base)), ['src/mine.ts'], how);
+  }
+});
+
+test('a teammate\'s commit cherry-picked onto my branch is theirs', async () => {
+  const t = integrating();
+  const mate = t.clone('mate');
+  git(mate, 'checkout', '-q', '-b', 'theirs');
+  commit(mate, 'src/b.ts', 'b by mate\n');
+  git(mate, 'push', '-q', 'origin', 'theirs');
+  const me = t.clone('me');
+  commit(me, 'src/mine.ts', 'mine\n');
+  git(me, 'cherry-pick', 'origin/theirs');
+  assert.deepEqual(await paths(changes(me, t.base)), ['src/mine.ts']);
+});
+
+test('CRLF on disk is not a change, and an original and its file compare as LF', async () => {
+  const t = team();
+  const me = t.clone('windows');
+  git(me, 'config', 'core.autocrlf', 'true');
+  for (const f of ['a', 'b', 'mine']) write(me, `src/${f}.ts`, `${f} 0\r\n`);
+  assert.deepEqual(await paths(changes(me, t.base)), []);
+  write(me, 'src/a.ts', 'a edited\r\n');
+  const own = await changes(me, t.base);
+  assert.deepEqual(own.files, [{ path: 'src/a.ts', start: sha('a 0\n') }]);
+  assert.equal(own.blobs.get(sha('a 0\n')).toString(), 'a 0\n');
+});
+
+test('many files apart: nothing holds the process for long, and the next save reuses what was hashed', async () => {
+  const t = team();
+  for (let i = 0; i < 3000; i += 1) write(t.origin, `many/f${i}.ts`, `export const v = ${i};\n`);
+  git(t.origin, 'config', 'gc.auto', '0');
+  git(t.origin, 'add', 'many');
+  git(t.origin, 'commit', '-qm', 'many');
+  const me = t.clone('far');
+  write(me, 'src/mine.ts', 'mine\n');
+  const bytes = new Map();
+  const { files } = captureOverlay({ root: me, baseCommit: t.base, onBytes: (e) => bytes.set(e.path, e.bytes) });
+  const cache = {};
+  let longest = 0;
+  let last = performance.now();
+  const beat = setInterval(() => { longest = Math.max(longest, performance.now() - last); last = performance.now(); }, 5);
+  const run = async () => {
+    const started = performance.now();
+    last = started;
+    const own = await ownChanges({ worktree: me, baseCommit: t.base, files, read: async (f) => bytes.get(f.path), cache });
+    assert.deepEqual(own.files.map((f) => f.path), ['src/mine.ts']);
+    return performance.now() - started;
+  };
+  const cold = await run();
+  const warm = await run();
+  clearInterval(beat);
+  process.stderr.write(`measured: ${files.length} entries, cold ${Math.round(cold)} ms, warm ${Math.round(warm)} ms, longest stall ${Math.round(longest)} ms\n`);
+  assert.ok(longest < 200, `stalled ${longest} ms`);
 });

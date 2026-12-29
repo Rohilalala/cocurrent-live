@@ -1784,7 +1784,8 @@ test('nothing about comparing holds up a save, and a starting version is sent on
     writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
     await waitFor(() => c.server.accepted() > 0, 'saved although those routes never answer');
     down = false;
-    const [tracked] = String(git(c.root, ['ls-files'])).split('\n');
+    const tracked = String(git(c.root, ['ls-files', 'src'])).split('\n')[0];
+    assert.ok(tracked);
     for (const n of [3, 4]) {
       const admitted = c.server.admissions.length;
       writeFileSync(path.join(c.root, tracked), `changed ${String(n)}\n`);
@@ -1792,4 +1793,76 @@ test('nothing about comparing holds up a save, and a starting version is sent on
     }
     assert.equal(originals.length, 1);
   } finally { await c.companion.stop(); }
+});
+
+const answer = (status, message) => new Response(JSON.stringify(status === 200 ? { ok: true, data: {} } : { ok: false, error: { code: 'INVALID_INPUT', message, details: [] } }), { status });
+
+test('a refused change list is logged and sent again on a heartbeat, with no new save', async () => {
+  let refuse = 2;
+  const told = [];
+  const c = await started({ gate: (route, init) => {
+    if (!route.endsWith('/changes')) return undefined;
+    told.push(JSON.parse(init.body).sequence);
+    if (refuse > 0) { refuse -= 1; return answer(413, 'these changes are too large'); }
+    return answer(200);
+  } });
+  try {
+    await waitFor(() => told.length >= 3, 'sent again until it is taken');
+    assert.equal(c.logs.filter((l) => l.event === 'changes_refused' && l.status === 413).length, 2);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(told.length, 3);
+    assert.equal(c.server.admissions.length, 1);
+  } finally { await c.companion.stop(); }
+});
+
+test('a starting version the list dropped is sent again when it is named again', async () => {
+  const originals = [];
+  const c = await started({ gate: (route) => {
+    if (route.includes('/originals/')) originals.push(route);
+    return route.includes('/originals/') || route.endsWith('/changes') ? answer(200) : undefined;
+  } });
+  try {
+    await waitFor(() => c.server.admissions.length === 1, 'the first capture');
+    const tracked = String(git(c.root, ['ls-files', 'src'])).split('\n')[0];
+    assert.ok(tracked);
+    const original = readFileSync(path.join(c.root, tracked));
+    const save = async (bytes, label) => {
+      const admitted = c.server.admissions.length;
+      writeFileSync(path.join(c.root, tracked), bytes);
+      await waitFor(() => c.server.admissions.length > admitted, label);
+    };
+    await save('edited\n', 'edited');
+    await save(original, 'undone');
+    await save('edited again\n', 'edited again');
+    assert.equal(originals.length, 2);
+  } finally { await c.companion.stop(); }
+});
+
+test('a newer capture stops the telling of an older one', async () => {
+  const told = [];
+  let release;
+  const held = new Promise((done) => { release = done; });
+  let first = true;
+  const c = await started({ gate: async (route, init) => {
+    if (route.includes('/originals/')) {
+      if (first) { first = false; await held; }
+      return answer(200);
+    }
+    if (!route.endsWith('/changes')) return undefined;
+    told.push(JSON.parse(init.body).sequence);
+    return answer(200);
+  } });
+  const prepared = () => c.logs.filter((l) => l.event === 'snapshot_prepared').length;
+  try {
+    await waitFor(() => c.server.admissions.length === 1, 'the first capture');
+    const tracked = String(git(c.root, ['ls-files', 'src'])).split('\n')[0];
+    writeFileSync(path.join(c.root, tracked), 'edited\n');
+    await waitFor(() => !first, 'the older one is being told');
+    const before = prepared();
+    writeFileSync(path.join(c.root, tracked), 'edited more\n');
+    await waitFor(() => prepared() > before, 'a newer capture');
+    release();
+    await waitFor(() => c.server.admissions.length === 2, 'the newer one is saved');
+    assert.equal(told.length, 2, String(told));
+  } finally { release(); await c.companion.stop(); }
 });
