@@ -47,7 +47,10 @@ describe("a server address", () => {
     expect(() => canonicalServerOrigin("http://127.0.0.1:4325")).toThrow(/proxy/);
     // https goes through a tunnel, which the proxy cannot read.
     expect(canonicalServerOrigin("https://cocurrent.acme.dev")).toBeDefined();
+    // What NO_PROXY would exempt is the proxy code's business, and is not predicted.
     vi.stubEnv("NO_PROXY", "127.0.0.1");
+    expect(() => canonicalServerOrigin("http://127.0.0.1:4325")).toThrow(/proxy/);
+    vi.stubEnv("NODE_USE_ENV_PROXY", "");
     expect(canonicalServerOrigin("http://127.0.0.1:4325")).toBeDefined();
     vi.unstubAllEnvs();
   });

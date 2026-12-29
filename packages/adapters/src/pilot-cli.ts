@@ -24,7 +24,7 @@ import {
   canonicalRoot,
   pilotHome,
   readBindings,
-  readSecretFile,
+  readCredential,
   fingerprintItems,
   diffSnapshots,
   identityOf,
@@ -32,7 +32,7 @@ import {
   stateIdentityMatches,
   sessionKeyFor,
   writeBindings,
-  writeSecretFile,
+  writeCredential,
   writeSessionState,
   type PilotBinding,
   type PilotSnapshot,
@@ -139,10 +139,10 @@ function loadBound(cwd: string): { binding: PilotBinding; http: PilotHttpOptions
       "this workspace is not bound to a Cocurrent project; run `cocurrent-pilot pair` once to set it up",
     );
   }
-  const { value } = readSecretFile(binding.credentialFile);
+  const { value, origin } = readCredential(binding);
   return {
     binding,
-    http: { origin: binding.origin, credential: value },
+    http: { origin, credential: value },
   };
 }
 
@@ -239,7 +239,7 @@ async function commandPair(argv: readonly string[]): Promise<number> {
     }
 
     const credentialFile = credentialFileFor(status.deviceId);
-    writeSecretFile(credentialFile, credential);
+    writeCredential(credentialFile, credential, origin);
     const binding: PilotBinding = {
       workspaceRoot: workspace,
       origin,
@@ -334,9 +334,9 @@ async function commandStatus(argv: readonly string[]): Promise<number> {
   let credentialState = "present (owner-only)";
   let http: PilotHttpOptions | null = null;
   try {
-    const { value, permissionCheck } = readSecretFile(binding.credentialFile);
+    const { value, origin, permissionCheck } = readCredential(binding);
     credentialState = `present (permission check ${permissionCheck})`;
-    http = { origin: binding.origin, credential: value };
+    http = { origin, credential: value };
   } catch (cause) {
     credentialState = cause instanceof PilotRefusal ? `unusable — ${cause.code}` : "unusable";
   }
@@ -371,6 +371,7 @@ function commandLogout(argv: readonly string[]): number {
   }
   try {
     if (fs.existsSync(binding.credentialFile)) fs.rmSync(binding.credentialFile);
+    fs.rmSync(`${binding.credentialFile}.origin`, { force: true });
   } catch {
     err("Warning: the stored credential file could not be removed; delete it by hand.");
   }
@@ -1220,9 +1221,9 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
       check("pairing", "ok", `project ${binding.projectId}, device ${binding.deviceName}`),
     );
     try {
-      const { value, permissionCheck } = readSecretFile(binding.credentialFile);
+      const { value, origin, permissionCheck } = readCredential(binding);
       checks.push(check("credential", "ok", `stored, permission check ${permissionCheck}`));
-      http = { origin: binding.origin, credential: value };
+      http = { origin, credential: value };
     } catch (cause) {
       const code = cause instanceof PilotRefusal ? cause.code : "UNREADABLE";
       checks.push(
@@ -1821,11 +1822,11 @@ async function commandCompanion(argv: readonly string[]): Promise<number> {
     err("this workspace is not bound; run `cocurrent-pilot pair` first");
     return EXIT_ERROR;
   }
-  const credential = readSecretFile(binding.credentialFile).value;
+  const { value: credential, origin } = readCredential(binding);
   let room = flag(argv, "room");
   if (room === undefined) {
     const inspected = await callOperation(
-      { origin: binding.origin, credential },
+      { origin, credential },
       "project.inspect",
       {},
     );
@@ -1852,7 +1853,7 @@ async function commandCompanion(argv: readonly string[]): Promise<number> {
     }>;
   };
   const handle = await companion.runCompanion({
-    origin: binding.origin,
+    origin,
     credential,
     roomId: room,
     worktree: binding.workspaceRoot,
@@ -1911,7 +1912,8 @@ async function commandCheckpoint(argv: readonly string[]): Promise<number> {
     err("refused: the target must be outside your bound worktree and any Git directory");
     return EXIT_ERROR;
   }
-  const http = { origin: binding.origin, credential: readSecretFile(binding.credentialFile).value };
+  const { value, origin } = readCredential(binding);
+  const http = { origin, credential: value };
   try {
     let room = flag(argv, "room");
     if (room === undefined) {

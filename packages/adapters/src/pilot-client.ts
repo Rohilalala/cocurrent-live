@@ -23,6 +23,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { serverOrigin } from "@cocurrent/contracts/server-origin";
+
 /* ------------------------------------------------------------------ origins */
 
 /** Refusal raised by this module. Never carries a credential or a secret. */
@@ -37,63 +39,13 @@ export class PilotRefusal extends Error {
   }
 }
 
-const LOOPBACK_V4 = /^127(?:\.\d{1,3}){3}$/;
-
-/** Host names as they may be shown to a person and to an agent: nothing but a name or address. */
-const PLAIN_HOST = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?|\[[0-9a-f:.]+\])$/;
-
-const badOrigin = (why: string): PilotRefusal =>
-  new PilotRefusal("INVALID_ORIGIN", `the server address ${why}`);
-
-/** Whether Node would send a plain http request for `host` to a proxy, which could read it. */
-function proxiedInTheClear(host: string, env: NodeJS.ProcessEnv): boolean {
-  const on =
-    env.NODE_USE_ENV_PROXY === "1" ||
-    [...process.execArgv, env.NODE_OPTIONS ?? ""].some((a) => a.includes("--use-env-proxy"));
-  if (!on || !(env.HTTP_PROXY || env.http_proxy)) return false;
-  const exempt = (env.NO_PROXY ?? env.no_proxy ?? "").split(",").map((entry) => entry.trim());
-  return !exempt.includes("*") && !exempt.includes(host);
-}
-
-/**
- * The one rule for where a credential may go: `https` to any server, `http` only to a literal
- * loopback address (an SSH forward or a server on this computer). The `localhost` name is refused
- * for http: what it resolves to is not under our control. No user name, path, query or fragment,
- * so an address cannot smuggle a credential or redirect requests to another prefix.
- */
+/** `serverOrigin` of the contracts, refusing as this connector does. */
 export function canonicalServerOrigin(raw: string): string {
-  let url: URL;
   try {
-    url = new URL(raw);
-  } catch {
-    throw badOrigin("is not a valid URL");
+    return serverOrigin(raw);
+  } catch (cause) {
+    throw new PilotRefusal("INVALID_ORIGIN", (cause as Error).message);
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") throw badOrigin("must start https://");
-  if (url.username !== "" || url.password !== "") throw badOrigin("must not hold a user or password");
-  if (!PLAIN_HOST.test(url.hostname) || url.hostname.length > 253) {
-    throw badOrigin("has a host name with characters no server name has");
-  }
-  if ((url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "") {
-    throw badOrigin("must not carry a path or query");
-  }
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (url.protocol === "https:") {
-    if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
-      throw badOrigin(
-        "cannot be used while NODE_TLS_REJECT_UNAUTHORIZED=0 switches certificate checks off; unset it",
-      );
-    }
-  } else {
-    if (!LOOPBACK_V4.test(host) && host !== "::1") {
-      throw badOrigin("must be https:// (plain http is for loopback only: 127.0.0.1 or ::1)");
-    }
-    if (proxiedInTheClear(host, process.env)) {
-      throw badOrigin(
-        `would go through your proxy unencrypted; add ${host} to NO_PROXY, or use https`,
-      );
-    }
-  }
-  return `${url.protocol}//${url.host}`;
 }
 
 /* ------------------------------------------------------------------ storage */
@@ -222,6 +174,36 @@ export function readSecretFile(
   const value = fs.readFileSync(target, "utf8").trim();
   if (value === "") throw new PilotRefusal("NOT_PAIRED", "the stored device credential is empty");
   return { value, permissionCheck: process.platform === "win32" ? "skipped" : "enforced" };
+}
+
+/** Keep the address a key was made for beside it. */
+export function writeCredential(target: string, value: string, origin: string): void {
+  writeSecretFile(target, value);
+  writeSecretFile(`${target}.origin`, `${canonicalServerOrigin(origin)}\n`);
+}
+
+/**
+ * A binding's device credential and the only address it may be sent to. bindings.json is a file
+ * anybody here can edit, so the address is compared with the one the key was made for. A key made
+ * before that was recorded could only have been made on this computer's loopback address.
+ */
+export function readCredential(binding: { origin: string; credentialFile: string }): {
+  value: string;
+  origin: string;
+  permissionCheck: "enforced" | "skipped";
+} {
+  const origin = canonicalServerOrigin(binding.origin);
+  const recorded = `${binding.credentialFile}.origin`;
+  const madeFor = fs.existsSync(recorded) ? readSecretFile(recorded).value : null;
+  const loopback = origin.startsWith("http:");
+  if (madeFor === null ? !loopback : madeFor !== origin) {
+    throw new PilotRefusal(
+      "CREDENTIAL_ELSEWHERE",
+      "this folder's connection names a server its key was not made for, so nothing is sent; " +
+        "run `cocurrent-pilot logout`, then connect it again",
+    );
+  }
+  return { ...readSecretFile(binding.credentialFile), origin };
 }
 
 /* ----------------------------------------------------------------- bindings */

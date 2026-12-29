@@ -34,7 +34,7 @@ import {
   PilotRefusal,
   bindingForWorkspace,
   pilotHome,
-  readSecretFile,
+  readCredential,
   type PilotBinding,
 } from "./pilot-client.js";
 import {
@@ -118,11 +118,11 @@ function bound(): {
   if (binding === null) {
     throw new PilotRefusal("UNBOUND", "this workspace is not bound to a Cocurrent project");
   }
-  const { value } = readSecretFile(binding.credentialFile);
+  const { value, origin } = readCredential(binding);
   return {
     projectId: binding.projectId,
-    origin: binding.origin,
-    http: { origin: binding.origin, credential: value },
+    origin,
+    http: { origin, credential: value },
     binding,
   };
 }
