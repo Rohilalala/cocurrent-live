@@ -750,11 +750,13 @@ const tupleKey = (sessionId: unknown, manifestHash: unknown, sequence: unknown):
 
 const CLASHES_NAMED = 20;
 
+/** Whether `a` is `b` or lies in the folder `b`. */
+const under = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`);
+
 /** The files of a conflict and whose saved work touches each, from the assembly's list. */
 function clashesOf(conflicts: readonly string[], snapshots: readonly DemoSnapshotInput[]) {
   // On a file against a folder Git moves one aside as `<path>~<commit>`: the saved path is meant.
   const paths = [...new Set(conflicts.map((path) => path.replace(/~(?:[a-f0-9]{40}){1,2}$/, '')))];
-  const under = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`);
   const clashes = paths.slice(0, CLASHES_NAMED).map((path) => ({
     path: visible(path),
     sessions: snapshots.map((s) => s.manifest as { sessionId: string; files: { path: string }[] })

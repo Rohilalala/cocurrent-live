@@ -19,6 +19,7 @@ const dashes = "-".repeat(5);
 const BEGIN = `${dashes}BEGIN RSA PRIVATE KEY${dashes}`;
 const END = `${dashes}END RSA PRIVATE KEY${dashes}`;
 const clean = (text: string) => cleanOutput(Buffer.from(text), null);
+const line = (i: number) => `line ${String(i).padStart(6, "0")} ${"x".repeat(20)}\n`;
 
 test("the fixtures are what the detector blocks", () => {
   for (const text of [TOKEN, [BEGIN, ...KEY_BODY, END].join("\n")]) {
@@ -63,7 +64,6 @@ describe("a check's output, cleaned", () => {
     );
   });
 
-  const line = (i: number) => `line ${String(i).padStart(6, "0")} ${"x".repeat(20)}\n`;
   const lines = (from: number, to: number) =>
     Array.from({ length: to - from }, (_, i) => line(from + i)).join("");
 
