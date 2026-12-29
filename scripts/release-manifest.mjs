@@ -38,6 +38,7 @@ const DEPLOY_FILES = [
   ".dockerignore",
   "infra/Dockerfile",
   "infra/backup.sh",
+  "infra/compose.checks.yaml",
   "infra/compose.product.yaml",
   "infra/compose.staging.yaml",
   "infra/docker-entrypoint.sh",
@@ -46,6 +47,7 @@ const DEPLOY_FILES = [
 const IMAGE_FILES = [
   "infra/Dockerfile",
   "infra/compose.yaml",
+  "infra/compose.checks.yaml",
   "infra/compose.product.yaml",
   "infra/compose.staging.yaml",
 ];

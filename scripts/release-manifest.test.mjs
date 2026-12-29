@@ -134,6 +134,7 @@ test("changing any one input changes the manifest; the same inputs elsewhere do 
       ".dockerignore",
       "infra/Dockerfile",
       "infra/backup.sh",
+      "infra/compose.checks.yaml",
       "infra/compose.product.yaml",
       "infra/compose.staging.yaml",
       "infra/docker-entrypoint.sh",
@@ -168,6 +169,7 @@ test("every Dockerfile and compose image is pinned by digest, and an unpinned on
     for (const f of [
       "infra/Dockerfile",
       "infra/compose.yaml",
+      "infra/compose.checks.yaml",
       "infra/compose.product.yaml",
       "infra/compose.staging.yaml",
     ]) {

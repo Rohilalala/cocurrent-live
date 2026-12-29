@@ -5,6 +5,10 @@
 # Build context is the repository ROOT, not infra/ — see .dockerignore for what
 # is deliberately kept out of every layer.
 
+# The Docker client for the checks service, copied from Docker's own image: a static binary, so no
+# package source is added to the runtime.
+FROM docker:29.5.2-cli@sha256:9ba8e32bfc35a2c7ae2feb1e3241b2778ae21dee80f4dcd31d04e1cfdea86ea2 AS docker-cli
+
 # --------------------------------------------------------------- build stage
 FROM node:24.20.0-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e AS build
 
@@ -20,9 +24,9 @@ COPY . .
 # dependency graph than pnpm-lock.yaml records.
 RUN pnpm install --frozen-lockfile
 
-# Only what pilot-serve-cli.js actually loads: @cocurrent/server and, through
-# its project reference, @cocurrent/contracts, plus the dashboard it serves.
-# The runner and companion apps are not part of this image.
+# Only what the image runs: @cocurrent/server (the web server and, in the same build, the checks
+# service) and, through its project reference, @cocurrent/contracts, plus the dashboard it serves.
+# The runner is source that Node runs as it is; the companion app is not part of this image.
 RUN pnpm --filter "@cocurrent/server..." --filter @cocurrent/dashboard --sequential build
 
 # Reinstall only what @cocurrent/server loads at run time. A --prod install over the existing tree
@@ -37,7 +41,8 @@ RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules \
 # valid. `pnpm deploy` would be smaller still and must NOT be used: @cocurrent/contracts reads
 # specs/*.json from the repository by relative path (packages/contracts/src/schemas.ts), so
 # relocating it out of the workspace layout makes the process exit on its first import.
-# apps/runner is the runner's own source (pilot-serve-cli.js imports it), and it reads proof/.
+# apps/runner is the runner's own source (checks-serve-cli.js imports it), and it reads proof/.
+# src/check-harness.mjs is in it: the harness an operator starts from.
 # demo/check-profile.json is the one file infra/backup-rehearsal-client.mjs reads from the image.
 RUN mkdir /out \
   && cp -a --parents package.json node_modules specs demo/check-profile.json \
@@ -56,6 +61,14 @@ FROM node:24.20.0-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd
 ENV NODE_ENV=production
 WORKDIR /app
 
+# For the checks service (checks-serve-cli.js): git reads the starting repositories, the Docker
+# client starts the check containers. The web server runs from the same image and is given neither a
+# repository nor the Docker socket.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u3 \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+
 # The paths are the repository's: /app/apps/server/dist/pilot-serve-cli.js is the entry point and
 # /app/apps/dashboard/dist is the web root.
 COPY --from=build --chown=node:node /out /app
@@ -65,8 +78,8 @@ COPY infra/docker-entrypoint.sh /usr/local/bin/cocurrent-entrypoint
 # named volume mounted over it the same ownership; a volume created against a
 # root-owned mountpoint would be unwritable by the non-root user below.
 RUN chmod 0755 /usr/local/bin/cocurrent-entrypoint \
-  && mkdir -p /var/lib/cocurrent/pilot \
-  && chown -R node:node /var/lib/cocurrent
+  && mkdir -p /var/lib/cocurrent/pilot /run/cocurrent \
+  && chown -R node:node /var/lib/cocurrent /run/cocurrent
 
 # The base image's uid/gid 1000 account. Nothing in this image needs root, and
 # the only writable path is the upload volume above.

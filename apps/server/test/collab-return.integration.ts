@@ -24,6 +24,7 @@ import {
 } from "./support/m4-fixture.js";
 // @ts-expect-error untyped companion module
 import { runCompanion } from "../../companion/src/companion.mjs";
+import { testChecks } from "./support/checks.js";
 
 /**
  * CC-019: many companions coming back together. The server is unreachable (a TCP proxy stops
@@ -123,15 +124,17 @@ describe.skipIf(DATABASE_URL === "")("CC-019 companions coming back together", (
     verification = new CollabVerification({
       pool,
       databaseUrl: DATABASE_URL,
-      runner,
-      runnerConfig: {
-        baselineRepository: baseDir,
-        trustedRoot: baseDir,
-        trustedInventory: [],
-        privateRoot: realpathSync(mkdtempSync(join(scratch, "private-"))),
-        imageRef: `fixture@sha256:${"0".repeat(64)}`,
-        profile: DEMO_PROFILE as unknown as CheckProfile,
-      },
+      checks: testChecks(
+        {
+          baselineRepository: baseDir,
+          trustedRoot: baseDir,
+          trustedInventory: [],
+          privateRoot: realpathSync(mkdtempSync(join(scratch, "private-"))),
+          imageRef: `fixture@sha256:${"0".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+        runner,
+      ),
     });
     server = await startServer(pool, verification);
     await listen();

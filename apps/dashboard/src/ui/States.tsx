@@ -105,6 +105,18 @@ export function problem(error: ApiError): string {
       return "This proposal has blocking problems and can't be approved.";
     case "ACCOUNT_CHANGED":
       return "This browser is now signed in as someone else, so this wasn't done.";
+    case "COMMIT_NOT_ON_BRANCH":
+      return "That commit isn't on the project's starting branch any more. Pick another.";
+    case "ROOM_PINNED":
+      return "This room already has its checks. Open a new room to start from another commit.";
+    case "ROOM_CLOSED":
+      return "This room is closed.";
+    case "CHECKS_UNREACHABLE":
+      return "The server's checks service isn't reachable. Try again in a moment; if it stays so, the person who runs the server starts it again.";
+    case "CHECKS_NOT_CONFIGURED":
+      return "No check is configured for this project.";
+    case "CHECK_NOT_APPROVED":
+      return "The configured check isn't approved.";
     case "DRAFT_CHANGED":
       return "This draft was changed elsewhere after you opened it (in another tab, or by your coding session), so this wasn't applied.";
   }

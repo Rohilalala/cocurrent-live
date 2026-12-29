@@ -5,15 +5,21 @@ Owner: Aditya 2 (RUN-01..03). See docs/VERIFICATION.md and docs/SECURITY.md.
 
 ## Status
 
-| Stage | State |
-|---|---|
-| Private assembly of participant snapshots (RUN-01, first milestone) | Proved in `proof/`, see below |
-| identical-change / delete-modify / three-participant ancestry (RUN-01) | Proved in `proof/` |
-| Constrained Docker job execution, trusted harness entrypoint (RUN-02) | Not started |
-| Cancellation, supersede, network isolation, resource measurement (RUN-03) | Not started |
+`src/demo-runner.ts` runs a room's check for real: it assembles the saved work on the starting
+commit, writes it out, verifies the trusted files and runs one trusted harness in a locked-down
+container. `checkProfileViolation` is the gate it applies (exported, so a server can apply it at
+startup, with the content of `check.json`); [docs/VERIFICATION.md](../../docs/VERIFICATION.md#check-profile)
+states the rule and the limits. `src/check-harness.mjs` is the harness an operator starts from;
+`src/check-file.ts` reads its `check.json` and lays out the project it runs on;
+`src/check-reporter.mjs` is the report `node --test` needs for `minPassed`. The trusted folder holds
+exactly the listed files: anything else in it refuses the check.
 
-No container, scheduler or check execution exists yet. A clean assembly is textual
-compatibility only; it is not semantic correctness.
+```sh
+pnpm --filter @cocurrent/runner test            # no Docker
+pnpm --filter @cocurrent/runner test:container  # real containers
+```
+
+The names with "demo" in them are history, not a restriction.
 
 ## Proof package
 

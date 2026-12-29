@@ -10,6 +10,7 @@ Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Pas
 - **Database:** a disposable PostgreSQL 17.6 owned by this worktree (`docker compose -p cc-mcp-collab`, loopback port 55443) that no other suite has touched.
 - **Server:** the pilot listener with collaboration enabled on loopback port 14330; runner configuration from `COCURRENT_COLLAB_RUNNER_CONFIG`.
 - **People:** one Product Admin; the project's **designated lead** `L`; a PM `M` who is not the lead; members `P1` (task role `backend`) and `P2` (`frontend`), each with a distinct device paired from a distinct worktree; optional `P3` (`frontend`) for privacy, race and handoff cases. Each member approves their own pairing (project memory: one browser approving every pairing silently collapses the members into one account).
+- **CC-012:** a project's check is approved and a room is pinned through the product (`test/company-checks.integration.ts`, `test/pilot-serve-verification.e2e.ts`); the fixtures below that pin rooms by SQL remain for suites about other things.
 - **Fixtures for open decisions:** until HD-A/HD-B/HD-D are decided, the designated lead row and rooms are inserted by a labelled test fixture. Any scenario marked "real human act" stays NOT_RUN until the decision exists; a fixture never satisfies that part.
 - **Source fixture:** a baseline repository built from the account fixture (`packages/analysis/fixtures/account/` contract, consumer, both producers, check) and the approved graph/profile shapes in `demo/graph.json` and `demo/check-profile.json`; the trusted acceptance harness from `packages/analysis/fixtures/trusted-check/`. Linked worktrees of that baseline, one per participant. Nothing from a real customer.
 - **Process harness (M0):** real Node processes running the built hook and bridge entries, paused at named file gates (`lease acquired`, `state written before stdout`, `stdout written before COMMIT`, `after COMMIT before report`), plus `SIGSTOP`/`SIGCONT`/`SIGKILL`. Ordering scenarios also run a **mutation control**: a deliberately broken variant that must fail the same schedule.
@@ -103,15 +104,23 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **M4 (`c9ab59b`):** passes. The newer complete candidate passes (exit 0); the shared matcher clears the earlier failure with the newer ordinal; the old attempt is `historical`.
 
 ### A13 — Edit during verification leaves the old result historical
-- **Inputs:** while candidate N is executing, `P2` saves a consumer change.
-- **Expected:** a new snapshot admitted; N's result stored but marked historical/stale and never returned as current; the scheduler supersedes or cancels N; candidate N+1 runs; at no point does `status` show N's verdict as current.
-- **Evidence:** status samples during the run (server timestamps), attempt rows, supersede log line.
+- **Inputs:** while candidate N is executing, `P2` saves a consumer change, twice.
+- **Expected:** both snapshots admitted; N runs to its end and is stored, about earlier work, never returned as current; no attempt is allocated while N runs; candidate N+1 takes the newest save and runs next; at no point does `status` show N's verdict as current; `status` names the last finished check as `earlier`.
+- **Evidence:** status samples during the run (server timestamps), attempt rows, the result event.
 - **NOT_RUN when:** A10 not run.
+- **2026-12-27 (changed rule: a newer save no longer cancels):** `fair-checks.integration.ts` with a stand-in runner; `collab-m4.e2e.ts` A13 passes with Docker and asserts no `superseded` event; A11 may now also list the failure of a check that began before the second save (it runs to its end).
 - **M4 (`c9ab59b`):** passes. A finished-but-held result was superseded by a save, stored as `passed` yet `historical`; bridge samples never showed it as current green; a mutation that ignores the selection digest fails this test.
 
 ---
 
 ## Correctness under concurrency and replay (M1, M3, M4; A20 closes in M6 because it needs messages)
+
+### A13a — Turns and finishing while teammates save
+- **Inputs:** several sessions saving every few seconds with a check that takes longer; many rooms of one company and one of another.
+- **Expected:** results keep arriving; after the last save the room's verdict is there within about twice a check's time; the other company's room waits for at most the running check and then its own; a session whose newest work the last finished check holds finishes while others keep saving; a session with newer, blocked, absent or re-declared work, or after a new approved revision or a hand-off of its scope, is refused; the room passes only when everybody's newest work passes together with the finished work.
+- **2026-12-27:** `fair-checks.integration.ts` (stand-in runner).
+
+---
 
 ### A14 — Concurrent incompatible declarations
 - **Inputs:** `P1` and `P3` (distinct devices, same room) declare `User#id` as `string` and `number`; the first transaction is held open after inserting its claims.
@@ -435,6 +444,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** attempt and result rows, service log lines.
 - **NOT_RUN when:** Docker unavailable.
 - **M7 (`ccc592b`):** passes with Docker (`collab-m7.e2e.ts`), using a separate server process (`test/support/collab-server-child.mjs`, a LABELLED TEST COMPOSITION: no production entry point wires collaboration verification). SIGTERM arrives while the runner holds the attempt: exit 0 after `sigterm`, `draining`, `runner_end cancelled` and `stopped`; no stored result; the ownership lock released. Restarted on the same port and data directory, a new backend holds ownership, the same attempt runs again and passes (two runner starts, one stored result), and the room is `complete_passed`. A contradictory second result through `DemoRuntime.recordResult` is `RESULT_ALREADY_RECORDED`; an exact replay is `replayed: true`. Found and fixed in `d394c8d`: shutdown had stored `cancelled` as the attempt's result, so the restart never ran it again.
+- **2026-12-27 (changed rule):** an interrupted run is re-run after the restart only while it still holds the newest work; if newer work was saved before the shutdown, the restarted server checks that instead. `collab-m7.e2e.ts` A37 stops the server during the check of both saves.
 
 ### A38 — Companion disconnect and reconnect
 - **Inputs:** block `P2`'s companion from the server for 60 s while `P2` saves twice; restore.

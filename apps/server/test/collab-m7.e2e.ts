@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -54,6 +54,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { testChecks } from "./support/checks.js";
 
 /**
  * M7's real-process proof (ACCEPTANCE A33, A37, A38, A53-A55, A39's leave half and A56 (b)).
@@ -527,8 +528,7 @@ describe.skipIf(DATABASE_URL === "")(
       verification = new CollabVerification({
         pool,
         databaseUrl: DATABASE_URL,
-        runner,
-        runnerConfig: operator.config,
+        checks: testChecks(operator.config, runner),
       });
       server = await startServer(pool, verification);
       relay = await startRelay(server.origin);
@@ -555,7 +555,7 @@ describe.skipIf(DATABASE_URL === "")(
       const options = {
         databaseUrl: DATABASE_URL,
         dataDir,
-        runnerConfig: join(dirname(operator.baseline), "runner-config.json"),
+        runnerConfig: operator.configFile,
         port: 0,
       };
       const first = await startServerChild(options);
@@ -584,7 +584,23 @@ describe.skipIf(DATABASE_URL === "")(
         ).rows.map((r) => r.pid);
 
       // The candidate is IN the runner when the server is told to stop.
-      const started = await first.waitFor((e) => e.event === "runner_start", "first runner start");
+      // The one holding BOTH saves: a check that began before the second arrived now runs to its
+      // end, and one interrupted by a shutdown is not re-run once newer work has been saved.
+      const participants = async (id: unknown) =>
+        (
+          await pool.query<{ n: number }>(
+            "SELECT jsonb_array_length(job -> 'participants') AS n FROM runner_jobs WHERE attempt_id = $1",
+            [id],
+          )
+        ).rows[0]?.n;
+      let started = await first.waitFor((e) => e.event === "runner_start", "first runner start");
+      if ((await participants(started.attemptId)) !== 2) {
+        const early = started.attemptId;
+        started = await first.waitFor(
+          (e) => e.event === "runner_start" && e.attemptId !== early,
+          "the check of both saves",
+        );
+      }
       const attemptId = started.attemptId as string;
       const ownedBefore = await owner();
       expect(ownedBefore).toHaveLength(1);

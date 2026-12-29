@@ -486,6 +486,7 @@ export type VerificationState =
   | "complete_failed";
 
 export interface RoomView {
+  readonly checks?: RoomChecksView;
   readonly room: {
     readonly id: string;
     readonly roomId: string;
@@ -533,10 +534,86 @@ export interface RoomView {
     readonly state: VerificationState;
     readonly reasons: readonly { readonly code: string; readonly detail: string }[];
     readonly candidate: { readonly status: string; readonly excluded: number } | null;
+    readonly check: { readonly state: "waiting" | "running"; readonly since: string } | null;
+    readonly lastCheck: {
+      readonly status: string;
+      readonly at: string;
+      readonly current: boolean;
+      readonly covers: readonly string[];
+      /** Who is known to have saved since. */
+      readonly newer: readonly string[];
+    } | null;
     readonly findings: number;
     readonly coverage: readonly string[];
   };
   readonly canClose: boolean;
   /** A PM may release a participant whose companion is absent (HD-C). */
   readonly canRelease: boolean;
+}
+
+export type CheckState = "unreachable" | "not_configured" | "not_approved" | "approved" | "changed";
+
+export interface CheckFile {
+  readonly path: string;
+  readonly sha256: string;
+  readonly size: number | null;
+  readonly text: string | null;
+  readonly note:
+    "mismatch" | "missing" | "unreadable" | "credential" | "too_large" | "binary" | null;
+}
+
+export interface CheckView {
+  readonly state: CheckState;
+  readonly approver: string | null;
+  /** The reader is the project's approver. */
+  readonly youApprove: boolean;
+  readonly canApprove: boolean;
+  /** Something the person who runs the server has to put right that stops nothing, or null. */
+  readonly note: string | null;
+  /** The newest approval of this project's check: the configured one, or what it was before. */
+  readonly approval: { readonly by: string | null; readonly at: string } | null;
+  readonly check: {
+    readonly digest: string;
+    readonly profileId: string;
+    readonly image: string;
+    readonly baselineRef: string;
+    readonly commands: readonly {
+      readonly checkId: string;
+      readonly command: string;
+      readonly covers: readonly {
+        readonly id: string;
+        readonly title: string | null;
+        readonly requirements: readonly string[];
+      }[];
+    }[];
+    readonly limits: Readonly<Record<string, number | string>>;
+    readonly files: readonly CheckFile[];
+    readonly problems: readonly string[];
+    /** Why a run is waiting on the server, or null. */
+    readonly waiting: string | null;
+  } | null;
+}
+
+export interface BranchCommit {
+  readonly commit: string;
+  readonly subject: string;
+  readonly at: string | null;
+}
+
+export interface RoomChecksView {
+  readonly state: CheckState;
+  readonly approver: string | null;
+  readonly canPin: boolean;
+  readonly pinned: {
+    readonly baseCommit: string;
+    readonly subject: string | null;
+    readonly committedAt: string | null;
+    readonly check: {
+      readonly digest: string;
+      readonly commands: readonly string[];
+      readonly approvedBy: string | null;
+      readonly approvedAt: string;
+      readonly configured: boolean;
+    } | null;
+  } | null;
 }

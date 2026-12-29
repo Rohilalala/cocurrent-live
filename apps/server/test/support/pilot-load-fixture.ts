@@ -1,10 +1,10 @@
+import type { CheckProfile } from "@cocurrent/contracts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import type { Pool, QueryResultRow } from "pg";
 import {
-  approveCheckProfile,
+  approveConfiguredCheck,
   approveSpecProposal,
-  proposeCheckProfile,
   proposeSpec,
   specProjectId,
 } from "../../src/collab/spec.js";
@@ -157,14 +157,9 @@ export async function seedTenant(
     expectedProposalDigest: proposal.proposalDigest,
     expectedRevision: 0,
   });
-  const profile = await proposeCheckProfile(pool, lead, {
+  const approved = await approveConfiguredCheck(pool, lead, {
     pilotProjectId: project,
-    profile: DEMO_PROFILE,
-  });
-  const approved = await approveCheckProfile(pool, lead, {
-    pilotProjectId: project,
-    profileId: profile.profileId,
-    expectedDigest: profile.profileDigest,
+    profile: DEMO_PROFILE as unknown as CheckProfile,
   });
   const epochId = `epoch.cc023.${tag}`;
   const baseCommit = randomBytes(20).toString("hex");
