@@ -650,13 +650,13 @@ describe("what the service says about its checks", () => {
   });
 
   /** A `docker` on PATH that records what it is asked and lists `ids` as this service's own. */
-  function fakeDocker(ids: readonly string[], psExit = 0): () => string[] {
+  function fakeDocker(ids: readonly string[], psExit = 0, stuck = ""): () => string[] {
     const bin = folder();
     const asked = join(bin, "asked");
     writeFileSync(asked, "");
     writeFileSync(
       join(bin, "docker"),
-      `#!/bin/sh\necho "$@" >> '${asked}'\n[ "$1" = ps ] && { printf '%s\\n' ${ids.join(" ")}; exit ${String(psExit)}; }\nexit 0\n`,
+      `#!/bin/sh\necho "$@" >> '${asked}'\n[ "$1" = ps ] && { printf '%s\\n' ${ids.join(" ")}; exit ${String(psExit)}; }\n[ "$4" = '${stuck}' ] && exit 1\nexit 0\n`,
       { mode: 0o755 },
     );
     const before = process.env["PATH"];
@@ -667,10 +667,15 @@ describe("what the service says about its checks", () => {
 
   test("the containers of a stopped run are removed, found by this service's own label", async () => {
     const asked = fakeDocker(["c1", "c2"]);
-    expect(await removeLeftovers("/srv/checks.json", [])).toEqual({ containers: 2, folders: 0 });
+    expect(await removeLeftovers("/srv/checks.json", [])).toEqual({
+      containers: 2,
+      folders: 0,
+      failed: null,
+    });
     expect(asked()).toEqual([
       `ps -aq --filter label=${checksLabel("/srv/checks.json")}`,
-      "rm -f -v c1 c2",
+      "rm -f -v c1",
+      "rm -f -v c2",
     ]);
   });
 
@@ -683,6 +688,44 @@ describe("what the service says about its checks", () => {
       expect((await removeLeftovers("/srv/checks.json", [])).containers).toBe(0);
       expect(asked()).toHaveLength(1);
     }
+  });
+
+  test("a clean-up that fails is said, and only what was removed is counted", async () => {
+    fakeDocker(["c1", "c2"], 0, "c1");
+    expect(await removeLeftovers("/srv/checks.json", [])).toMatchObject({
+      containers: 1,
+      failed: "these containers could not be removed: c1",
+    });
+    fakeDocker(["c1"], 1);
+    expect(await removeLeftovers("/srv/checks.json", [])).toMatchObject({
+      containers: 0,
+      failed: "Docker could not be asked for the containers of a stopped run",
+    });
+  });
+
+  test("a service that starts says in its log what it could not clean up", async () => {
+    const root = folder();
+    const op = operator(root);
+    const file = join(root, "checks.json");
+    writeFileSync(file, JSON.stringify([op.entry]));
+    mkdirSync(join(root, "s"));
+    const lines: string[] = [];
+    for (const stream of [process.stderr, process.stdout]) {
+      const write = vi.spyOn(stream, "write").mockImplementation((line: unknown) => {
+        lines.push(String(line));
+        return true;
+      });
+      cleanups.push(() => write.mockRestore());
+    }
+    fakeDocker(["c1"], 1);
+    await expect(
+      main({
+        COCURRENT_CHECKS_FILE: file,
+        COCURRENT_CHECKS_SOCKET: join(root, "s"),
+        COCURRENT_PILOT_DATA_DIR: root,
+      }),
+    ).rejects.toThrow();
+    expect(lines.join("")).toContain("Docker could not be asked for the containers");
   });
 
   test("a starting service cleans up before it listens", async () => {

@@ -169,14 +169,27 @@ const docker = (args: string[]): Promise<string | null> =>
     );
   });
 
-/** Remove what a crashed predecessor left: its containers, by label, and its run folders. */
+/**
+ * Remove what a crashed predecessor left: its containers, by label, and its run folders. Only what
+ * was removed is counted; `failed` says for the log what could not be, or null.
+ */
 export async function removeLeftovers(
   checksFile: string,
   entries: readonly CheckEntry[],
-): Promise<{ containers: number; folders: number }> {
+): Promise<{ containers: number; folders: number; failed: string | null }> {
   const listed = await docker(["ps", "-aq", "--filter", `label=${checksLabel(checksFile)}`]);
-  const containers = (listed ?? "").split("\n").filter((id) => id !== "");
-  if (containers.length > 0) await docker(["rm", "-f", "-v", ...containers]);
+  const stuck: string[] = [];
+  let containers = 0;
+  for (const id of (listed ?? "").split("\n").filter((line) => line !== "")) {
+    if ((await docker(["rm", "-f", "-v", id])) === null) stuck.push(id);
+    else containers += 1;
+  }
+  const failed =
+    listed === null
+      ? "Docker could not be asked for the containers of a stopped run"
+      : stuck.length > 0
+        ? `these containers could not be removed: ${stuck.join(" ")}`
+        : null;
   let folders = 0;
   for (const root of new Set(entries.map((e) => e.privateRoot))) {
     const names = await readdir(root).catch(() => [] as string[]);
@@ -185,7 +198,7 @@ export async function removeLeftovers(
       folders += 1;
     }
   }
-  return { containers: containers.length, folders };
+  return { containers, folders, failed };
 }
 
 /* -------------------------------------------------------------------------- */
