@@ -82,7 +82,7 @@ export function archive({ node, target, out }) {
 export function installer({ out, url = '', version }) {
   const sums = readdirSync(out)
     .filter((name) => TARGETS.some((t) => name === `cocurrent-${t}.tar.gz`))
-    .sort()
+    .toSorted()
     .map((name) => [name, createHash('sha256').update(readFileSync(path.join(out, name))).digest('hex')]);
   if (sums.length === 0) throw new Error(`no archives in ${out}`);
   // The address is written into a shell script, so nothing a shell would read is accepted.

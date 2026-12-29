@@ -66,7 +66,8 @@ function walk(text: string, path: readonly string[]): { found: Node; depth: numb
 function insert(text: string, into: Node, key: string | null, value: unknown): string {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const unit = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  ";
-  const indentAt = (at: number) => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at) + 1))?.[0] ?? "";
+  const indentAt = (at: number) =>
+    /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at) + 1))?.[0] ?? "";
   const lines = text.slice(into.start, into.end).includes("\n");
   const written = (indent: string, pretty: boolean) =>
     (key === null ? "" : `${JSON.stringify(key)}: `) +
@@ -97,7 +98,8 @@ export function addJson(
     if (found.kind !== "array") throw new Error(`"${path.join(".")}" is not a list`);
     return insert(text, found, null, value);
   }
-  if (found.kind !== "object") throw new Error(`"${path.slice(0, depth).join(".")}" is not an object`);
+  if (found.kind !== "object")
+    throw new Error(`"${path.slice(0, depth).join(".")}" is not an object`);
   let nested: unknown = append ? [value] : value;
   for (let i = path.length - 1; i > depth; i -= 1) nested = { [path[i] as string]: nested };
   return insert(text, found, path[depth] as string, nested);

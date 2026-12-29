@@ -59,13 +59,15 @@ describe("the settings file", () => {
   });
 });
 
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync(
+    "git",
+    ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "protocol.file.allow=always", ...args],
+    { cwd, stdio: "ignore" },
+  );
+const file = (target: string) => (dot: string) => fs.writeFileSync(dot, `gitdir: ${target}\n`);
+
 describe("the clone a folder belongs to", () => {
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync(
-      "git",
-      ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "protocol.file.allow=always", ...args],
-      { cwd, stdio: "ignore" },
-    );
   const at = (name: string) => path.join(root, "clones", name);
   const main = at("main");
   const tree = at("tree");
@@ -106,7 +108,6 @@ describe("the clone a folder belongs to", () => {
     });
   });
 
-  const file = (target: string) => (dot: string) => fs.writeFileSync(dot, `gitdir: ${target}\n`);
   it.each([
     ["a link to the clone's .git", (dot: string) => fs.symlinkSync(gitDir, dot)],
     ["an empty file", (dot: string) => fs.writeFileSync(dot, "")],

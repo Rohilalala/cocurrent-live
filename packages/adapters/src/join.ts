@@ -59,7 +59,9 @@ function showChanges(changes: readonly Change[]): void {
 export function commandSetup(): number {
   const changes = plan();
   if (changes.length === 0) {
-    out("Your Claude Code and Codex settings already hold what Cocurrent needs (or neither is here).");
+    out(
+      "Your Claude Code and Codex settings already hold what Cocurrent needs (or neither is here).",
+    );
     return 0;
   }
   showChanges(changes);
@@ -86,7 +88,8 @@ export function commandUninstall(): number {
     fs.rmSync(`${binding.credentialFile}.origin`, { force: true });
   }
   writeBindings(readBindings().filter((b) => b.joined !== true));
-  for (const file of failed) out(`Could not undo ${file}: remove the cocurrent-pilot entries by hand.`);
+  for (const file of failed)
+    out(`Could not undo ${file}: remove the cocurrent-pilot entries by hand.`);
   if (failed.length > 0) return 1;
 
   const installed = path.join(os.homedir(), ".cocurrent");
@@ -167,9 +170,13 @@ export async function commandJoin(argv: readonly string[], pair: Pair): Promise<
   out("");
   out("Sent to that server from this folder, once Cocurrent watches it:");
   out("  files you changed, and new files Git does not ignore.");
-  out("  Never sent: ignored files, .env files, key and password files. While a changed file holds");
+  out(
+    "  Never sent: ignored files, .env files, key and password files. While a changed file holds",
+  );
   out("  a key Cocurrent recognises, nothing is sent. It cannot recognise every secret.");
-  out("Who sees your work: the members of the project. Whoever runs the server can read all of it.");
+  out(
+    "Who sees your work: the members of the project. Whoever runs the server can read all of it.",
+  );
   out("");
   const changes = plan();
   if (changes.length > 0) showChanges(changes);

@@ -16,7 +16,8 @@ const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cc-setup-"))
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 // Formatting no serializer would reproduce: tabs, a compact array, a unicode escape, no newline.
-const SETTINGS = '{\n\t"model": "opus",\n\t"env": {"A":"\\u00e9"},\n\t"hooks": {\n\t\t"PreToolUse": [ {"matcher":"Bash","hooks":[{"type":"command","command":"mine"}]} ]\n\t}\n}';
+const SETTINGS =
+  '{\n\t"model": "opus",\n\t"env": {"A":"\\u00e9"},\n\t"hooks": {\n\t\t"PreToolUse": [ {"matcher":"Bash","hooks":[{"type":"command","command":"mine"}]} ]\n\t}\n}';
 const CLAUDE_JSON = '{"numStartups":3,"mcpServers":{"figma":{"command":"figma"}}}\n';
 const CODEX_TOML = 'model = "x"   # mine\n\n[mcp_servers.figma]\ncommand = "figma"\n';
 const FILES = {
@@ -40,9 +41,14 @@ const read = (home: string, name: string): string | null => {
 const ALL = [...Object.keys(FILES), ".codex/hooks.json"];
 const snapshot = (home: string) => Object.fromEntries(ALL.map((name) => [name, read(home, name)]));
 
-function run(home: string, args: string[], answer?: string): Promise<{ code: number; text: string }> {
+function run(
+  home: string,
+  args: string[],
+  answer?: string,
+): Promise<{ code: number; text: string }> {
   const node = [process.execPath, CLI, ...args];
-  const [command, ...argv] = answer === undefined ? node : ["python3", "-I", TERMINAL, answer, ...node];
+  const [command, ...argv] =
+    answer === undefined ? node : ["python3", "-I", TERMINAL, answer, ...node];
   return new Promise((resolve, reject) => {
     const child = spawn(command as string, argv, {
       cwd: home,
@@ -85,13 +91,20 @@ describe("setup", () => {
     const settings = JSON.parse(read(home, ".claude/settings.json") as string) as {
       hooks: Record<string, unknown[]>;
     };
-    expect(Object.keys(settings.hooks).toSorted()).toEqual(
-      ["PreToolUse", "SessionEnd", "SessionStart", "UserPromptSubmit"],
-    );
+    expect(Object.keys(settings.hooks).toSorted()).toEqual([
+      "PreToolUse",
+      "SessionEnd",
+      "SessionStart",
+      "UserPromptSubmit",
+    ]);
     expect(settings.hooks.PreToolUse).toHaveLength(2);
-    expect(JSON.parse(read(home, ".claude.json") as string).mcpServers["cocurrent-pilot"]).toBeDefined();
+    expect(
+      JSON.parse(read(home, ".claude.json") as string).mcpServers["cocurrent-pilot"],
+    ).toBeDefined();
     expect(read(home, ".codex/config.toml")).toContain("[mcp_servers.cocurrent-pilot]");
-    expect(JSON.parse(read(home, ".codex/hooks.json") as string).hooks.SessionStart).toHaveLength(1);
+    expect(JSON.parse(read(home, ".codex/hooks.json") as string).hooks.SessionStart).toHaveLength(
+      1,
+    );
 
     const once = snapshot(home);
     expect((await run(home, ["setup"])).text).toMatch(/already/i);
@@ -109,16 +122,25 @@ describe("setup", () => {
   it("uninstall keeps what was changed since and takes out only its own entries", async () => {
     const home = person();
     await run(home, ["setup"], "y");
-    for (const [name, key] of [[".claude/settings.json", "theme"], [".claude.json", "later"]]) {
+    for (const [name, key] of [
+      [".claude/settings.json", "theme"],
+      [".claude.json", "later"],
+    ]) {
       const now = read(home, name as string) as string;
-      fs.writeFileSync(path.join(home, name as string), now.replace("{", `{"${key as string}": 1,`));
+      fs.writeFileSync(
+        path.join(home, name as string),
+        now.replace("{", `{"${key as string}": 1,`),
+      );
     }
     fs.appendFileSync(path.join(home, ".codex/config.toml"), "\n[later]\nx = 1\n");
     await run(home, ["uninstall"]);
     const settings = JSON.parse(read(home, ".claude/settings.json") as string);
     expect(settings.theme).toBe(1);
     expect(settings.hooks).toEqual(JSON.parse(SETTINGS).hooks);
-    expect(JSON.parse(read(home, ".claude.json") as string)).toEqual({ later: 1, ...JSON.parse(CLAUDE_JSON) });
+    expect(JSON.parse(read(home, ".claude.json") as string)).toEqual({
+      later: 1,
+      ...JSON.parse(CLAUDE_JSON),
+    });
     expect(read(home, ".codex/config.toml")).toBe(`${CODEX_TOML}\n[later]\nx = 1\n`);
   });
 

@@ -11,15 +11,18 @@ const answering = (data: unknown) => ({
 describe("a pairing answer", () => {
   const created = { pairingId: "p", userCode: "ABCD-EFGH", pollSecret: "s", expiresAt: "x" };
 
-  it.each([".evil.example/", "@evil.example/devices/pair", ":80@evil.example", "/other", undefined])(
-    "refuses the verification page %s",
-    async (verificationPath) => {
-      const answer = answering({ ...created, verificationPath });
-      await expect(createDevicePairing(answer, "d", "p1")).rejects.toMatchObject({
-        code: "MALFORMED_RESPONSE",
-      });
-    },
-  );
+  it.each([
+    ".evil.example/",
+    "@evil.example/devices/pair",
+    ":80@evil.example",
+    "/other",
+    undefined,
+  ])("refuses the verification page %s", async (verificationPath) => {
+    const answer = answering({ ...created, verificationPath });
+    await expect(createDevicePairing(answer, "d", "p1")).rejects.toMatchObject({
+      code: "MALFORMED_RESPONSE",
+    });
+  });
 
   it("accepts the dashboard's own page", async () => {
     const answer = answering({ ...created, verificationPath: "/devices/pair" });

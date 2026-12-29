@@ -44,9 +44,11 @@ export function readSettingsFile(dir: string): ProjectSettings | null {
     throw refused("is not an object");
   }
   const { version, server, project, ...rest } = value as Record<string, unknown>;
-  if (Object.keys(rest).length > 0) throw refused("holds something other than version, server and project");
+  if (Object.keys(rest).length > 0)
+    throw refused("holds something other than version, server and project");
   if (version !== 1) throw refused('must say "version": 1');
-  if (typeof project !== "string" || !PROJECT_ID.test(project)) throw refused("names no project id");
+  if (typeof project !== "string" || !PROJECT_ID.test(project))
+    throw refused("names no project id");
   if (typeof server !== "string") throw refused("names no server");
   try {
     return { server: canonicalServerOrigin(server), project: project.toLowerCase() };

@@ -81,7 +81,13 @@ export function gitFolder(dir: string): { top: string; common: string } | null {
   if (shown !== top) return null;
   if (stat.isDirectory()) return gitDir === dot && common === dot ? { top, common } : null;
   if (gitDir === common) {
-    const named = git(top, ["config", "--file", path.join(common, "config"), "--get", "core.worktree"]);
+    const named = git(top, [
+      "config",
+      "--file",
+      path.join(common, "config"),
+      "--get",
+      "core.worktree",
+    ]);
     const back = named?.[0];
     return back !== undefined && real(path.resolve(common, back)) === top ? { top, common } : null;
   }

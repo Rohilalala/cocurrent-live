@@ -47,7 +47,8 @@ function folder(origin: string, made?: string): { home: string; dir: string } {
   fs.mkdirSync(path.dirname(credentialFile), { recursive: true });
   fs.mkdirSync(dir);
   fs.writeFileSync(credentialFile, "SECRET-DEVICE-KEY", { mode: 0o600 });
-  if (made !== undefined) fs.writeFileSync(`${credentialFile}.origin`, `${made}\n`, { mode: 0o600 });
+  if (made !== undefined)
+    fs.writeFileSync(`${credentialFile}.origin`, `${made}\n`, { mode: 0o600 });
   const binding = {
     workspaceRoot: dir,
     origin,
@@ -128,12 +129,16 @@ describe("an edited binding sends nothing", () => {
     ["a remote http address", "http://example.test", "http://127.0.0.1:4325", {}],
     ["another https server", "https://other.example.test", "https://cocurrent.example.test", {}],
     ["an https server, for a pairing made before", "https://example.test", undefined, {}],
-  ] as const)("%s", async (_name, origin, made, env) => {
-    fs.rmSync(log, { force: true });
-    const said = await everyWayOut(folder(origin, made), env);
-    expect(fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "").toBe("");
-    expect(said).not.toContain("SECRET-DEVICE-KEY");
-  }, 60_000);
+  ] as const)(
+    "%s",
+    async (_name, origin, made, env) => {
+      fs.rmSync(log, { force: true });
+      const said = await everyWayOut(folder(origin, made), env);
+      expect(fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "").toBe("");
+      expect(said).not.toContain("SECRET-DEVICE-KEY");
+    },
+    60_000,
+  );
 
   it("a loopback address with a plain proxy switched on", async () => {
     fs.rmSync(log, { force: true });
@@ -156,7 +161,9 @@ describe("an edited binding sends nothing", () => {
       https_proxy: proxyUrl,
     });
     expect(proxied.length).toBeGreaterThan(0);
-    expect(proxied.every((line) => line.startsWith("CONNECT cocurrent.example.test:443"))).toBe(true);
+    expect(proxied.every((line) => line.startsWith("CONNECT cocurrent.example.test:443"))).toBe(
+      true,
+    );
     expect(proxied.join()).not.toContain("SECRET-DEVICE-KEY");
   });
 });

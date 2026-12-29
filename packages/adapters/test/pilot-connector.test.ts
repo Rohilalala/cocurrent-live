@@ -562,7 +562,11 @@ describe("pairing", () => {
     expect(result.stdout).not.toContain("poll-secret");
     expect(result.stderr).not.toContain(state.credential);
 
-    const credentialFile = path.join(home, "credentials", "11111111-1111-4111-8111-111111111111.cred");
+    const credentialFile = path.join(
+      home,
+      "credentials",
+      "11111111-1111-4111-8111-111111111111.cred",
+    );
     expect(fs.readFileSync(credentialFile, "utf8")).toBe(state.credential);
     expect(fs.statSync(credentialFile).mode & 0o077).toBe(0);
   });

@@ -81,7 +81,10 @@ function tomlAdd(text: string): string {
   if (text.split("\n").some((line) => line.trim() === TABLE)) return text;
   // Not a TOML parser: these are the forms after which a new table would break the file.
   const unclosed = ['"""', "'''"].some((q) => (text.split(q).length - 1) % 2 === 1);
-  if (unclosed || /^\s*mcp_servers\s*=|^\s*(?:mcp_servers\.)?["']?cocurrent-pilot["']?\s*[.=]/m.test(text)) {
+  if (
+    unclosed ||
+    /^\s*mcp_servers\s*=|^\s*(?:mcp_servers\.)?["']?cocurrent-pilot["']?\s*[.=]/m.test(text)
+  ) {
     throw new Error("its mcp_servers are written in a way a new table cannot be added to");
   }
   const [command, ...args] = [...launcher(), "mcp"];
@@ -103,8 +106,10 @@ function tomlRemove(text: string): string {
 }
 
 const removeServer = (text: string): string =>
-  removeMember(removeMember(text, ["mcpServers", NAME]), ["mcpServers"], (v) =>
-    Object.keys(v as object).length === 0,
+  removeMember(
+    removeMember(text, ["mcpServers", NAME]),
+    ["mcpServers"],
+    (v) => Object.keys(v as object).length === 0,
   );
 
 const REMOVE: Readonly<Record<string, (text: string) => string>> = {
@@ -133,8 +138,7 @@ function targets(): Target[] {
         client: "claude",
         file: claudeJson,
         what: "the Cocurrent tools (MCP server)",
-        add: (text) =>
-          addJson(text, ["mcpServers", NAME], { type: "stdio", command, args }, false),
+        add: (text) => addJson(text, ["mcpServers", NAME], { type: "stdio", command, args }, false),
       },
     );
   }
@@ -265,7 +269,8 @@ export function revert(): string[] {
         continue;
       }
       // By name, not by where this shell's settings point: they may differ from setup's.
-      const remove = REMOVE[path.basename(file)] ?? (file.endsWith("claude.json") ? removeServer : null);
+      const remove =
+        REMOVE[path.basename(file)] ?? (file.endsWith("claude.json") ? removeServer : null);
       if (remove === null) throw new Error("unknown file");
       if (file.endsWith(".json")) JSON.parse(now);
       writeKeeping(file, remove(now));

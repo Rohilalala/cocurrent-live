@@ -29,9 +29,21 @@ beforeAll(async () => {
   execFileSync(
     "openssl",
     [
-      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", `/CN=${HOST}`,
-      "-addext", `subjectAltName=DNS:${HOST},DNS:other.invalid`,
-      "-keyout", path.join(root, "key.pem"), "-out", path.join(root, "cert.pem"),
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "2",
+      "-subj",
+      `/CN=${HOST}`,
+      "-addext",
+      `subjectAltName=DNS:${HOST},DNS:other.invalid`,
+      "-keyout",
+      path.join(root, "key.pem"),
+      "-out",
+      path.join(root, "cert.pem"),
     ],
     { stdio: "ignore" },
   );
@@ -49,14 +61,24 @@ beforeAll(async () => {
     if (req.url === "/pilot/v1/device-pairings") {
       reply(200, {
         ok: true,
-        data: { ...common, userCode: "ABCD-EFGH", pollSecret: "s".repeat(32), verificationPath: "/devices/pair" },
+        data: {
+          ...common,
+          userCode: "ABCD-EFGH",
+          pollSecret: "s".repeat(32),
+          verificationPath: "/devices/pair",
+        },
       });
     } else if (req.url?.startsWith("/pilot/v1/device-pairings/") === true) {
       reply(200, {
         ok: true,
         data: {
-          ...common, state: "claimed", deviceName: "d", projectId: PROJECT, projectName: "Proj",
-          deviceId: DEVICE, deviceCredential: "c".repeat(40),
+          ...common,
+          state: "claimed",
+          deviceName: "d",
+          projectId: PROJECT,
+          projectName: "Proj",
+          deviceId: DEVICE,
+          deviceCredential: "c".repeat(40),
         },
       });
     } else {
@@ -73,7 +95,10 @@ afterAll(() => {
 });
 
 const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdio: "ignore" });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+    cwd,
+    stdio: "ignore",
+  });
 
 let n = 0;
 /** A person with their own HOME and one repository holding the settings file. */
@@ -137,7 +162,12 @@ const hook = (who: { home: string }, cwd: string, event: string, session = "s1")
 const frames = [
   { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
   { jsonrpc: "2.0", id: 2, method: "tools/list" },
-  { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "cocurrent_status", arguments: {} } },
+  {
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name: "cocurrent_status", arguments: {} },
+  },
 ]
   .map((f) => `${JSON.stringify(f)}\n`)
   .join("");
@@ -301,10 +331,16 @@ describe("after the yes", () => {
     const old = path.join(credentials, "old.cred");
     fs.renameSync(path.join(credentials, `${DEVICE}.cred`), old);
     fs.renameSync(path.join(credentials, `${DEVICE}.cred.origin`), `${old}.origin`);
-    fs.writeFileSync(bindings, fs.readFileSync(bindings, "utf8").replace(`${DEVICE}.cred`, "old.cred"));
+    fs.writeFileSync(
+      bindings,
+      fs.readFileSync(bindings, "utf8").replace(`${DEVICE}.cred`, "old.cred"),
+    );
     const moved = await run(who, who.repo, ["join"], { answer: "other.invalid" });
     expect(moved.text).toMatch(/can be revoked in the dashboard/);
-    expect(fs.readdirSync(credentials).sort()).toEqual([`${DEVICE}.cred`, `${DEVICE}.cred.origin`]);
+    expect(fs.readdirSync(credentials).toSorted()).toEqual([
+      `${DEVICE}.cred`,
+      `${DEVICE}.cred.origin`,
+    ]);
   }, 60_000);
 
   it("uninstall takes what join made and leaves what `pair` made", async () => {
@@ -314,8 +350,16 @@ describe("after the yes", () => {
     await run(who, old, ["pair", "--project", PROJECT, "--origin", origin]);
     await run(who, who.repo, ["join"], { answer: "y" });
     const bindings = path.join(who.home, ".config/cocurrent/pilot/bindings.json");
-    const read = () => JSON.parse(fs.readFileSync(bindings, "utf8")) as { workspaceRoot: string; joined?: boolean }[];
-    expect(read().map((b) => b.joined ?? false).sort()).toEqual([false, true]);
+    const read = () =>
+      JSON.parse(fs.readFileSync(bindings, "utf8")) as {
+        workspaceRoot: string;
+        joined?: boolean;
+      }[];
+    expect(
+      read()
+        .map((b) => b.joined ?? false)
+        .toSorted(),
+    ).toEqual([false, true]);
     await run(who, who.repo, ["uninstall"]);
     expect(read().map((b) => b.workspaceRoot)).toEqual([old]);
   }, 60_000);

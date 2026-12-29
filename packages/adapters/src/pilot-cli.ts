@@ -391,7 +391,9 @@ function commandLogout(argv: readonly string[]): number {
     return EXIT_OK;
   }
   if (binding.inheritedFrom !== undefined) {
-    out(`This worktree uses another folder's connection. Disconnect it in ${binding.inheritedFrom}`);
+    out(
+      `This worktree uses another folder's connection. Disconnect it in ${binding.inheritedFrom}`,
+    );
     return EXIT_OK;
   }
   try {
@@ -1930,11 +1932,7 @@ async function commandCompanion(argv: readonly string[]): Promise<number> {
   const { value: credential, origin } = readCredential(binding);
   let room = flag(argv, "room");
   if (room === undefined) {
-    const inspected = await callOperation(
-      { origin, credential },
-      "project.inspect",
-      {},
-    );
+    const inspected = await callOperation({ origin, credential }, "project.inspect", {});
     const bound = inspected.ok
       ? (inspected.data as { binding: { projectId: string } | null }).binding
       : null;
