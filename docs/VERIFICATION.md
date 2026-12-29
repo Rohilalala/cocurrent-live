@@ -22,6 +22,8 @@ What the runner accepts (`checkProfileViolation`, `apps/runner/src/demo-runner.t
 
 When the trusted folder has a `check.json` at its top, the runner also requires that it can be run, and lays the project out as it says. The starting harness is `apps/runner/src/check-harness.mjs` (its header says how to use it): the participants' listed source paths and the operator's copies of everything else, mounted read-only, commands run one after another with only the named folders writable, and a pass only when each ends with 0 and shows that it ran. With a `check.json`, a run whose commands passed while something saved was not looked at is `incomplete` and names it (CONFIGURATION.md).
 
+The harness is the same for every language (`apps/runner/recipes`, CONFIGURATION.md "Other languages"): the image holds Node beside the language's tools, `/usr/local/bin/node` stays the only accepted executable, a command proves it ran by a Jest, Vitest or JUnit XML report, and a built program runs only from a folder `check.json` names under `runnable`.
+
 Initial TS profile: `pnpm typecheck`, `pnpm test:contracts`, `pnpm test:integration` after the fixture project implements those scripts. This is a contract for the fixture, not a claim those commands currently exist. Preserve trusted acceptance tests outside participant overlays and mount them read-only; developer tests may supplement but cannot silently replace lead-approved acceptance checks. Any intentional acceptance/profile change requires new approval and invalidates prior evidence.
 
 ## Status and findings

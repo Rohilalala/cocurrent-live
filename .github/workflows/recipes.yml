@@ -1,0 +1,58 @@
+name: Runner recipes
+
+# Each language recipe (apps/runner/recipes) built and run in real containers. Only when a recipe,
+# the harness or the runner changes: the images are large, and the other checks should stay fast.
+on:
+  pull_request:
+    branches: [uat, staging, production]
+    paths:
+      - apps/runner/recipes/**
+      - apps/runner/src/**
+      - apps/runner/proof/**
+      - .github/workflows/recipes.yml
+  push:
+    branches: [staging, production]
+    paths:
+      - apps/runner/recipes/**
+      - apps/runner/src/**
+      - apps/runner/proof/**
+      - .github/workflows/recipes.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recipes-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  recipe:
+    name: Recipe (${{ matrix.recipe }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: [python, ruby, php, java, go, rust, dotnet, cpp]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # The tests need Node and nothing installed.
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      # The tests build images and name them by ID; only the containerd image store finds a locally
+      # built image that way.
+      - name: Use Docker's containerd image store
+        run: |
+          { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } \
+            | jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/daemon.json"
+          sudo install -D -m 644 "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{.DriverStatus}}' | grep -F io.containerd.snapshotter
+      # Fails, rather than skips, if Docker or an image is unavailable.
+      - run: node --test apps/runner/recipes/recipes.docker.mjs
+        env:
+          RECIPE: ${{ matrix.recipe }}

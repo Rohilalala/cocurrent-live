@@ -1,0 +1,3 @@
+{ "candidate": ["src"],
+  "commands": [ { "name": "test", "minPassed": 3,
+    "run": ["pytest", "-p", "no:cacheprovider", "--junitxml={report}"] } ] }

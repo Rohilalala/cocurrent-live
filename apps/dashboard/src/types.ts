@@ -493,7 +493,7 @@ export interface CheckReport {
   /** Saved files the check did not look at, so it covers nothing of them. */
   readonly leftOut?: readonly { readonly path: string; readonly who: readonly string[] }[];
   readonly moreLeftOut?: number;
-  /** Saved files the check's own protected copy was used instead of. A pass can have these. */
+  /** Saved files the check used its own version of: a protected one, or its build's. A pass can have these. */
   readonly replaced?: readonly { readonly path: string; readonly who: readonly string[] }[];
   readonly moreReplaced?: number;
   /** What the check printed: text of the project's own code. */

@@ -1,0 +1,4 @@
+{ "candidate": ["src"],
+  "commands": [ { "name": "test", "minPassed": 3,
+    "run": ["php", "/usr/local/lib/phpunit.phar", "--no-configuration", "--do-not-cache-result",
+      "--log-junit", "{report}", "tests"] } ] }

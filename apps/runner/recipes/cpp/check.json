@@ -1,0 +1,6 @@
+{ "candidate": ["src", "include"],
+  "runnable": ["out"],
+  "commands": [
+    { "name": "build", "produces": ["out"],
+      "run": ["sh", "-c", "set -e; mkdir out/src out/tests; for f in src/*.cpp; do g++ -std=c++20 -iquote api -iquote include -c \"$f\" -o \"out/src/$(basename \"$f\" .cpp).o\"; done; for f in tests/*.cpp; do g++ -std=c++20 -iquote api -c \"$f\" -o \"out/tests/$(basename \"$f\" .cpp).o\"; done; g++ -o out/check out/src/*.o out/tests/*.o -lgtest -lgtest_main -pthread"] },
+    { "name": "test", "minPassed": 3, "run": ["out/check", "--gtest_output=xml:{report}"] } ] }

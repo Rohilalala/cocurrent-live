@@ -55,7 +55,7 @@ describe("why the last finished check did not pass, on the room page", () => {
     expect(html).toContain("Saved files the check did not look at:");
     expect(html).toContain("app/cart.ts</bdi>, saved by Maya</li>");
     expect(html).toContain("and 2 more files");
-    expect(html).toContain("The check used its own protected copy instead of these saved files:");
+    expect(html).toContain("The check used its own version of these files, not the saved ones:");
     expect(html).toContain("package.json</bdi>, saved by Ben</li>");
   });
 
@@ -63,6 +63,15 @@ describe("why the last finished check did not pass, on the room page", () => {
     const html = shown({ reason: undefined, replaced: [{ path: "package.json", who: [] }] });
     expect(html).not.toContain("didn&#x27;t pass");
     expect(html).not.toContain("did not look at");
-    expect(html).toContain("protected copy");
+    expect(html).toContain("its own version of these files");
+  });
+
+  // A build empties its folder: what was saved there is replaced by the check's output, not by a
+  // protected file, so the sentence may not say "protected".
+  test("a saved file under a folder the check builds is said in words that fit it too", () => {
+    const html = shown({ reason: undefined, replaced: [{ path: "dist/cart.js", who: ["Maya"] }] });
+    expect(html).toContain("The check used its own version of these files, not the saved ones:");
+    expect(html).toContain("dist/cart.js</bdi>, saved by Maya</li>");
+    expect(html).not.toContain("protected");
   });
 });

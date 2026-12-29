@@ -158,7 +158,7 @@ export function CheckWhy({ report }: { report: CheckReport }) {
       )}
       {report.replaced !== undefined && (
         <>
-          <p>The check used its own protected copy instead of these saved files:</p>
+          <p>The check used its own version of these files, not the saved ones:</p>
           <SavedFiles label="Files replaced" files={report.replaced} more={report.moreReplaced} />
         </>
       )}

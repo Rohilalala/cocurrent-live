@@ -201,6 +201,22 @@ describe('the starting harness (real container)', () => {
     failed(await check({ 'src/cart.mjs': BROKEN }), /check failed: test ended with 1/);
   });
 
+  test('the documented node --test example says which test failed and why', async () => {
+    const doc = readFileSync(new URL('../../../docs/CONFIGURATION.md', import.meta.url), 'utf8');
+    const example = [...doc.matchAll(/```json\n([\s\S]*?)```/g)].map(([, block]) => block)
+      .find((block) => block.includes('server.test.mjs'));
+    const trusted = trustedFolder(JSON.parse(example), TESTS, {
+      'protected/check-reporter.mjs': REPORTER,
+      'protected/test/server.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { total } from '../src/cart.mjs';
+test('adds two prices', () => assert.equal(total([2, 3]), 5));
+test('adds none', () => assert.equal(total([]), 0));
+`,
+    });
+    failed(await check({ 'src/cart.mjs': BROKEN }, { trusted }), /adds two prices[\s\S]*6 !== 5/);
+  });
+
   test('leaving with 0 while being imported is not a pass, at build or at test', async () => {
     for (const leave of ['process.exit(0)', 'process.reallyExit(0)']) {
       failed(await check({ 'src/cart.mjs': `${leave};\n${BROKEN}` }), /build ended with 0 without writing dist/);

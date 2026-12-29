@@ -1,0 +1,11 @@
+<!-- The participants' sources, as a library of their own: what they save is never part of the test
+     assembly, so no test of theirs is found there and no type of theirs comes before xUnit's. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The sources only: a project file of the participants is never built. -->
+    <Compile Include="../src/**/*.cs" />
+  </ItemGroup>
+</Project>

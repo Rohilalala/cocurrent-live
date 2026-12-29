@@ -1964,7 +1964,7 @@ export interface RoomVerification {
        */
       moreLeftOut?: number;
       /**
-       * At most 20 saved files the operator's protected copy was used instead of, with the sessions that saved each. Also given for a check that passed, on its own.
+       * At most 20 saved files the check used its own version of, not the saved one (the operator's protected file, or what the check built in that place), with the sessions that saved each. Also given for a check that passed, on its own.
        */
       replaced?: {
         path: string;

@@ -1,0 +1,6 @@
+{ "candidate": ["src"],
+  "commands": [
+    { "name": "build", "produces": ["out"],
+      "run": ["dotnet", "build", "tests/Tests.csproj", "--artifacts-path", "out", "--source", "/nuget", "--disable-build-servers"] },
+    { "name": "test", "minPassed": 3,
+      "run": ["dotnet", "out/bin/Tests/debug/Tests.dll", "-junit", "{report}"] } ] }
