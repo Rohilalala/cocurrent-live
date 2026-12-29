@@ -163,10 +163,21 @@ The project is **read-only** while the check runs. A command writes only to
   every command, outside every candidate and protected path.
 
 At most 32 folders in all, none inside another, none in, around or at a
-protected file, and nothing in `node_modules` but a `.name` cache. None of them
-can execute a binary (`noexec`): a tool that compiles an executable or a native
-addon and runs it from the project cannot, and neither can a tool that insists
-on writing beside its sources. A failed command whose output names a read-only
+protected file, and nothing in `node_modules` but a `.name` cache. No program
+can be run from any of them (`noexec`), nor from `/tmp`, except from the folders
+a top-level `runnable` list names, each also under `produces`, such as
+`"runnable": ["target"]`: for a language whose tool builds a program and runs
+it (Go, Rust, C, C++). It is part of `check.json`, so the approver approves it.
+What it changes is in [SECURITY.md](SECURITY.md#folders-that-may-run-programs).
+A tool that insists on writing beside its sources cannot work.
+
+`minPassed` counts a Jest or Vitest JSON report, or a JUnit XML report, written
+to the path the command is given as `{report}`: a file, or a folder whose
+`.xml` files are all read (Maven Surefire, Gradle and the JUnit console write a
+folder). Failed, erroring and skipped tests are not passes, any failure or error
+means not proven, and so does a report that is cut off, is not XML, has a
+DOCTYPE or an entity of its own, or is of another kind. A tool's own retry
+(`flakyFailure`) counts as a failure. A failed command whose output names a read-only
 error says so; some tools report another error, such as `ENOENT` on `mkdir`.
 What holds and what does not is in
 [SECURITY.md](SECURITY.md#what-holds-in-the-starting-harnesss-check-and-what-does-not).
@@ -222,6 +233,42 @@ Other tools, tried:
 | Vite build | `produces: ["dist"]` and `writable: ["node_modules/.vite-temp"]`. |
 | ESLint | `--config eslint.config.js`, or a saved configuration in `src` wins. |
 | npm workspace | A link in the image, `/node_modules/@shop/lib -> /candidate/packages/lib`, and every `package.json` under `protected/`. |
+
+### Other languages
+
+One tried recipe per language is in `apps/runner/recipes/<language>/`: a
+Dockerfile (base images pinned by digest, Node copied beside the language's own
+tools, dependencies installed at build time), a `check.json`, `protected/` with
+the operator's tests, a sample project and a note on what to change. The
+harness is the same one. Each recipe is built and run in real containers by
+`.github/workflows/recipes.yml`, on linux/arm64, on Alpine images.
+
+| Language | Test tool | What it needs | Image | Known limits |
+|---|---|---|---|---|
+| JavaScript, TypeScript | Jest, Vitest, `node --test` | See above | about 350 MB | Native addons built from the project cannot load. |
+| Python | pytest | Nothing more | 290 MB | Sources come last on the import path: a module named like an installed one is not found. |
+| Ruby | RSpec | The recipe's `run_specs.rb` | 320 MB | As Python, for `lib/`. |
+| PHP | PHPUnit (phar) | Nothing more | 340 MB | Composer packages are installed in the image; the tests require the sources. |
+| Java | JUnit console | A build command (`build.mjs`) | 750 MB | Maven and Gradle are not tried; resources are not copied. |
+| Go | `go test` through gotestsum | `runnable` | 760 MB | No cgo. The standard library is compiled in every run. |
+| Rust | cargo-nextest | `runnable` | 1.5 GB | Only the integration test the check names; unit tests among the sources are not run. |
+| C# (.NET 9) | xUnit v3 | The sources as a library of their own | 1.2 GB | Participants' project files are never built. |
+| C, C++ | GoogleTest | `runnable` | 530 MB | Files directly in `src/`. A test a source file registers is counted with the operator's. |
+
+In every recipe the tests run in the same process as the code they test, so what
+[SECURITY.md](SECURITY.md#what-holds-in-the-starting-harnesss-check-and-what-does-not)
+says of such a judge holds for each.
+
+**Cannot be checked:** programs that only build or run on an iPhone, iPad or
+other Apple system, a Mac, or Windows (Swift and Objective-C apps for Apple
+platforms, .NET Framework, WPF and WinForms, Windows drivers), and Android apps
+that need an emulator. The check runs in a Linux container with no network, no
+devices and no window system.
+
+**Limits of every check:** at most 10 minutes; `/tmp` and every `produces` and
+`writable` folder are memory, each at most 2 GiB (`tmpfsBytes`), and all of them
+count towards `memoryBytes`, at most 4 GiB. A build that keeps no cache between
+runs compiles everything each time.
 
 Joins always follow the project's room
 settings (`settingsJoinPolicy`, company dashboard D9): project members whose
