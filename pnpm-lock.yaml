@@ -74,6 +74,9 @@ importers:
       '@cocurrent/analysis':
         specifier: workspace:*
         version: link:../../packages/analysis
+      '@cocurrent/conflicts':
+        specifier: workspace:*
+        version: link:../../packages/conflicts
       '@cocurrent/context':
         specifier: workspace:*
         version: link:../../packages/context

@@ -1,0 +1,67 @@
+/**
+ * One comparison, on a thread of the compare process. The originals of the changed files are
+ * written to a temporary folder with a configuration of our own (the repository's is never read),
+ * analysed and removed. `analyzePair` only: it starts `git merge-file` and nothing else, unlike
+ * the checker pass (pyright, go), which is for the local command only.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { parentPort } from "node:worker_threads";
+import { analyzePair, loadLanguages, Workspace, type Overlay } from "@cocurrent/conflicts";
+import { MAX_FINDINGS, MAX_NAME, type CompareInput, type CompareResult, type Side } from "./collab/compare-client.js";
+
+const TSCONFIG = JSON.stringify({
+  // nodenext: the one setting under which `module.exports` in a .js file has export names.
+  compilerOptions: { target: "es2022", module: "nodenext", moduleResolution: "nodenext", allowJs: true, jsx: "preserve", noEmit: true },
+  include: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"],
+});
+
+/** A repository path that stays inside the folder it is written to. */
+const inside = (path: string): boolean =>
+  !path.startsWith("/") && !/[\0\\]/.test(path) && path.split("/").every((p) => p !== "" && p !== "." && p !== "..");
+
+function compare({ originals, a, b }: CompareInput): CompareResult {
+  const paths = [originals, a, b].flatMap(Object.keys);
+  if (!paths.every(inside)) throw new Error("a path leaves the folder");
+  const dir = mkdtempSync(join(tmpdir(), "cocurrent-compare-"));
+  try {
+    for (const [path, text] of Object.entries(originals)) {
+      // Project files are ours: a repository's own must not steer what is read.
+      if (/^(tsconfig.*\.json|package\.json)$/.test(basename(path))) continue;
+      mkdirSync(join(dir, dirname(path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    writeFileSync(join(dir, "tsconfig.json"), TSCONFIG);
+    const overlay = (session: Side, files: CompareInput["a"]): Overlay => ({ session, snapshot: session, files: new Map(Object.entries(files)) });
+    const result = analyzePair(new Workspace(dir), overlay("a", a), overlay("b", b), { types: false });
+    return {
+      findings: result.findings.slice(0, MAX_FINDINGS).map((f) => {
+        const symbol = f.cause.symbol?.slice(0, MAX_NAME);
+        const renamedTo = f.cause.renamedTo?.slice(0, MAX_NAME);
+        return {
+          kind: f.kind as CompareResult["findings"][number]["kind"],
+          causeSide: f.cause.session as Side,
+          causeFile: f.cause.file,
+          effectFile: f.effect.file,
+          ...(symbol === undefined ? {} : { symbol }),
+          gone: f.cause.gone === true || f.cause.change === "deleted the file",
+          ...(renamedTo === undefined ? {} : { renamedTo }),
+        };
+      }),
+      unparsed: result.unparsed.slice(0, MAX_FINDINGS).map((u) => ({ side: u.session as Side, file: u.file })),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+await loadLanguages();
+parentPort!.on("message", ({ id, input }: { id: number; input: CompareInput }) => {
+  try {
+    parentPort!.postMessage({ id, result: compare(input) });
+  } catch (error) {
+    // The kind only: a message can quote the code.
+    parentPort!.postMessage({ id, error: (error as Error).name });
+  }
+});

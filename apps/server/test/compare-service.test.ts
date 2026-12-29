@@ -1,0 +1,128 @@
+/**
+ * The compare process and the web server's side of it. Offline: a Unix socket in a temp folder.
+ * The service is the BUILT one (`pnpm build` first): its worker is a file of its own.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterAll, describe, expect, test } from "vitest";
+import { createCompareService } from "../src/compare-service.js";
+import { compareClient, type CompareInput } from "../src/collab/compare-client.js";
+
+const dir = mkdtempSync(join(tmpdir(), "cc-cmp-"));
+const CLI = join(import.meta.dirname, "../dist/compare-serve-cli.js");
+const children: ChildProcess[] = [];
+const servers: { close(): unknown }[] = [];
+afterAll(() => {
+  for (const c of children) c.kill("SIGKILL");
+  for (const s of servers) s.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const USER = `export function getUser(id: string) {\n  return { id };\n}\n`;
+const RENAME: CompareInput = {
+  originals: { "src/user.ts": USER },
+  a: { "src/user.ts": USER.replace("getUser", "fetchUser") },
+  b: { "src/page.ts": `import { getUser } from "./user";\ngetUser("1");\n` },
+};
+
+/** Every program the service (and its workers) starts, recorded by a preload. */
+function spy(): { env: NodeJS.ProcessEnv; calls: () => string[] } {
+  const log = join(dir, "spawned.log");
+  const hook = join(dir, "spy.mjs");
+  writeFileSync(
+    hook,
+    `import cp from "node:child_process"; import { appendFileSync } from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+for (const n of ["spawn","spawnSync","exec","execSync","execFile","execFileSync","fork"]) {
+  const real = cp[n];
+  cp[n] = (cmd, args, ...rest) => { appendFileSync(${JSON.stringify(log)}, [cmd, ...(Array.isArray(args) ? args.slice(0, 1) : [])].join(" ") + "\\n"); return real(cmd, args, ...rest); };
+}
+syncBuiltinESMExports();`,
+  );
+  return {
+    env: { PATH: process.env["PATH"], NODE_OPTIONS: `--import ${hook}` },
+    calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),
+  };
+}
+
+async function start(env: NodeJS.ProcessEnv): Promise<{ socket: string; child: ChildProcess }> {
+  const socket = join(dir, `s${String(children.length)}.sock`);
+  const child = spawn(process.execPath, [CLI], {
+    env: { ...env, COCURRENT_COMPARE_SOCKET: socket },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  children.push(child);
+  for (let i = 0; i < 200 && !existsSync(socket); i += 1) await sleep(50);
+  return { socket, child };
+}
+
+describe("the compare service", () => {
+  test("finds a rename still in use and the same lines changed, and runs nothing but git merge-file", async () => {
+    const watched = spy();
+    const { socket } = await start(watched.env);
+    const client = compareClient(socket);
+    expect((await client.compare(RENAME)).findings).toEqual([
+      { kind: "api_break", causeSide: "a", causeFile: "src/user.ts", effectFile: "src/page.ts", symbol: "getUser", gone: true, renamedTo: "fetchUser" },
+    ]);
+    const both = await client.compare({
+      originals: { "src/user.ts": USER, "m.py": "def f():\n    return 1\n", "go.mod": "module x\n" },
+      a: { "src/user.ts": USER.replace("{ id }", "{ id, a: 1 }"), "m.py": "def f():\n    return 2\n" },
+      b: { "src/user.ts": USER.replace("{ id }", "{ id, b: 2 }"), "m.py": "def f():\n    return 3\n" },
+    });
+    expect(both.findings.filter((f) => f.kind === "text_conflict").map((f) => f.causeFile).toSorted()).toEqual(["m.py", "src/user.ts"]);
+    expect(both.findings.filter((f) => f.kind === "same_symbol_edit").map((f) => [f.causeFile, f.symbol]).toSorted()).toEqual([
+      ["m.py", "f"],
+      ["src/user.ts", "getUser"],
+    ]);
+    // pyright and go are installed for the local CLI; this process must never start them.
+    expect(watched.calls().length).toBeGreaterThan(0);
+    expect(watched.calls().filter((c) => c !== "git merge-file")).toEqual([]);
+  }, 60_000);
+
+  test("a path outside the folder is refused, and the next request still answers", async () => {
+    const { socket } = await start({ PATH: process.env["PATH"] });
+    const client = compareClient(socket);
+    await expect(client.compare({ originals: { "../x.ts": "1" }, a: {}, b: {} })).rejects.toThrow();
+    expect((await client.compare(RENAME)).findings).toHaveLength(1);
+  }, 60_000);
+
+  test("a comparison over its time is stopped, and the next one runs", async () => {
+    let limit = 1;
+    const service = createCompareService({ timeoutMs: () => limit });
+    const socket = join(dir, "inproc.sock");
+    await service.listen(socket);
+    servers.push(service);
+    const client = compareClient(socket);
+    await expect(client.compare(RENAME)).rejects.toThrow();
+    limit = 20_000;
+    expect((await client.compare(RENAME)).findings).toHaveLength(1);
+  }, 60_000);
+
+  test("what answers on the socket is not trusted: huge, garbage, a foreign path or silence", async () => {
+    let answer: (res: import("node:http").ServerResponse) => void = () => undefined;
+    const hostile: Server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => answer(res));
+    });
+    const socket = join(dir, "hostile.sock");
+    await new Promise<void>((done) => hostile.listen(socket, done));
+    servers.push({ close: () => (hostile.closeAllConnections(), hostile.close()) });
+    const client = compareClient(socket, { timeoutMs: 500 });
+    const finding = { kind: "text_conflict", causeSide: "a", causeFile: "src/user.ts", effectFile: "src/user.ts", gone: false };
+    for (const body of [
+      "x".repeat(5_000_000),
+      "not json",
+      JSON.stringify({ findings: [{ ...finding, causeFile: "/etc/passwd" }], unparsed: [] }),
+      JSON.stringify({ findings: [{ ...finding, symbol: "s".repeat(1_000) }], unparsed: [] }),
+      JSON.stringify({ findings: [{ ...finding, kind: "anything" }], unparsed: [] }),
+    ]) {
+      answer = (res) => res.end(body);
+      await expect(client.compare(RENAME)).rejects.toThrow();
+    }
+    answer = () => undefined;
+    await expect(client.compare(RENAME)).rejects.toThrow();
+  });
+});
