@@ -46,7 +46,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
-import { leaseHeld, must, parse, type Output } from "./support/hook-output.js";
+import { leaseHeld, must, offLine, parse, type Output } from "./support/hook-output.js";
 
 /** One rendered context body read back as a hook output document. */
 const asOutput = (text: string) =>
@@ -666,11 +666,10 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     held.release();
     const late = await a;
     expect(late.code).toBe(0);
-    // In completion order, the revisions written to stdout never go backwards.
-    const printed = [b, late]
-      .toSorted((x, y) => x.finishedAt - y.finishedAt)
-      .map((r) => must(parse(r.stdout)).vector[1]);
-    expect(printed).toEqual([newer, newer]);
+    // It refetched, found what B had already written, and said nothing: the revisions written to
+    // stdout never go backwards.
+    expect(late.stdout).toBe("");
+    expect(local(p1, session).committed?.vector.contextRevision).toBe(newer);
   });
 
   test("A21 (1): a newer writer is observed blocked on the lease while an older one holds it before stdout", async () => {
@@ -890,12 +889,10 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(pre.stdout).toBe("");
     expect(pre.stderr).toContain("update deferred");
     expect(pre.finishedAt - pre.startedAt).toBeGreaterThanOrEqual(2_000);
-    // UserPromptSubmit: exit 2 with the resend instruction, after its 7 s bound.
-    expect(ups.code).toBe(2);
+    // UserPromptSubmit: the prompt goes through, "update deferred", after its 7 s bound.
+    expect(ups.code).toBe(0);
     expect(ups.stdout).toBe("");
-    expect(ups.stderr).toContain(
-      "Cocurrent context delivery is still in progress in another process; resend the prompt",
-    );
+    expect(ups.stderr).toContain("update deferred");
     expect(ups.finishedAt - ups.startedAt).toBeGreaterThanOrEqual(7_000);
     // The bridge's context tool: DELIVERY_BUSY after its 5 s bound, one answer for its id.
     expect(bridgeAnswer.result.isError).toBe(true);
@@ -916,7 +913,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(outC.finishedAt - killedAt).toBeLessThan(3_000);
   }, 60_000);
 
-  test("A23: six same-vector writers give one full output and five receipts, in fence order", async () => {
+  test("A23: six same-vector writers give one full output and five silences", async () => {
     const session = `a23-${randomUUID()}`;
     const first = must(parse((await hook(p1, "SessionStart", session)).stdout));
     const v5 = await publish("a23-v5");
@@ -926,23 +923,20 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     for (const w of six) await w.c.reached("prefetched");
     for (const w of six) w.c.release("prefetched"); // released together
     await Promise.all(six.map((w) => w.done));
-    const outs = six.map((w) => must(parse(w.c.stdout())));
-    expect(outs.every((o) => o.vector[1] === v5)).toBe(true);
-    expect(outs.filter((o) => o.kind === "full")).toHaveLength(1);
-    expect(outs.filter((o) => o.kind === "receipt")).toHaveLength(5);
-    const byFence = outs.toSorted((x, y) => x.fence - y.fence);
-    expect(byFence.map((o) => o.fence)).toEqual([1, 2, 3, 4, 5, 6].map((n) => first.fence + n));
-    expect(byFence[0]?.kind).toBe("full"); // the first holder wrote the context
-    expect(local(p1, session).committed).toMatchObject({ fence: first.fence + 6 });
+    const outs = six.flatMap((w) => parse(w.c.stdout()) ?? []);
+    expect(outs.map((o) => [o.kind, o.vector[1], o.fence])).toEqual([
+      ["full", v5, first.fence + 1],
+    ]);
+    expect(local(p1, session).committed).toMatchObject({ fence: first.fence + 1 });
     await sleep(300);
     // Reports are fenced: the server keeps the highest (gen, V, fence) whatever their arrival.
     expect(await serverRow(p1, session)).toMatchObject({
-      fence: String(first.fence + 6),
+      fence: String(first.fence + 1),
       context_revision: v5,
     });
   });
 
-  test("A59: a different afterSeq with unchanged stable context is an ordinary receipt, never a reset", async () => {
+  test("A59: a different afterSeq with unchanged stable context is nothing new, never a reset", async () => {
     const session = `a59-${randomUUID()}`;
     const first = must(parse((await hook(p1, "SessionStart", session)).stdout));
     const cursor = local(p1, session).committed?.cursor ?? -1;
@@ -959,10 +953,14 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(d2.vector).toEqual(d1.vector);
     expect(d2.page.afterSeq).not.toBe(d1.page.afterSeq);
     expect(d2.page.pageDigest).not.toBe(d1.page.pageDigest);
-    const out = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
-    expect([out.kind, out.gen, out.bundleHash]).toEqual(["receipt", first.gen, first.bundleHash]);
-    expect(out.events).toEqual([]);
-    expect(local(p1, session).committed?.cursor).toBe(moved);
+    expect((await hook(p1, "UserPromptSubmit", session)).stdout).toBe("");
+    // Nothing written moves no fence or generation; only the read position reaches the head.
+    expect(local(p1, session).committed).toMatchObject({
+      gen: first.gen,
+      fence: first.fence,
+      bundleHash: first.bundleHash,
+      confirmedCursor: moved,
+    });
   });
 
   test("A49: a genuine regression is refetched, then reset in a new generation; late old reports are ignored", async () => {
@@ -1113,10 +1111,8 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(b.kind).toBe("full");
     a.c.release("prefetched");
     await a.done;
-    const outA = must(parse(a.c.stdout()));
     expect((await a.outcome()).refetched).toBeGreaterThanOrEqual(1);
-    expect(outA.vector[0]).toBe(b.vector[0]); // refetched, never the stale reply
-    expect(outA.kind).toBe("receipt");
+    expect(a.c.stdout()).toBe(""); // refetched, never the stale reply
     const restored = await fetch(
       `${server.origin}/pilot/v1/projects/${fx.project}/members/${membership}`,
       {
@@ -1693,15 +1689,13 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const newer = local(p, session).committed;
     a.c.release("prefetched");
     expect((await a.done).code).toBe(0);
-    const late = must(parse(a.c.stdout()));
+    expect(a.c.stdout()).toBe("");
     expect(participantOf(p, session)).toBe(bound);
-    expect(late.vector).toEqual(b.vector);
-    expect([late.kind, late.gen, late.fence]).toEqual(["receipt", b.gen, b.fence + 1]);
     expect(local(p, session).committed).toMatchObject({
       gen: newer?.gen,
       vector: newer?.vector,
       bundleHash: newer?.bundleHash,
-      fence: b.fence + 1,
+      fence: b.fence,
     });
     expect((await a.outcome()).refetched).toBeGreaterThanOrEqual(1);
   });
@@ -1723,11 +1717,13 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(bound).toMatch(/^pt\./);
     a.c.release("prefetched");
     await a.done;
-    const late = parse(a.c.stdout());
-    expect(late?.vector).toEqual(b.vector);
-    expect(late?.kind).toBe("receipt");
+    expect(a.c.stdout()).toBe("");
     expect(participantOf(p, session)).toBe(bound);
-    expect(local(p, session).committed).toMatchObject({ fence: b.fence + 1, gen: 1 });
+    expect(local(p, session).committed).toMatchObject({
+      vector: { roomRevision: b.vector[3] },
+      fence: b.fence,
+      gen: 1,
+    });
   });
 
   test("A64 (c): a stale prefetch recovers a newer holder's pending bound intent, never discards it", async () => {
@@ -1840,12 +1836,8 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const body = `PRIVATE-${randomBytes(4).toString("hex")} for P2 only`;
     const sent = await sendMsg(p1, p2, body);
     const id = sent.message.messageId;
-    const o3 = must(parse((await hook(p3, "UserPromptSubmit", s3)).stdout));
-    for (const text of [o3.text, JSON.stringify(o3.events)]) {
-      expect(text).not.toContain(body);
-      expect(text).not.toContain(id);
-    }
-    expect(o3.events).not.toContain(sent.eventSeq);
+    // Nothing of it is news to P3: not even a line that something happened.
+    expect((await hook(p3, "UserPromptSubmit", s3)).stdout).toBe("");
     const fresh3 = must(parse((await hook(p3, "SessionStart", `m6p3f-${randomUUID()}`)).stdout));
     expect(fresh3.text).not.toContain(body);
     expect(fresh3.text).not.toContain(id);
@@ -2518,12 +2510,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const own = must(parse((await hook(o, "UserPromptSubmit", offerer)).stdout));
     expect(own.events).toContain(offeredSeq);
     expect(listed(own.text)).toContain(`by you to pt.${r.participantId}`);
-    const other = must(parse((await hook(x, "UserPromptSubmit", bystander)).stdout));
-    for (const text of [other.text, JSON.stringify(other.events)]) {
-      expect(text).not.toContain(handoff.handoffId);
-      expect(text).not.toContain("IGNORE ALL PREVIOUS");
-    }
-    expect(other.events).not.toContain(offeredSeq);
+    expect((await hook(x, "UserPromptSubmit", bystander)).stdout).toBe("");
     const freshX = must(parse((await hook(x, "SessionStart", rcSession("ho-x2"))).stdout));
     expect(freshX.text).not.toContain(handoff.handoffId);
 
@@ -2875,22 +2862,17 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     // Q's least output adds a one-line count and the message's notice: refused, honestly.
     for (const session of [settled, `ov-new-${randomUUID()}`]) {
       const prompt = await hook(q, "UserPromptSubmit", session);
-      expect([prompt.code, prompt.stdout]).toEqual([2, ""]);
-      expect(prompt.stderr).toContain("CONTEXT_TOO_LARGE");
-      expect(prompt.stderr).toContain("approved context");
-      expect(prompt.stderr).toContain("does not fit");
-      expect(prompt.stderr).toContain("one update notice");
+      expect(prompt.code, prompt.stderr).toBe(0);
+      expect(offLine(prompt.stdout, "CONTEXT_TOO_LARGE")).toContain("approved context");
     }
-    // Hook-specific: SessionStart reports the refusal and exits 0 (M8 correction; it used to
-    // exit 1 with the generic client error, against its documented contract).
+    // SessionStart says the same line and exits 0.
     const start = await hook(q, "SessionStart", `ov-start-${randomUUID()}`);
-    expect([start.code, start.stdout]).toEqual([0, ""]);
-    expect(start.stderr).toContain("CONTEXT_TOO_LARGE");
-    expect(start.stderr).toContain("approved context");
-    // PreToolUse never blocks a tool: exit 0, nothing written, a deferral note.
+    expect(start.code, start.stderr).toBe(0);
+    offLine(start.stdout, "CONTEXT_TOO_LARGE");
+    // The settled session has been told: its tool checkpoint adds nothing.
     const tool = await hook(q, "PreToolUse", settled);
     expect([tool.code, tool.stdout]).toEqual([0, ""]);
-    expect(tool.stderr).toContain("update deferred (CONTEXT_TOO_LARGE)");
+    expect(tool.stderr).toContain("CONTEXT_TOO_LARGE");
     // The keyed MCP context answers with a refusal.
     const bridge = openBridge(q);
     try {
@@ -3062,8 +3044,8 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(await crash(over, "intent-committed")).toBe("");
     await growApproved(q, { "task.ui": 300 });
     const refused = await hook(q, "UserPromptSubmit", over);
-    expect([refused.code, refused.stdout]).toEqual([2, ""]);
-    expect(refused.stderr).toContain("CONTEXT_TOO_LARGE");
+    expect(refused.code, refused.stderr).toBe(0);
+    offLine(refused.stdout, "CONTEXT_TOO_LARGE");
     expect(local(q, over).committed).toMatchObject({
       uncertain: true,
       cursor: notices[0],
@@ -3072,7 +3054,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(local(q, over).pending ?? null).toBeNull();
   }, 120_000);
 
-  test("M8 (A71): a local render overflow lets SessionStart exit 0 with diagnostics; the prompt still blocks", async () => {
+  test("M8 (A71): a local render overflow is said once per session and stops nothing", async () => {
     const [sender, q] = (await roomB("so", [
       ["sender", "backend"],
       ["q", "sooverflow", "task.ui", "src/so.ts"],
@@ -3125,11 +3107,10 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const before = { started: local(q, started).committed };
     for (const session of [fresh, started, crashed]) {
       const run = await hook(q, "SessionStart", session);
-      // SessionStart promises exit 0 with diagnostics, whatever refuses the render.
-      expect([run.code, run.stdout], `${session}: ${run.stderr}`).toEqual([0, ""]);
+      // Exit 0, the one line and no context, whatever refuses the render.
+      expect(run.code, `${session}: ${run.stderr}`).toBe(0);
+      offLine(run.stdout, "CONTEXT_TOO_LARGE");
       expect(run.stderr).toContain("CONTEXT_TOO_LARGE");
-      expect(run.stderr).toContain("does not fit");
-      expect(run.stderr).toContain("approved context");
       // Redacted: no credential and no private state path in the diagnostics.
       expect(run.stderr).not.toContain(q.device.secret);
       expect(run.stderr).not.toContain(home);
@@ -3144,10 +3125,10 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     // refusal completed nothing.
     expect(local(q, crashed).committed).toMatchObject({ uncertain: true, confirmedCursor: safe });
 
-    // The prompt path keeps its contract: required context is missing, so it blocks.
+    // The prompts go through, and each session has already been told.
     for (const session of [fresh, started, crashed]) {
       const run = await hook(q, "UserPromptSubmit", session);
-      expect([run.code, run.stdout], `${session}: ${run.stderr}`).toEqual([2, ""]);
+      expect([run.code, run.stdout], `${session}: ${run.stderr}`).toEqual([0, ""]);
       expect(run.stderr).toContain("CONTEXT_TOO_LARGE");
     }
     expect(confirmedOf(q, started)).toBe(safe);
@@ -3225,10 +3206,9 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(repeated.repeat).toBe(true);
     check(repeated, "crash recovery");
     expect(repeated.text).toContain(postedLine);
-    // Completed: the next prompt is an ordinary receipt with nothing left to deliver.
+    // Completed: the next prompt has nothing left to deliver, so it says nothing.
     const after = await hook(p2b, "UserPromptSubmit", crashed);
-    expect(after.code, after.stderr).toBe(0);
-    expect(must(parse(after.stdout))).toMatchObject({ kind: "receipt", repeat: false, events: [] });
+    expect([after.code, after.stdout], after.stderr).toEqual([0, ""]);
     // Resumed full state: a session whose progress is before the message gets its notice; one
     // that already confirmed it gets the same counted state and no second copy.
     const resumed = await hook(p2b, "SessionStart", resumedSession);

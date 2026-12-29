@@ -596,7 +596,12 @@ async function commandHook(event: HookEvent, client: PilotClientLabel): Promise<
     const code = (cause as { code?: unknown }).code;
     const refusal = cause instanceof PilotRefusal || code === "CONTEXT_TOO_LARGE";
     const { reason, line } = protectionOff(refusal ? String(code) : "INTERNAL", origin);
-    err(`cocurrent: ${cause instanceof Error ? cause.message : "unexpected client fault"}`);
+    // Diagnostics only: a client shows nobody the stderr of a hook that exits 0.
+    const message = cause instanceof Error ? cause.message : "unexpected client fault";
+    err(`cocurrent: ${refusal ? String(code) : "INTERNAL"}: ${message}`);
+    if (cause instanceof PilotRefusal) {
+      for (const detail of cause.details.slice(0, 5)) err(`  - ${detail}`);
+    }
     // One hook prints one document. After one, the next hook says what went wrong.
     if (!wrote) {
       sayProtection(pilotHome(), noticeKey, reason, (changed) => {

@@ -230,8 +230,9 @@ export interface DeliverOptions {
   readonly sessionKey: string;
   /**
    * The hooks: nothing is written when nothing is new (no changed context, no pending event).
-   * Nothing written is nothing delivered: no intent, fence, cursor or report moves. The last
-   * written output stays what the session holds, and the next read starts where it ended.
+   * Nothing written is nothing delivered: no intent, fence, vector or report moves, and the last
+   * written output stays what the session holds. Only the read position moves: a page with no
+   * notice reaches the head, so every notice up to it has still been written.
    */
   readonly onlyWhenNew?: boolean;
   /** PreToolUse: never the first delivery of a session. */
@@ -282,7 +283,7 @@ export type DeliverOutcome = LeaseWait &
     | { readonly status: "written"; readonly record: OutputRecord; readonly refetched: number }
     | { readonly status: "busy" }
     /** `held`: this session already has a written output, so nothing new means up to date. */
-    | { readonly status: "nothing-new"; readonly held: boolean }
+    | { readonly status: "nothing-new"; readonly held: boolean; readonly refetched: number }
   );
 
 /** Lease acquisition: false when the lock was not obtained within the wait bound. */
@@ -470,15 +471,20 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
     else if (fullState || changedContext) kind = "full";
     else kind = high.uncertain ? "full" : "receipt";
     if (options.neverFirst === true && high === null)
-      return { status: "nothing-new", held: false, ...leaseWait };
+      return { status: "nothing-new", held: false, refetched, ...leaseWait };
     if (
       options.onlyWhenNew === true &&
       high !== null &&
       kind === "receipt" &&
       delivery.page.items.length === 0
     ) {
+      if (delivery.page.nextCursor > (high.confirmedCursor ?? 0)) {
+        state
+          .prepare("UPDATE output SET record = ? WHERE slot = 'committed'")
+          .run(JSON.stringify({ ...high, confirmedCursor: delivery.page.nextCursor }));
+      }
       await options.onCompleted?.(high, delivery).catch(() => undefined);
-      return { status: "nothing-new", held: true, ...leaseWait };
+      return { status: "nothing-new", held: true, refetched, ...leaseWait };
     }
     let repeat =
       kind === "full" && high?.uncertain === true && high.bundleHash === delivery.bundleHash;
@@ -592,7 +598,7 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
 
   // 11. Best effort, after the lease, fenced by (gen, V, fence) on the server.
   const done = written as OutputRecord | null;
-  if (done === null) return { status: "nothing-new", held: false, ...leaseWait };
+  if (done === null) return { status: "nothing-new", held: false, refetched, ...leaseWait };
   await at("lease-released");
   if (options.report !== undefined) {
     await options

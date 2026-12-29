@@ -281,8 +281,8 @@ class Session {
   eventCursor = 0;
   reported = 0;
   deliveryCursor = 0;
-  /** The delivery vector of the last written delivery, as JSON. */
-  vector = "";
+  /** The stable context of the last written delivery. */
+  bundleHash = "";
   fence = 0;
   pilotHash: string | null = null;
   started = false;
@@ -517,11 +517,13 @@ class Session {
     );
     if (res.status !== 200) return;
     const d = res.json.data;
-    // The shipped hook writes on new events or a moved delivery vector (session-store.ts).
-    const vector = JSON.stringify(d.vector);
-    const fresh = !this.started || (d.page.items as unknown[]).length > 0 || vector !== this.vector;
+    // The shipped hook writes on new events or a changed stable context, and otherwise only moves
+    // its read position (session-store.ts).
+    const fresh =
+      !this.started || (d.page.items as unknown[]).length > 0 || d.bundleHash !== this.bundleHash;
+    if (!fresh) this.deliveryCursor = d.page.nextCursor;
     if (fresh) {
-      this.vector = vector;
+      this.bundleHash = d.bundleHash;
       this.fence += 1;
       const report = await this.run.request(
         "POST /collab/session-outputs",

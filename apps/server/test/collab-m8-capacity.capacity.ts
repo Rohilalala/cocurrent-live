@@ -815,13 +815,13 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       }
 
       // The documented busy fallback, proven once: a lease held past the wait bound makes the real
-      // hook report the prompt blocked rather than deliver twice.
+      // hook write nothing and let the prompt through rather than deliver twice.
       {
         const p = parties[0] as Party;
         const releaseLease = holdLease(stateDirOf(p));
         const busy = await runHook(p, "UserPromptSubmit");
         releaseLease();
-        if (busy.code === 2 && busy.stderr.includes("still in progress in another process")) {
+        if (busy.code === 0 && busy.stdout === "" && busy.stderr.includes("update deferred")) {
           leaseBusy += 1;
         } else {
           misses.push({ kind: "lease-busy-not-reported", code: busy.code });

@@ -33,11 +33,24 @@ export interface Output {
 
 const ITEM = /^- #(\d+) ([a-z][a-z_.]*)( \(addressed to you\))?: (.*) \[([^\]]+)\]$/gm;
 
-/** One hook-shaped stdout document, parsed from the header every output carries. */
+/** The line a hook prints when it stops protecting a session, for `code`; fails on anything else. */
+export function offLine(stdout: string, code: string): string {
+  const { systemMessage } = JSON.parse(stdout === "" ? "{}" : stdout) as { systemMessage?: string };
+  if (systemMessage?.startsWith(`Cocurrent is NOT protecting this session (${code})`) !== true) {
+    throw new Error(`expected the ${code} line, got ${stdout.slice(0, 300)}`);
+  }
+  return systemMessage;
+}
+
+/**
+ * One hook-shaped stdout document, parsed from the header every delivery carries. Null for a hook
+ * that delivered nothing: no output at all, or only the protection line.
+ */
 export function parse(stdout: string): Output | null {
   if (stdout === "") return null;
   const text = (JSON.parse(stdout) as { hookSpecificOutput: { additionalContext: string } })
     .hookSpecificOutput.additionalContext;
+  if (text.startsWith("Cocurrent is ")) return null;
   const order =
     /order: generation (\d+), fence (\d+), vector \(memberGeneration (\d+), contextRevision (\d+), specRevision (\d+), roomRevision (\d+)\)/.exec(
       text,
