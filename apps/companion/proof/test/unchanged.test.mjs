@@ -174,3 +174,29 @@ describe('what a save can go without', () => {
     assert.equal(left.unsupported.at(-1).path, 'zzz');
   });
 });
+
+describe('generated folders a project forgot to ignore', () => {
+  const sent = (overlay) => [...overlay.files, ...overlay.unsupported].map((e) => e.path).toSorted();
+  test('what is certainly generated is not part of the save; bin, vendor and an unmarked target are', async () => {
+    await withRepo(({ root, put, baseCommit }) => {
+      const generated = ['pkg/__pycache__/a.cpython-312.pyc', '.venv/lib/site.py', '.gradle/8.5/state.bin',
+        '.pytest_cache/v/lastfailed', '.mypy_cache/x.json', '.ruff_cache/x', '.tox/py/log.txt',
+        'env/venv/bin/activate', 'rust/target/debug/app.d', 'net/obj/Debug/App.g.cs'];
+      for (const file of generated) put(file, 'x\n');
+      put('env/venv/pyvenv.cfg', 'home = /usr\n');
+      put('rust/target/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55\n');
+      put('net/obj/project.assets.json', '{}\n');
+      const source = ['bin/run', 'build/plan.md', 'src/target/aim.ts', 'vendor/lib.go', 'web/obj/model.ts', '__pycache__'];
+      for (const file of source) put(file, 'x\n');
+      const overlay = captureOverlay({ root, baseCommit });
+      assert.deepEqual(sent(overlay), source.toSorted());
+    });
+  });
+  test('a file of such a folder that Git tracks is captured like any other', async () => {
+    await withRepo(({ root, git, put, baseCommit }) => {
+      put('.gradle/keep.gradle', 'x\n');
+      git('add', '.gradle/keep.gradle');
+      assert.deepEqual(sent(captureOverlay({ root, baseCommit })), ['.gradle/keep.gradle']);
+    });
+  });
+});

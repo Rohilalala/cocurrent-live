@@ -132,6 +132,10 @@ A member who rejoins the room is a new participant in the same state directory a
   clear (nothing new to send): the companion logs `server_block` ("the server refused an earlier
   upload; save any change to send a fresh capture") once for it, and sends the current state again,
   even though it equals the last accepted manifest, which clears it.
+- Partial saves (Snapshot `unsupported`): while the last heartbeat answer carried `partialSaves`, one
+  file that cannot be sent is named in the manifest instead of refusing the capture (`leftOutOf` in
+  proof/lib/capture.mjs; the head hashes the same list). Logged once per changed list as `left_out`
+  (path, reason, for a credential the signature and line, never a byte of it). No block follows.
 - Deploy the server before companions: an older server refuses a heartbeat carrying `captureBlocked`
   (unknown field). The refusal is logged as `heartbeat_refused` with its status and code only, and the
   companion never retries without the field (that would make the stale snapshot current again) and

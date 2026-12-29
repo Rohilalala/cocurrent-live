@@ -268,7 +268,14 @@ When a room is configured, run the companion in your workspace after joining and
 It watches only that worktree and uploads every saved file except: anything under `.git`,
 `node_modules`, `.cocurrent-local`, `dist` or `coverage`; any file named `HEAD`; and every `.env*`
 file except `.env.example`; credential locations such as `.npmrc`, `.aws` or `.ssh`; and a file holding
-a recognised credential ([../SECURITY.md](../SECURITY.md)). It does **not** read `.gitignore`. The server then checks everyone's
+a recognised credential ([../SECURITY.md](../SECURITY.md)). A new file that `.gitignore` covers is not
+uploaded either, nor are certainly generated folders Git does not know (`__pycache__`, `.venv`,
+`.gradle`, tool caches, Cargo's `target`, .NET's `obj`).
+
+A file that cannot be sent (binary, over 1 MB, holding a credential, unreadable, a changed link or
+submodule) no longer stops the save: the rest goes, and the file is named with its reason. A check
+that ran without it reads `incomplete` and lists it, unless `check.json` lists it under `ignored`.
+You are told once in your session. The server then checks everyone's
 latest saved work together and reports the result in `cocurrent_status` and on the room page.
 
 ## Reading the states

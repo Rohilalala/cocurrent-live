@@ -45,7 +45,7 @@
 // this proof only retries the affected file and then refuses. Rescheduling
 // belongs to the future watcher/adapter, and is not implemented here.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { gitBatchBlobs, gitBatchCheck, gitBuffer, gitText, gitTry, splitNul } from './git.mjs';
 
@@ -80,6 +80,32 @@ export const REFUSAL_REASONS = Object.freeze([
 
 // Never captured, even if a lead's allowlist forgot them.
 const EXCLUDED_SEGMENTS = new Set(['.git', 'node_modules', '.cocurrent-local', 'dist', 'coverage']);
+
+// Folders a tool fills by itself, which a project may have forgotten to ignore. Left out only for
+// files Git does not know: nobody is protected in an excluded folder, so only what is certainly
+// generated. By name where the name says it; `target`, `venv` and `obj` only with the file their
+// tool writes there, since each is also a name for source. `bin`, `build` and `vendor` hold
+// hand-written and committed code often enough that they are never left out.
+const GENERATED_NAMES = new Set([
+  '__pycache__', '.gradle', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.tox', '.venv',
+]);
+const GENERATED_MARKS = new Map([
+  ['obj', 'project.assets.json'], ['target', 'CACHEDIR.TAG'], ['venv', 'pyvenv.cfg'],
+]);
+
+/** Whether a folder above `relPath` is certainly a tool's output. */
+function isGenerated(root, relPath, marked) {
+  const folders = relPath.split('/').slice(0, -1);
+  return folders.some((name, i) => {
+    if (GENERATED_NAMES.has(name)) return true;
+    const mark = GENERATED_MARKS.get(name);
+    if (mark === undefined) return false;
+    const file = path.join(root, ...folders.slice(0, i + 1), mark);
+    let found = marked.get(file);
+    if (found === undefined) marked.set(file, found = existsSync(file));
+    return found;
+  });
+}
 
 // Credential locations (CC-004, review CR-01): the SAME policy file the server's
 // isTransportExcludedPath reads, so the two cannot drift. Read by relative path so
@@ -624,7 +650,9 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
   const tracked = splitNul(gitBuffer(root, ['ls-files', '-z']));
   const others = splitNul(gitBuffer(root, ['ls-files', '-z', '--others', '--exclude-standard']));
 
-  const candidates = new Set([...baseline.keys(), ...tracked, ...others]);
+  const marked = new Map();
+  const candidates = new Set([...baseline.keys(), ...tracked,
+    ...others.filter((p) => !isGenerated(root, p, marked))]);
 
   // One batched look for the LFS pointers among the committed files, before the walk.
   const pointers = lfsPointers(root, [...baseline].filter(([p]) => isSafeRepoPath(p) && !isExcluded(p))
