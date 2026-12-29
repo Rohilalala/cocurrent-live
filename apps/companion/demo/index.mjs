@@ -226,6 +226,7 @@ export async function startDemoCapture({
   // binding nobody is listening to any more and is dropped before onSnapshot.
   let generation = 0;
   let stopped = false;
+  let readOnce = false;
   // The currently running capture+publication, as a promise that never rejects,
   // so stop() can AWAIT already-started work. The scheduler serializes captures,
   // so there is at most one.
@@ -272,9 +273,14 @@ export async function startDemoCapture({
 
     let coherent = null;
     let lastRefusal = null;
-    // What is committed and untouched is read in pieces first, so the capture does not hold up a
-    // heartbeat. A fault here is the capture's to report.
-    await readAhead({ root: worktree, baseCommit: binding.baseCommit }).catch(() => {});
+    // Before the first capture, what is committed and untouched is read in pieces, so that it does
+    // not hold up a heartbeat. A fault here is the capture's to report.
+    // ponytail: once; a later checkout that touches every file is read in one go. Reading ahead of
+    // every capture made each one slower, and a slower capture widens the races with the heartbeat.
+    if (!readOnce) {
+      readOnce = true;
+      await readAhead({ root: worktree, baseCommit: binding.baseCommit }).catch(() => {});
+    }
     for (let attempt = 1; attempt <= MAX_COHERENCE_ATTEMPTS; attempt += 1) {
       let captured;
       try {

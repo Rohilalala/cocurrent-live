@@ -1238,7 +1238,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     return { child, exited, out: () => out };
   };
 
-  test("blocked, leave, delete the file, rejoin: the CLI companion starts again and the room passes", async () => {
+  test("left on a partial save, delete the file, rejoin: the CLI companion starts again and the room passes without the old participation", async () => {
     const r = await companionRoom("rejoin");
     await r.companion.stop();
     const home = join(scratch, "home-rejoin");
@@ -1246,15 +1246,10 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     const first = cli(r, home);
     await until(r.latestA, (row) => shasIn(row) === sha("export const a = 1;\n"));
     writeFileSync(join(r.wt, "logo.bin"), Buffer.from([0, 1, 2, 3, 0, 255]));
-    expect(
-      await until(
-        () => blockOf(r.aPt),
-        (b) => b !== null,
-      ),
-    ).toBe("binary");
+    await until(r.latestA, (row) => row !== undefined && "unsupported" in row.manifest);
+    expect(await blockOf(r.aPt)).toBeNull();
     await releaseAndLeave(r);
     expect(await Promise.race([first.exited, sleep(40_000)]), first.out()).toBe(0);
-    expect(first.out()).toContain('"companion":"not_included"');
 
     rmSync(join(r.wt, "logo.bin"));
     const joined = await operation(server.origin, r.a, "project.join", { projectId: r.room.ws });
@@ -1270,7 +1265,12 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
       (d) => d.head !== null && d.head === d.digest,
     );
     expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
-    expect(vstate(await passed(r)), again.out()).toBe("complete_passed");
+    const after = await passed(r);
+    expect(vstate(after), again.out()).toBe("complete_passed");
+    // The participation that left without a file is superseded, not tested without it.
+    expect(
+      after.verification.candidate.included.map((c: { sessionId: string }) => c.sessionId),
+    ).toEqual([aPt, r.bPt].toSorted());
     expect((await digestOf(aPt)).digest).toBe(headWith("export const a = 1;\n"));
     // The first participation's state is kept beside the new one.
     const [dir] = readdirSync(join(home, "state"));
