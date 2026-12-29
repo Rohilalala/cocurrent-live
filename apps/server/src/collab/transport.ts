@@ -31,6 +31,7 @@ import {
   type RoomRow,
 } from "./participants.js";
 import { toSeq, withRoomLock } from "./rooms.js";
+import type { CollabConflicts } from "./conflicts.js";
 import type { CollabVerification } from "./verification.js";
 
 /**
@@ -56,7 +57,7 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const ROOM_SELECTOR = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
 
 /** A refusal with a stable machine-readable reason as its first detail. */
-const refuse = (
+export const refuse = (
   code: "INVALID_INPUT" | "CONFLICT" | "PAYLOAD_TOO_LARGE",
   reason: string,
   message: string,
@@ -73,7 +74,7 @@ export function roomBlobDir(blobRoot: string, roomProjectId: string): string {
  * Another project's room, a room the device never joined and an absent room all answer the same
  * NOT_FOUND.
  */
-async function roomParticipant(
+export async function roomParticipant(
   db: { query: Pool["query"] },
   actor: DeviceActor,
   selector: string,
@@ -108,13 +109,13 @@ async function roomParticipant(
   };
 }
 
-const finishedRefusal = () =>
+export const finishedRefusal = () =>
   refuse(
     "CONFLICT",
     "PARTICIPANT_FINISHED",
     "this participant finished or left; its retained contribution is fixed and no later source is admitted",
   );
-const ended = (state: string) => state === "finished" || state === "left";
+export const ended = (state: string) => state === "finished" || state === "left";
 
 /**
  * Owner decision: a refused upload is recorded as the participant's capture block by the server
@@ -210,7 +211,7 @@ async function recordSnapshotRefusal(
 }
 
 /** Exclusive-create then rename into the room store; an existing blob must hash to its name. */
-async function storeBlob(
+export async function storeBlob(
   dir: string,
   sha256: string,
   bytes: Buffer,
@@ -514,6 +515,7 @@ export interface CollabTransportDeps {
   readonly blobRoot: string;
   readonly storage: Storage;
   readonly verification?: CollabVerification | undefined;
+  readonly conflicts?: CollabConflicts | undefined;
 }
 
 export function registerCollabTransport(app: FastifyInstance, deps: CollabTransportDeps): void {
@@ -637,6 +639,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         });
         if (!admitted.admission.replayed) {
           deps.verification?.admitted(admitted.roomId);
+          deps.conflicts?.admitted(admitted.roomId);
         }
         return reply.code(200).send({ ok: true, data: admitted.admission });
       },

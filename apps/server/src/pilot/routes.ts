@@ -44,6 +44,7 @@ import { STORAGE_RETRY_AFTER_SECONDS, createStorage, serverFull, type Storage } 
 import { registerCollabOperations } from "../collab/operations.js";
 import type { JoinPolicy } from "../collab/participants.js";
 import { registerCollabDelivery } from "../collab/delivery.js";
+import { registerConflictRoutes, type CollabConflicts } from "../collab/conflicts.js";
 import { registerCollabTransport } from "../collab/transport.js";
 import { registerCheckpointRoutes } from "../collab/handoff.js";
 import { recordCompanyChange } from "../company/history.js";
@@ -109,6 +110,8 @@ export interface PilotDeps {
     readonly joinPolicy?: JoinPolicy;
     /** Room verification (M4). Absent: every room reports setup_required. */
     readonly verification?: CollabVerification;
+    /** Comparing teammates' saved work (CONFLICT-1). Absent: nothing is compared. */
+    readonly conflicts?: CollabConflicts;
   };
   /** What each company stores (storage.ts). pilot-serve-cli hands one in for /metrics. */
   readonly storage?: Storage;
@@ -285,7 +288,18 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
         blobRoot: join(deps.config.dataDir, "collab"),
         storage,
         verification: deps.collab?.verification,
+        conflicts: deps.collab?.conflicts,
       });
+      // Only where saved work is compared: elsewhere nothing more is asked for or kept.
+      if (deps.collab?.conflicts !== undefined) {
+        registerConflictRoutes(scope, {
+          pool: deps.pool,
+          blobRoot: join(deps.config.dataDir, "collab"),
+          storage,
+          budgetBytes: deps.collab.conflicts.budgetBytes,
+          listed: (roomId) => deps.collab?.conflicts?.admitted(roomId),
+        });
+      }
       registerCheckpointRoutes(scope, deps.pool);
     },
     { prefix: "/pilot/v1" },

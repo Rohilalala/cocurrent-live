@@ -22,6 +22,7 @@ Read evidence/STATUS.md, your own coordination/agents memory, and the exact fail
 Keep source, credentials, local paths, and native transcripts out of committed diagnostics.
 
 # Landmines
+- `src/changes.mjs`: a path is a person's change only if THEY made it differ (CONFLICT-1; the rules are ARCHITECTURE §12a, `test/changes.test.mjs` holds the Git cases: add one before changing a rule). All its git work is asynchronous: a synchronous call there stops heartbeats. Telling the server never blocks a save; what is refused is told again after a heartbeat.
 `apps/companion/package.json` is the package boundary the workspace glob `apps/*` expects, and it is the
 only manifest in this tree. `apps/companion/proof/` must still NOT get one of its own.
 Adding that manifest brought this package into the root oxlint scope; keep it at zero findings.
@@ -34,4 +35,4 @@ Do not publish, push, deploy remotely, delete data, or merge a PR without the au
 Create a directory guide before adding source in a new directory. Keep per-agent reports separate.
 
 # Last updated
-2026-09-18
+2026-12-29

@@ -1,7 +1,9 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
 import { remoteChecks, type RemoteChecks } from "./collab/checks-client.js";
+import { compareClient } from "./collab/compare-client.js";
+import { CollabConflicts } from "./collab/conflicts.js";
 import { CollabVerification } from "./collab/verification.js";
 import { settingsJoinPolicy } from "./company/settings-routes.js";
 import { PURGE_PENDING, createPool, purgePending } from "./pool.js";
@@ -108,6 +110,13 @@ export async function main(): Promise<number> {
   }
   if (problems.length > 0) {
     for (const problem of problems) process.stderr.write(`${problem}\n`);
+    return 2;
+  }
+
+  // Unset: saved work is not compared, and no companion is asked for anything more.
+  const compareSocket = process.env.COCURRENT_COMPARE_SOCKET ?? "";
+  if (compareSocket !== "" && !isAbsolute(compareSocket)) {
+    process.stderr.write("COCURRENT_COMPARE_SOCKET must be the absolute path of the compare service's socket\n");
     return 2;
   }
 
@@ -242,6 +251,18 @@ export async function main(): Promise<number> {
     dataDir: config.dataDir,
     limitBytes: config.companyStorageBytes,
   });
+  const conflicts =
+    compareSocket === ""
+      ? undefined
+      : new CollabConflicts({
+          pool,
+          blobRoot: join(config.dataDir, "collab"),
+          storage,
+          compare: compareClient(compareSocket),
+          // Ids and fixed reasons only. One JSON line each.
+          onEvent: (event, payload) =>
+            process.stderr.write(`${JSON.stringify({ event, ...payload, at: Date.now() })}\n`),
+        });
   operability.register(app, operator, {
     pool,
     verification,
@@ -270,6 +291,7 @@ export async function main(): Promise<number> {
     collab: {
       joinPolicy: settingsJoinPolicy(pool),
       ...(verification === undefined ? {} : { verification }),
+      ...(conflicts === undefined ? {} : { conflicts }),
     },
   });
   // Registered last: Fastify prefers a static route over a wildcard, so
@@ -282,6 +304,7 @@ export async function main(): Promise<number> {
     serving = false;
     checks?.close();
     await verification?.close();
+    await conflicts?.close();
     await operator?.close();
     await app.close();
     await pool.end();
@@ -310,6 +333,8 @@ export async function main(): Promise<number> {
   // Resume every pinned open room, pending dispatches included.
   await verification?.start();
   serving = true;
+  // What was waiting to be compared or said when the server stopped.
+  void conflicts?.start().catch(() => undefined);
   process.stderr.write(`pilot API on http://${host}:${String(port)}/pilot/v1\n`);
   process.stderr.write(
     operatorPort === null

@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { findCredentials } from "@cocurrent/contracts";
 import { growth } from "../../../packages/contracts/test/growth.js";
+import type { CollabConflicts } from "../src/collab/conflicts.js";
 import { createOperability } from "../src/operability.js";
 import { requireBrowserUser, requireDevice, resolveCaller } from "../src/pilot/auth.js";
 import { credentialInPaths } from "../src/pilot/credential-gate.js";
@@ -81,6 +82,8 @@ beforeAll(async () => {
       allowedOrigins: [ORIGIN],
       sessionTtlHours: 1,
     },
+    // Comparing on, so that its two routes are probed like every other.
+    collab: { conflicts: { admitted: () => undefined } as unknown as CollabConflicts },
   });
   await app.ready();
 });
@@ -201,7 +204,7 @@ describe("every write route refuses a credential unless it is listed", () => {
     const registration = /\.\s*(?:post|put|patch|delete|route|all)\s*[<(]|\[method\]\s*[<(]/g;
     // The calls of those names that register nothing. A new one is added here, by receiver.
     const other =
-      /\b(?:Promise|SESSION_NOTES|resolvedAhead|held|lines|statedBlocks|readCommits|alike|this\.rooms|this\.schedulers|running|waiting)\.(?:all|delete)\(/g;
+      /\b(?:Promise|SESSION_NOTES|resolvedAhead|held|lines|statedBlocks|readCommits|alike|this\.rooms|this\.schedulers|this\.timers|this\.failures|this\.under|this\.work|running|waiting)\.(?:all|delete)\(/g;
     const found = new Map<string, number>();
     for (const file of readdirSync(src, { recursive: true }) as string[]) {
       if (!file.endsWith(".ts")) continue;

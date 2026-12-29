@@ -239,6 +239,20 @@ export async function seed(
       }),
       blobs_dir,
     });
+    await insert(pool, "collab_changes", {
+      room_id: room,
+      participant_id: p.participant,
+      sequence: 1,
+      files: j([{ path: `${w}.ts`, start: null }]),
+    });
+    await insert(pool, "collab_versions", {
+      room_id: room,
+      participant_id: p.participant,
+      path: `${w}.ts`,
+      saved: hex(),
+      file: hex(),
+      sequence: 1,
+    });
     await insert(pool, "collab_contribution_views", {
       view_hash: hex(),
       project_id: ws,
@@ -633,6 +647,21 @@ export async function seed(
       team_id: randomUUID(),
     });
   }
+  const [first, second] = [author.participant, other.participant].toSorted() as [string, string];
+  const pair = { room_id: room, participant_a: first, participant_b: second };
+  await insert(pool, "collab_pairs", { ...pair, a_sequence: 1, b_sequence: 1, left_out: [`${tag}word.lock`] });
+  await insert(pool, "collab_findings", {
+    ...pair,
+    key: `${tag}word key`,
+    kind: "lines",
+    cause: first,
+    cause_file: `${tag}word.ts`,
+    effect_file: `${tag}word.ts`,
+    gone: false,
+    a_sequence: 1,
+    b_sequence: 1,
+    sides: j({ [`${tag}word.ts`]: [[hex(), true], [hex(), true]] }),
+  });
   await insert(pool, "pilot_project_access_requests", {
     id: randomUUID(),
     project_id: project,

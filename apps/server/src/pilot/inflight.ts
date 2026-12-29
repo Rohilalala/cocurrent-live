@@ -24,6 +24,7 @@ const SNAPSHOTS = "/pilot/v1/rooms/:roomId/snapshots";
  */
 const COMPANION = new Set([
   "/pilot/v1/rooms/:roomId/blobs/:sha256",
+  "/pilot/v1/rooms/:roomId/originals/:sha256",
   SNAPSHOTS,
   "/pilot/v1/participants/heartbeat",
   "/pilot/v1/rooms/:roomId/receipts",

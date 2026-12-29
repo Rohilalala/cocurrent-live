@@ -13,7 +13,10 @@ export interface NewEvent {
   readonly audience: EventAudience;
   readonly subjectRef: string;
   readonly revision: number;
-  /** A bounded change notice (≤ 240 chars): never a body, source, credential or path. */
+  /**
+   * A bounded change notice (≤ 240 chars): never a body, source or credential. Never a path either,
+   * except a `finding.updated` notice to the two people whose files clash (conflicts.ts), quoted.
+   */
   readonly summary: string;
   /** Ids and revisions only. */
   readonly payload?: Record<string, unknown>;
